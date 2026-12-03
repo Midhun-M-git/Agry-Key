@@ -1,0 +1,165 @@
+"""Phase 3 FastAPI router for Crop Catalog, Multi-Factor Suitability, and Regional Yield Estimation."""
+
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.schemas.crops import (
+    CropCatalogItemSchema,
+    CropCatalogResponse,
+    CropSuitabilityResponse,
+    CultivationCostRequest,
+    CultivationCostResponse,
+    YieldEstimationRequest,
+    YieldEstimationResponse,
+)
+from app.services.agricultural_data_service import agricultural_data_service
+from app.services.crop_suitability_service import crop_suitability_service
+from app.services.cultivation_cost_service import cultivation_cost_service
+from app.services.yield_estimation_service import yield_estimation_service
+
+router = APIRouter(prefix="/crops", tags=["Crop Suitability & Yield"])
+
+
+@router.get("/catalog", response_model=CropCatalogResponse)
+def get_crop_catalog():
+    """Returns supported Kerala / Palakkad crops with official agronomic envelopes and data sources."""
+    profiles = agricultural_data_service.list_supported_crops()
+    return CropCatalogResponse(
+        region_focus="Kerala / Palakkad",
+        crops=[
+            CropCatalogItemSchema(
+                crop_id=p.crop_id,
+                crop_name=p.crop_name,
+                canonical_market_name=p.canonical_market_name,
+                category=p.category,
+                preferred_soils=list(p.preferred_soils),
+                ph_optimal=list(p.ph_optimal),
+                suitable_seasons=list(p.suitable_seasons),
+                irrigation_essential=p.irrigation_essential,
+                baseline_yield_min_t_ha=p.baseline_yield_min_t_ha,
+                baseline_yield_point_t_ha=p.baseline_yield_point_t_ha,
+                baseline_yield_max_t_ha=p.baseline_yield_max_t_ha,
+                yield_data_sufficiency=p.yield_data_sufficiency,
+                yield_notes=p.yield_notes,
+                source_citations=list(p.source_citations),
+            )
+            for p in profiles
+        ],
+        data_sources=agricultural_data_service.get_official_sources(),
+    )
+
+
+@router.get("/suitability", response_model=CropSuitabilityResponse)
+def assess_crop_suitability(
+    state: str = Query(default="Kerala", min_length=1, max_length=80),
+    district: str = Query(default="Palakkad", min_length=1, max_length=80),
+    taluk: Optional[str] = Query(default=None, max_length=80),
+    season: Optional[str] = Query(default=None, max_length=40),
+    soil_type: Optional[str] = Query(default=None, max_length=50),
+    soil_ph: Optional[float] = Query(default=None, ge=0.0, le=14.0),
+    nitrogen_kg_ha: Optional[float] = Query(default=None, ge=0.0, le=2000.0),
+    phosphorus_kg_ha: Optional[float] = Query(default=None, ge=0.0, le=1000.0),
+    potassium_kg_ha: Optional[float] = Query(default=None, ge=0.0, le=3000.0),
+    organic_carbon_pct: Optional[float] = Query(default=None, ge=0.0, le=15.0),
+    drainage: Optional[str] = Query(default=None, max_length=40),
+    irrigation_available: Optional[bool] = Query(default=None),
+    water_source: Optional[str] = Query(default=None, max_length=50),
+    rainfall_mm: Optional[float] = Query(default=None, ge=0.0, le=10000.0),
+    temperature_c: Optional[float] = Query(default=None, ge=-10.0, le=60.0),
+    humidity_pct: Optional[float] = Query(default=None, ge=0.0, le=100.0),
+    area_ha: Optional[float] = Query(default=None, gt=0.0, le=10000.0),
+    area_acres: Optional[float] = Query(default=None, gt=0.0, le=25000.0),
+    crop: Optional[str] = Query(default=None, max_length=100),
+    farmer_profile_id: Optional[int] = Query(default=None, gt=0),
+    use_regional_soil_estimate: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    """Evaluates rule-based multi-factor crop suitability with explicit missing-input & confidence tracking."""
+    return crop_suitability_service.assess_all(
+        crop=crop,
+        state=state,
+        district=district,
+        taluk=taluk,
+        season=season,
+        soil_type=soil_type,
+        soil_ph=soil_ph,
+        nitrogen_kg_ha=nitrogen_kg_ha,
+        phosphorus_kg_ha=phosphorus_kg_ha,
+        potassium_kg_ha=potassium_kg_ha,
+        organic_carbon_pct=organic_carbon_pct,
+        drainage=drainage,
+        irrigation_available=irrigation_available,
+        water_source=water_source,
+        rainfall_mm=rainfall_mm,
+        temperature_c=temperature_c,
+        humidity_pct=humidity_pct,
+        area_ha=area_ha,
+        area_acres=area_acres,
+        farmer_profile_id=farmer_profile_id,
+        use_regional_soil_estimate=use_regional_soil_estimate,
+        db=db,
+    )
+
+
+@router.post("/estimate-yield", response_model=YieldEstimationResponse)
+def estimate_crop_yield(
+    req: YieldEstimationRequest,
+    db: Session = Depends(get_db),
+):
+    """Estimates expected regional crop yield (tonnes/ha) and farm production (tonnes) using evidence-based adjustments."""
+    return yield_estimation_service.estimate_crop_yield(
+        crop_name=req.crop_name,
+        db=db,
+        state=req.state,
+        district=req.district,
+        taluk=req.taluk,
+        season=req.season,
+        soil_type=req.soil_type,
+        soil_ph=req.soil_ph,
+        nitrogen_kg_ha=req.nitrogen_kg_ha,
+        phosphorus_kg_ha=req.phosphorus_kg_ha,
+        potassium_kg_ha=req.potassium_kg_ha,
+        organic_carbon_pct=req.organic_carbon_pct,
+        drainage=req.drainage,
+        irrigation_available=req.irrigation_available,
+        water_source=req.water_source,
+        rainfall_mm=req.rainfall_mm,
+        temperature_c=req.temperature_c,
+        humidity_pct=req.humidity_pct,
+        area_ha=req.area_ha,
+        area_acres=req.area_acres,
+        farmer_profile_id=req.farmer_profile_id,
+        use_regional_soil_estimate=req.use_regional_soil_estimate,
+    )
+
+
+@router.post("/estimate-cost", response_model=CultivationCostResponse)
+def estimate_cultivation_cost(
+    req: CultivationCostRequest,
+    db: Session = Depends(get_db),
+):
+    """Estimates 13-category cultivation costs with strict precedence for farmer-entered actuals."""
+    try:
+        farmer_items = (
+            [item.model_dump() for item in req.farmer_costs]
+            if req.farmer_costs is not None
+            else None
+        )
+        return cultivation_cost_service.estimate_cost(
+            crop_name=req.crop_name,
+            state=req.state,
+            district=req.district,
+            area_acres=req.area_acres,
+            area_ha=req.area_ha,
+            farmer_costs=farmer_items,
+            mandi_distance_km=req.mandi_distance_km,
+            expected_yield_t_ha=req.expected_yield_t_ha,
+            allow_scale_of_finance_estimates=req.allow_scale_of_finance_estimates,
+            scale_variant_multiplier=req.scale_variant_multiplier,
+            db=db,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+

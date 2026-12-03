@@ -144,6 +144,111 @@ def backtest_prices_cmd(
         db.close()
 
 
+def test_data_gov_cmd(state: str | None = None, district: str | None = None, limit: int = 10):
+    from app.services.agmarknet_fetcher import agmarknet_fetcher
+    res = agmarknet_fetcher.test_connectivity(state=state, district=district, limit=limit)
+    print(json.dumps(res, indent=2))
+
+
+def fetch_data_gov_sample_cmd(state: str | None = None, district: str | None = None, limit: int = 10):
+    from app.services.agmarknet_fetcher import agmarknet_fetcher
+    page = agmarknet_fetcher.fetch_page(offset=0, limit=limit, state=state, district=district)
+    sample_out = {
+        "status": page["status"],
+        "http_status": page["http_status"],
+        "error_type": page["error_type"],
+        "error_message": page["error_message"],
+        "resource_id": page["resource_id"],
+        "total": page["total"],
+        "count": page["count"],
+        "has_more": page["has_more"],
+        "discovered_fields": page["discovered_fields"],
+        "sample_records": [
+            {k: v for k, v in rec.items() if k != "raw_record"}
+            for rec in page["records"][:3]
+        ],
+    }
+    print(json.dumps(sample_out, indent=2, default=str))
+
+
+def ingest_data_gov_cmd(
+    state: str | None = None,
+    district: str | None = None,
+    commodity: str | None = None,
+    arrival_date: str | None = None,
+    limit: int | None = None,
+    max_pages: int | None = None,
+    resume: bool = True,
+    reset_checkpoint: bool = False,
+    dry_run: bool = False,
+    local_only: bool = False,
+):
+    from app.intelligence.ingestion.market_ingestor import market_ingestor
+    if local_only and (getattr(settings, "is_deployed", False) or not str(settings.DATABASE_URL).startswith("sqlite")):
+        print(
+            json.dumps({
+                "status": "refused",
+                "error": "Controlled local ingestion refused: DATABASE_URL is not local SQLite or ENVIRONMENT is deployed.",
+                "environment": settings.ENVIRONMENT,
+            }, indent=2),
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    db = SessionLocal()
+    try:
+        if dry_run:
+            res = market_ingestor.dry_run_data_gov(
+                db=db,
+                state=state,
+                district=district,
+                commodity=commodity,
+                arrival_date=arrival_date,
+                page_size=limit,
+                max_pages=max_pages,
+            )
+            print(json.dumps(res, indent=2, default=str))
+            return
+
+        run = market_ingestor.ingest_paginated_from_data_gov(
+            db=db,
+            state=state,
+            district=district,
+            commodity=commodity,
+            arrival_date=arrival_date,
+            page_size=limit,
+            max_pages=max_pages,
+            resume=resume,
+            reset_checkpoint=reset_checkpoint,
+        )
+        print(json.dumps({
+            "run_id": run.id,
+            "job": run.job_name,
+            "resource_id": run.resource_id,
+            "status": run.status,
+            "pages_processed": run.pages_processed,
+            "fetched": run.records_fetched,
+            "inserted": run.records_inserted,
+            "skipped_duplicate": run.records_skipped_duplicate,
+            "flagged": run.records_flagged,
+            "rejected": run.records_rejected,
+            "earliest_observation_date": run.earliest_observation_date.isoformat() if run.earliest_observation_date else None,
+            "latest_observation_date": run.latest_observation_date.isoformat() if run.latest_observation_date else None,
+            "error": run.error_message,
+        }, indent=2))
+    finally:
+        db.close()
+
+
+def ingestion_status_cmd():
+    from app.routers.data_quality import build_data_quality_status
+    db = SessionLocal()
+    try:
+        print(json.dumps(build_data_quality_status(db), indent=2, default=str))
+    finally:
+        db.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Agry-Key Backend CLI Management Tool")
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -172,6 +277,30 @@ def main():
     bt_parser.add_argument("--frequency", default="monthly", choices=["daily", "weekly", "monthly"])
     bt_parser.add_argument("--horizon", type=int, default=6)
 
+    td_parser = subparsers.add_parser("test-data-gov", help="Test data.gov.in API connectivity safely")
+    td_parser.add_argument("--state", default=None, help="Optional state filter")
+    td_parser.add_argument("--district", default=None, help="Optional district filter")
+    td_parser.add_argument("--limit", type=int, default=10, help="Sample limit")
+
+    fs_parser = subparsers.add_parser("fetch-data-gov-sample", help="Fetch a small normalized sample from data.gov.in")
+    fs_parser.add_argument("--state", default=None, help="Optional state filter")
+    fs_parser.add_argument("--district", default=None, help="Optional district filter")
+    fs_parser.add_argument("--limit", type=int, default=10, help="Sample limit")
+
+    idg_parser = subparsers.add_parser("ingest-data-gov", help="Import paginated records from data.gov.in (resumable)")
+    idg_parser.add_argument("--state", default=None, help="Optional state filter")
+    idg_parser.add_argument("--district", default=None, help="Optional district filter")
+    idg_parser.add_argument("--commodity", default=None, help="Optional commodity filter")
+    idg_parser.add_argument("--arrival-date", default=None, help="Optional arrival_date filter")
+    idg_parser.add_argument("--limit", type=int, default=None, help="Page size")
+    idg_parser.add_argument("--max-pages", type=int, default=None, help="Maximum pages per run")
+    idg_parser.add_argument("--no-resume", action="store_true", help="Start from offset 0 instead of resuming")
+    idg_parser.add_argument("--reset-checkpoint", action="store_true", help="Reset checkpoint offset before run")
+    idg_parser.add_argument("--dry-run", action="store_true", help="Fetch, normalize, and check dedup without DB writes")
+    idg_parser.add_argument("--local-only", action="store_true", help="Refuse if DATABASE_URL is not local SQLite")
+
+    subparsers.add_parser("ingestion-status", help="Inspect data.gov.in status, coverage, checkpoints, and quality")
+
     args = parser.parse_args()
 
     if args.command == "seed-demo":
@@ -194,6 +323,25 @@ def main():
             frequency=args.frequency,
             horizon=args.horizon,
         )
+    elif args.command == "test-data-gov":
+        test_data_gov_cmd(state=args.state, district=args.district, limit=args.limit)
+    elif args.command == "fetch-data-gov-sample":
+        fetch_data_gov_sample_cmd(state=args.state, district=args.district, limit=args.limit)
+    elif args.command == "ingest-data-gov":
+        ingest_data_gov_cmd(
+            state=args.state,
+            district=args.district,
+            commodity=args.commodity,
+            arrival_date=args.arrival_date,
+            limit=args.limit,
+            max_pages=args.max_pages,
+            resume=not args.no_resume,
+            reset_checkpoint=args.reset_checkpoint,
+            dry_run=args.dry_run,
+            local_only=args.local_only,
+        )
+    elif args.command == "ingestion-status":
+        ingestion_status_cmd()
     elif args.command == "verify-clean":
         if check_demo_data():
             print("FAILED: Database contains demo seed data.", file=sys.stderr)

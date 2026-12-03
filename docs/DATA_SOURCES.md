@@ -9,8 +9,9 @@ Documents all authorized agricultural market, meteorological, soil, and cultivat
 
 ### 2.1 AGMARKNET / data.gov.in Variety-Wise Daily Market Prices
 - **Dataset:** https://data.gov.in/resource/variety-wise-daily-market-prices-data-commodity
-- **API Endpoint:** `https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070`
-- **Auth:** `DATA_GOV_IN_API_KEY` environment variable (configured in `app.core.config.Settings`).
+- **API Endpoint Pattern:** `https://api.data.gov.in/resource/{DATA_GOV_IN_RESOURCE_ID}?api-key={DATA_GOV_IN_API_KEY}&format=json&limit=...&offset=0`
+- **Auth & Config:** `DATA_GOV_IN_API_KEY` and `DATA_GOV_IN_RESOURCE_ID` (default `9ef84268-d588-465a-a308-a864a43d0070`) in `app.core.config.Settings`. Secrets are redacted from all logs, exceptions, raw error records, and monitoring endpoints.
+- **Adapter Registry (`dataset_adapters.py`):** Field-alias normalization (`commodity`/`Commodity`, `market`/`Market`, `modal_price`/`Modal_Price`, etc.) plus future adapter placeholders (`daily_mandi_arrivals`, `district_crop_production`, `crop_yield_stats`).
 - **Priority Markets:** Palakkad APMC, Alathur Mandi, Wadakkanchery / Thrissur APMC, Pollachi APMC (neighboring cross-border reference, never mislabeled as Palakkad).
 - **Extracted Fields:** `state`, `district`, `market` (`mandi_name`), `commodity` (`commodity_name`), `variety`, `grade`, `arrival_date`, `min_price`, `max_price`, `modal_price`, `arrival_quantity`, `price_unit`, `official_source`, `fetched_at`.
 - **Fallback Policy:** When `DATA_GOV_IN_API_KEY` is missing or the API is unreachable, archival reference records (`is_live=False`) are labeled `STALE` or `HISTORICAL`—never `LIVE` or `is_fresh=True`.

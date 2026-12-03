@@ -92,6 +92,26 @@ COMMODITY_ALIASES: Dict[str, str] = {
     "cardamom": "Cardamom",
 }
 
+# Exact source -> canonical location mappings (no broad fuzzy matching)
+STATE_EXACT_ALIASES: Dict[str, str] = {
+    "keralam": "Kerala",
+}
+
+DISTRICT_EXACT_ALIASES: Dict[str, str] = {
+    "palakad": "Palakkad",
+}
+
+# Exact canonical -> source API query mappings for data.gov.in
+SOURCE_STATE_QUERY_MAP: Dict[str, str] = {
+    "kerala": "Keralam",
+    "keralam": "Keralam",
+}
+
+SOURCE_DISTRICT_QUERY_MAP: Dict[str, str] = {
+    "palakkad": "Palakad",
+    "palakad": "Palakad",
+}
+
 # Reference district centroids used ONLY when exact farmer coordinates are unavailable
 # (explicitly tagged spatial_precision="DISTRICT_CENTROID")
 DISTRICT_CENTROIDS: Dict[str, Tuple[str, float, float]] = {

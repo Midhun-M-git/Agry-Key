@@ -10,8 +10,8 @@ Before Phase 1:
 - There was no outlier detection, raw payload archival, weather archive ingestion, or ingestion run telemetry.
 
 ## 3. Architecture & Data Flow
-1. **Extract (Raw Fetch):**
-   - `market_ingestor.py`: Fetches from `data.gov.in` with timeouts, retries + jitter, and HTTP 429 `Retry-After` backoff; archives raw JSON to `market_price_raw_records`.
+1. **Extract (Raw Fetch & Paginated Checkpoints):**
+   - `market_ingestor.py` + `agmarknet_fetcher.py`: Fetches paginated slices from `data.gov.in` (`fetch_page`) with timeouts, retries, HTTP 429 `Retry-After` backoff, HTTP 5xx recovery, and strict secret redaction; archives raw JSON (`resource_id` tagged) to `market_price_raw_records` and commits `ingestion_checkpoints` per page for safe resumption after interruption.
    - `weather_ingestor.py`: Fetches Open-Meteo Historical Archive daily variables + short-range forecast.
    - `cost_ingestor.py`: Loads verified CSV/feed cost items with strict `effective_date` and unit preservation.
 2. **Validate (`processing/validator.py`):**
@@ -31,7 +31,7 @@ Before Phase 1:
    - Writes execution metrics to `ingestion_runs` and dataset summaries to `data_quality_reports`.
 
 ## 4. API & CLI Integration
-- **CLI (`python -m app.cli`):** `ingest-market`, `ingest-weather`, `ingest-costs`, `run-ingestion-cycle`, `data-quality-status`.
+- **CLI (`python -m app.cli`):** `test-data-gov`, `fetch-data-gov-sample`, `ingest-data-gov`, `ingestion-status`, `ingest-market`, `ingest-weather`, `ingest-costs`, `run-ingestion-cycle`, `data-quality-status`.
 - **FastAPI Endpoints:**
   - `GET /api/v1/market/prices` (latest snapshot per commodity/mandi with `data_quality`, `validation_status`, `is_live`, `is_fresh`, `fetched_at`, `observation_date`).
   - `GET /api/v1/market/history` (chronological non-rejected historical series).

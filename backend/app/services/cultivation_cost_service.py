@@ -1,0 +1,789 @@
+"""Modular Cultivation Cost Estimation Service (Phase 4).
+
+Computes crop-specific cultivation expenses across 13 standardized categories with strict
+provenance separation:
+1. Farmer-provided actual costs (strict precedence; never overwritten)
+2. Verified official DB benchmarks (CultivationCostRecord, CropCost, TransportCostIndex)
+3. Optional indicative Scale-of-Finance estimates (SLTC Kerala / NABARD + DES Kerala cost
+   structure; only computed when explicitly requested and clearly marked ESTIMATED / LOW confidence)
+4. Missing expense categories (tracked explicitly; never silently fabricated)
+
+Supports exact Decimal conversions across INR/acre, INR/hectare, and total farm area.
+"""
+
+from decimal import Decimal, ROUND_HALF_UP
+import logging
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy.orm import Session
+
+from app.intelligence.constants import DataQuality, ValidationStatus
+from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
+from app.models.economics import CropCost, CultivationCostRecord, TransportCostIndex
+from app.services.agricultural_data_service import agricultural_data_service
+from app.services.financial_crop_optimizer import FinancialCropOptimizer
+
+logger = logging.getLogger(__name__)
+
+ACRES_PER_HECTARE = Decimal("2.4710538")
+HECTARES_PER_ACRE = Decimal("0.40468564")
+TWO_PLACES = Decimal("0.01")
+
+# 13 Standardized Cultivation Cost Categories (Phase 4 specification)
+COST_CATEGORIES: Tuple[str, ...] = (
+    "land_preparation",
+    "seeds_and_seedlings",
+    "sowing_and_planting",
+    "organic_fertilizers",
+    "chemical_fertilizers",
+    "irrigation_and_water",
+    "labour",
+    "pest_and_disease_management",
+    "equipment_and_machinery",
+    "harvesting",
+    "packaging",
+    "transportation",
+    "miscellaneous",
+)
+
+COST_CATEGORY_LABELS: Dict[str, str] = {
+    "land_preparation": "Land preparation",
+    "seeds_and_seedlings": "Seeds and seedlings",
+    "sowing_and_planting": "Sowing and planting",
+    "organic_fertilizers": "Organic fertilizers",
+    "chemical_fertilizers": "Chemical fertilizers",
+    "irrigation_and_water": "Irrigation and water",
+    "labour": "Labour",
+    "pest_and_disease_management": "Pest and disease management",
+    "equipment_and_machinery": "Equipment and machinery",
+    "harvesting": "Harvesting",
+    "packaging": "Packaging",
+    "transportation": "Transportation",
+    "miscellaneous": "Miscellaneous expenses",
+}
+
+# Aliases mapping DB/legacy category names cleanly into the 13 standard categories
+COST_CATEGORY_ALIASES: Dict[str, str] = {
+    "land_preparation": "land_preparation",
+    "land_prep": "land_preparation",
+    "ploughing": "land_preparation",
+    "seed": "seeds_and_seedlings",
+    "seeds": "seeds_and_seedlings",
+    "seeds_and_seedlings": "seeds_and_seedlings",
+    "planting_material": "seeds_and_seedlings",
+    "suckers": "seeds_and_seedlings",
+    "sowing": "sowing_and_planting",
+    "planting": "sowing_and_planting",
+    "transplanting": "sowing_and_planting",
+    "sowing_and_planting": "sowing_and_planting",
+    "organic_fertilizer": "organic_fertilizers",
+    "organic_fertilizers": "organic_fertilizers",
+    "manure": "organic_fertilizers",
+    "fym": "organic_fertilizers",
+    "fertilizer": "chemical_fertilizers",
+    "fertilizers": "chemical_fertilizers",
+    "chemical_fertilizer": "chemical_fertilizers",
+    "chemical_fertilizers": "chemical_fertilizers",
+    "npk": "chemical_fertilizers",
+    "irrigation": "irrigation_and_water",
+    "irrigation_and_water": "irrigation_and_water",
+    "water": "irrigation_and_water",
+    "labor": "labour",
+    "labour": "labour",
+    "hired_labour": "labour",
+    "human_labour": "labour",
+    "weeding": "labour",
+    "pesticide": "pest_and_disease_management",
+    "plant_protection": "pest_and_disease_management",
+    "pest_and_disease_management": "pest_and_disease_management",
+    "equipment": "equipment_and_machinery",
+    "machinery": "equipment_and_machinery",
+    "machine_labour": "equipment_and_machinery",
+    "equipment_and_machinery": "equipment_and_machinery",
+    "harvest": "harvesting",
+    "harvesting": "harvesting",
+    "threshing": "harvesting",
+    "packaging": "packaging",
+    "packing": "packaging",
+    "bags": "packaging",
+    "transport": "transportation",
+    "transportation": "transportation",
+    "freight": "transportation",
+    "misc": "miscellaneous",
+    "miscellaneous": "miscellaneous",
+    "miscellaneous_expenses": "miscellaneous",
+}
+
+
+# Official Kerala SLTC / NABARD-aligned Scale of Finance Aggregate Reference Benchmarks (INR / acre)
+# Strictly aggregate credit benchmarks published via Kerala State Co-operative Bank (kerala.bank.in) & NABARD SLTC Kerala.
+OFFICIAL_SCALE_OF_FINANCE_KERALA: Dict[str, Dict[str, Any]] = {
+    "paddy": {
+        "crop_name": "Paddy",
+        "amount_per_acre_inr": Decimal("55000.00"),
+        "range_per_acre_inr": {"min": 45000.0, "standard": 55000.0, "max": 65000.0},
+        "variants_note": "HYV Virippu/Mundakan ₹50,000/acre; Local/General ₹55,000/acre; Puncha high-input ₹65,000/acre",
+        "source": "SLTC Kerala / NABARD KCC Scale of Finance (Kerala State Co-operative Bank)",
+        "url": "https://kerala.bank.in",
+        "publication_date": "2025-2026",
+        "geographic_applicability": "Kerala (Statewide SLTC benchmark)",
+        "unit": "INR/acre",
+        "reference_period": "Per crop season (Virippu / Mundakan / Puncha)",
+    },
+    "banana": {
+        "crop_name": "Banana",
+        "amount_per_acre_inr": Decimal("300000.00"),
+        "range_per_acre_inr": {"min": 210000.0, "standard": 300000.0, "max": 320000.0},
+        "variants_note": "Nendran/Red ₹3,00,000/acre; Other varieties ₹2,90,000/acre; Ratoon ₹2,10,000/acre",
+        "source": "SLTC Kerala / NABARD KCC Scale of Finance (Kerala State Co-operative Bank)",
+        "url": "https://kerala.bank.in",
+        "publication_date": "2025-2026",
+        "geographic_applicability": "Kerala (Statewide SLTC benchmark)",
+        "unit": "INR/acre",
+        "reference_period": "Per crop cycle (10-12 months)",
+    },
+    "coconut": {
+        "crop_name": "Coconut",
+        "amount_per_acre_inr": Decimal("90000.00"),
+        "range_per_acre_inr": {"min": 80000.0, "standard": 90000.0, "max": 100000.0},
+        "variants_note": "Rain-fed maintenance ₹80,000/acre; Irrigated ₹1,00,000/acre",
+        "source": "SLTC Kerala / NABARD KCC Scale of Finance (Kerala State Co-operative Bank)",
+        "url": "https://kerala.bank.in",
+        "publication_date": "2025-2026",
+        "geographic_applicability": "Kerala (Statewide SLTC benchmark)",
+        "unit": "INR/acre",
+        "reference_period": "Annual maintenance cycle (bearing palms)",
+    },
+    "groundnut": {
+        "crop_name": "Groundnut",
+        "amount_per_acre_inr": Decimal("33000.00"),
+        "range_per_acre_inr": {"min": 27500.0, "standard": 33000.0, "max": 38500.0},
+        "variants_note": "Rain-fed ₹27,500/acre; Irrigated ₹38,500/acre",
+        "source": "SLTC Kerala / NABARD KCC Scale of Finance (Kerala State Co-operative Bank)",
+        "url": "https://kerala.bank.in",
+        "publication_date": "2025-2026",
+        "geographic_applicability": "Kerala (Statewide SLTC benchmark)",
+        "unit": "INR/acre",
+        "reference_period": "Per crop season",
+    },
+    "vegetables": {
+        "crop_name": "Vegetables",
+        "amount_per_acre_inr": Decimal("200000.00"),
+        "range_per_acre_inr": {"min": 183000.0, "standard": 200000.0, "max": 300000.0},
+        "variants_note": "Cool season ₹1,83,000/acre; General ₹2,00,000/acre; Pandal vegetables ₹3,00,000/acre",
+        "source": "SLTC Kerala / NABARD KCC Scale of Finance (Kerala State Co-operative Bank)",
+        "url": "https://kerala.bank.in",
+        "publication_date": "2025-2026",
+        "geographic_applicability": "Kerala (Statewide SLTC benchmark)",
+        "unit": "INR/acre",
+        "reference_period": "Per crop cycle",
+    },
+    "tapioca": {
+        "crop_name": "Tapioca",
+        "amount_per_acre_inr": Decimal("89000.00"),
+        "range_per_acre_inr": {"min": 75000.0, "standard": 89000.0, "max": 100000.0},
+        "variants_note": "Rain-fed ₹75,000-78,000/acre; Standard/Irrigated ₹1,00,000/acre",
+        "source": "SLTC Kerala / NABARD KCC Scale of Finance (Kerala State Co-operative Bank)",
+        "url": "https://kerala.bank.in",
+        "publication_date": "2025-2026",
+        "geographic_applicability": "Kerala (Statewide SLTC benchmark)",
+        "unit": "INR/acre",
+        "reference_period": "Per crop cycle (8-10 months)",
+    },
+    "ginger": {
+        "crop_name": "Ginger",
+        "amount_per_acre_inr": Decimal("225000.00"),
+        "range_per_acre_inr": {"min": 110000.0, "standard": 225000.0, "max": 225000.0},
+        "variants_note": "Intercrop/mulched ₹1,10,000/acre; Standard monocrop ₹2,25,000/acre",
+        "source": "SLTC Kerala / NABARD KCC Scale of Finance (Kerala State Co-operative Bank)",
+        "url": "https://kerala.bank.in",
+        "publication_date": "2025-2026",
+        "geographic_applicability": "Kerala (Statewide SLTC benchmark)",
+        "unit": "INR/acre",
+        "reference_period": "Per crop cycle (8-9 months)",
+    },
+}
+
+# Structural indicative category shares derived from DES Kerala Cost of Cultivation framework
+# (Human labour ~40-50%, fertilizers/manures ~10-20%, crop-specific planting material & protection).
+# Used ONLY when caller explicitly sets `allow_scale_of_finance_estimates=True` and marked ESTIMATED / LOW confidence.
+DES_STRUCTURAL_SHARES: Dict[str, Dict[str, Decimal]] = {
+    "paddy": {
+        "land_preparation": Decimal("0.10"), "seeds_and_seedlings": Decimal("0.06"),
+        "sowing_and_planting": Decimal("0.11"), "organic_fertilizers": Decimal("0.05"),
+        "chemical_fertilizers": Decimal("0.09"), "irrigation_and_water": Decimal("0.04"),
+        "labour": Decimal("0.22"), "pest_and_disease_management": Decimal("0.06"),
+        "equipment_and_machinery": Decimal("0.10"), "harvesting": Decimal("0.11"),
+        "packaging": Decimal("0.02"), "transportation": Decimal("0.02"),
+        "miscellaneous": Decimal("0.02"),
+    },
+    "banana": {
+        "land_preparation": Decimal("0.08"), "seeds_and_seedlings": Decimal("0.16"),
+        "sowing_and_planting": Decimal("0.06"), "organic_fertilizers": Decimal("0.08"),
+        "chemical_fertilizers": Decimal("0.12"), "irrigation_and_water": Decimal("0.07"),
+        "labour": Decimal("0.20"), "pest_and_disease_management": Decimal("0.07"),
+        "equipment_and_machinery": Decimal("0.03"), "harvesting": Decimal("0.05"),
+        "packaging": Decimal("0.02"), "transportation": Decimal("0.03"),
+        "miscellaneous": Decimal("0.03"),
+    },
+    "coconut": {
+        "land_preparation": Decimal("0.04"), "seeds_and_seedlings": Decimal("0.02"),
+        "sowing_and_planting": Decimal("0.02"), "organic_fertilizers": Decimal("0.14"),
+        "chemical_fertilizers": Decimal("0.12"), "irrigation_and_water": Decimal("0.09"),
+        "labour": Decimal("0.24"), "pest_and_disease_management": Decimal("0.07"),
+        "equipment_and_machinery": Decimal("0.03"), "harvesting": Decimal("0.16"),
+        "packaging": Decimal("0.01"), "transportation": Decimal("0.03"),
+        "miscellaneous": Decimal("0.03"),
+    },
+    "groundnut": {
+        "land_preparation": Decimal("0.11"), "seeds_and_seedlings": Decimal("0.15"),
+        "sowing_and_planting": Decimal("0.09"), "organic_fertilizers": Decimal("0.06"),
+        "chemical_fertilizers": Decimal("0.08"), "irrigation_and_water": Decimal("0.06"),
+        "labour": Decimal("0.20"), "pest_and_disease_management": Decimal("0.06"),
+        "equipment_and_machinery": Decimal("0.05"), "harvesting": Decimal("0.09"),
+        "packaging": Decimal("0.02"), "transportation": Decimal("0.02"),
+        "miscellaneous": Decimal("0.01"),
+    },
+    "vegetables": {
+        "land_preparation": Decimal("0.08"), "seeds_and_seedlings": Decimal("0.10"),
+        "sowing_and_planting": Decimal("0.07"), "organic_fertilizers": Decimal("0.10"),
+        "chemical_fertilizers": Decimal("0.10"), "irrigation_and_water": Decimal("0.07"),
+        "labour": Decimal("0.23"), "pest_and_disease_management": Decimal("0.08"),
+        "equipment_and_machinery": Decimal("0.03"), "harvesting": Decimal("0.07"),
+        "packaging": Decimal("0.02"), "transportation": Decimal("0.03"),
+        "miscellaneous": Decimal("0.02"),
+    },
+    "tapioca": {
+        "land_preparation": Decimal("0.12"), "seeds_and_seedlings": Decimal("0.09"),
+        "sowing_and_planting": Decimal("0.08"), "organic_fertilizers": Decimal("0.09"),
+        "chemical_fertilizers": Decimal("0.09"), "irrigation_and_water": Decimal("0.04"),
+        "labour": Decimal("0.24"), "pest_and_disease_management": Decimal("0.04"),
+        "equipment_and_machinery": Decimal("0.04"), "harvesting": Decimal("0.10"),
+        "packaging": Decimal("0.02"), "transportation": Decimal("0.03"),
+        "miscellaneous": Decimal("0.02"),
+    },
+    "ginger": {
+        "land_preparation": Decimal("0.09"), "seeds_and_seedlings": Decimal("0.24"),
+        "sowing_and_planting": Decimal("0.07"), "organic_fertilizers": Decimal("0.11"),
+        "chemical_fertilizers": Decimal("0.07"), "irrigation_and_water": Decimal("0.04"),
+        "labour": Decimal("0.17"), "pest_and_disease_management": Decimal("0.07"),
+        "equipment_and_machinery": Decimal("0.02"), "harvesting": Decimal("0.06"),
+        "packaging": Decimal("0.02"), "transportation": Decimal("0.02"),
+        "miscellaneous": Decimal("0.02"),
+    },
+}
+
+
+def _round_money(val: Decimal) -> Decimal:
+    return val.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+
+
+def normalize_cost_category(raw_category: Optional[str]) -> Optional[str]:
+    if not raw_category:
+        return None
+    key = raw_category.strip().lower().replace(" ", "_").replace("-", "_")
+    return COST_CATEGORY_ALIASES.get(key)
+
+
+def convert_to_per_acre_and_ha(
+    amount: Decimal,
+    unit: str,
+    area_acres: Optional[Decimal] = None,
+) -> Tuple[Decimal, Decimal]:
+    """Converts an expense amount from INR/acre, INR/hectare, or TOTAL_INR into (per_acre, per_ha)."""
+    u = (unit or "INR/acre").strip().lower().replace(" ", "")
+    if u in ("inr/acre", "rs/acre", "acre", "per_acre"):
+        per_acre = amount
+        per_ha = amount * ACRES_PER_HECTARE
+    elif u in ("inr/hectare", "inr/ha", "rs/hectare", "rs/ha", "hectare", "ha", "per_hectare"):
+        per_ha = amount
+        per_acre = amount / ACRES_PER_HECTARE
+    elif u in ("total_inr", "total", "inr", "rs"):
+        if area_acres is None or area_acres <= Decimal("0"):
+            raise ValueError("Cultivation area > 0 is required to convert 'TOTAL_INR' costs to per-acre/hectare.")
+        per_acre = amount / area_acres
+        per_ha = per_acre * ACRES_PER_HECTARE
+    else:
+        raise ValueError(f"Unsupported cost unit '{unit}'. Use 'INR/acre', 'INR/hectare', or 'TOTAL_INR'.")
+
+    return _round_money(per_acre), _round_money(per_ha)
+
+
+class CultivationCostService:
+    """Computes transparent 13-category cultivation cost breakdowns for Kerala / Palakkad crops."""
+
+    COST_DATA_SOURCES: List[Dict[str, Any]] = [
+        {
+            "source_id": "sltc_kerala_nabard",
+            "name": "SLTC Kerala / NABARD-aligned Scale of Finance (Kerala State Co-operative Bank)",
+            "url": "https://kerala.bank.in",
+            "publication_date": "2025-2026",
+            "geographic_applicability": "Kerala",
+            "licensing": "Public KCC institutional scale benchmark; attribution required",
+        },
+        {
+            "source_id": "des_kerala_cost",
+            "name": "DES Kerala — Report on the Cost of Cultivation of Important Crops in Kerala",
+            "url": "https://ecostat.kerala.gov.in",
+            "publication_date": "Annual EARAS series",
+            "geographic_applicability": "Kerala state & districts",
+            "licensing": "Government of Kerala / Crown copyright; attribution required; bulk redistribution restricted",
+        },
+        {
+            "source_id": "kau_pop_cost",
+            "name": "Kerala Agricultural University (KAU) — Package of Practices & Input Norms",
+            "url": "https://kau.in",
+            "publication_date": "15th Ed. / current",
+            "geographic_applicability": "Kerala agro-climatic zones",
+            "licensing": "CC BY-SA 4.0; mandatory KAU citation",
+        },
+        {
+            "source_id": "cultivation_cost_records_db",
+            "name": "Verified Database Cost Benchmarks (cultivation_cost_records / crop_costs / transport_cost_index)",
+            "url": "",
+            "publication_date": "Observation effective_date / last_updated",
+            "geographic_applicability": "State & District specific",
+            "licensing": "Internal verified database store",
+        },
+    ]
+
+    @staticmethod
+    def _resolve_area(
+        area_acres: Optional[float],
+        area_ha: Optional[float],
+    ) -> Tuple[Optional[Decimal], Optional[Decimal], Optional[str]]:
+        if area_acres is not None:
+            ac = Decimal(str(area_acres))
+            ha = ac * HECTARES_PER_ACRE
+            return ac, ha, "acres"
+        if area_ha is not None:
+            ha = Decimal(str(area_ha))
+            ac = ha * ACRES_PER_HECTARE
+            return ac, ha, "hectares"
+        return None, None, None
+
+    @staticmethod
+    def _load_db_category_benchmarks(
+        db: Optional[Session],
+        crop_names: List[str],
+        state: str,
+        district: str,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Loads verified category benchmarks from CultivationCostRecord and CropCost tables."""
+        benchmarks: Dict[str, Dict[str, Any]] = {}
+        if db is None:
+            return benchmarks
+
+        # 1. CultivationCostRecord (granular per-category records, prioritized highest)
+        rows = (
+            db.query(CultivationCostRecord)
+            .filter(
+                CultivationCostRecord.state.ilike(f"%{state}%"),
+                CultivationCostRecord.district.ilike(f"%{district}%"),
+                CultivationCostRecord.validation_status != ValidationStatus.REJECTED.value,
+            )
+            .order_by(CultivationCostRecord.effective_date.desc())
+            .all()
+        )
+        lower_names = {n.lower() for n in crop_names if n}
+        for r in rows:
+            if r.crop.strip().lower() not in lower_names:
+                continue
+            std_cat = normalize_cost_category(r.cost_category)
+            if not std_cat or std_cat in benchmarks:
+                continue
+            if (r.unit or "").strip().lower() not in ("inr/acre", "rs/acre", "inr/hectare", "rs/hectare", "inr/ha"):
+                continue
+            per_acre, per_ha = convert_to_per_acre_and_ha(Decimal(str(r.amount)), r.unit)
+            benchmarks[std_cat] = {
+                "category": std_cat,
+                "label": COST_CATEGORY_LABELS[std_cat],
+                "per_acre_inr": per_acre,
+                "per_hectare_inr": per_ha,
+                "provenance_type": "OFFICIAL_BENCHMARK",
+                "metadata": {
+                    "source": r.source,
+                    "publication_date": r.effective_date.isoformat() if r.effective_date else None,
+                    "geographic_applicability": f"{r.district}, {r.state}",
+                    "crop": r.crop,
+                    "cost_category": std_cat,
+                    "unit": r.unit,
+                    "reference_period": r.effective_date.isoformat() if r.effective_date else "Recorded observation",
+                    "data_quality": r.data_quality,
+                },
+            }
+
+        # 2. Legacy/summary CropCost table (seed, chemical fertilizer, labour, irrigation)
+        cost_row = None
+        for cname in crop_names:
+            cost_row = (
+                db.query(CropCost)
+                .filter(
+                    CropCost.crop_name.ilike(cname),
+                    CropCost.state.ilike(f"%{state}%"),
+                    CropCost.district.ilike(f"%{district}%"),
+                )
+                .order_by(CropCost.created_at.desc())
+                .first()
+            )
+            if cost_row:
+                break
+
+        if cost_row:
+            ref_date = cost_row.last_updated.date().isoformat() if cost_row.last_updated else None
+            src = cost_row.source_reference or "Database CropCost Benchmark"
+            legacy_pairs = [
+                ("seeds_and_seedlings", cost_row.seed_cost_per_acre),
+                ("chemical_fertilizers", cost_row.fertilizer_cost_per_acre),
+                ("labour", cost_row.labor_cost_per_acre),
+                ("irrigation_and_water", cost_row.irrigation_cost_per_acre),
+            ]
+            for cat_key, val in legacy_pairs:
+                if cat_key in benchmarks or val is None or Decimal(str(val)) <= Decimal("0"):
+                    continue
+                per_acre, per_ha = convert_to_per_acre_and_ha(Decimal(str(val)), "INR/acre")
+                benchmarks[cat_key] = {
+                    "category": cat_key,
+                    "label": COST_CATEGORY_LABELS[cat_key],
+                    "per_acre_inr": per_acre,
+                    "per_hectare_inr": per_ha,
+                    "provenance_type": "OFFICIAL_BENCHMARK",
+                    "metadata": {
+                        "source": src,
+                        "publication_date": ref_date,
+                        "geographic_applicability": f"{cost_row.district}, {cost_row.state}",
+                        "crop": cost_row.crop_name,
+                        "cost_category": cat_key,
+                        "unit": "INR/acre",
+                        "reference_period": ref_date or "Crop cycle",
+                        "data_quality": DataQuality.HISTORICAL.value,
+                    },
+                }
+
+        return benchmarks
+
+    def estimate_cost(
+        self,
+        *,
+        crop_name: str,
+        state: str = "Kerala",
+        district: str = "Palakkad",
+        area_acres: Optional[float] = None,
+        area_ha: Optional[float] = None,
+        farmer_costs: Optional[List[Dict[str, Any]]] = None,
+        mandi_distance_km: Optional[float] = None,
+        expected_yield_t_ha: Optional[float] = None,
+        allow_scale_of_finance_estimates: bool = False,
+        scale_variant_multiplier: float = 1.0,
+        db: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """
+        Calculates transparent 13-category cultivation costs with strict precedence:
+        Farmer-Provided > Official DB Benchmark > Optional Estimated Split (if opted in) > Missing.
+        """
+        norm_state = normalize_state_name(state) if state else "Kerala"
+        norm_district = normalize_district_name(district) if district else "Palakkad"
+        profile = agricultural_data_service.get_crop_profile(crop_name)
+
+        resolved_crop_name = profile.crop_name if profile else crop_name.strip()
+        crop_id = profile.crop_id if profile else resolved_crop_name.lower().replace(" ", "_")
+        lookup_names = (
+            [profile.crop_name, profile.canonical_market_name, crop_name.strip()]
+            if profile
+            else [crop_name.strip()]
+        )
+
+        ac_dec, ha_dec, area_unit_orig = self._resolve_area(area_acres, area_ha)
+        sof_ref = OFFICIAL_SCALE_OF_FINANCE_KERALA.get(crop_id)
+
+        # Parse & normalize farmer-provided costs first (strict precedence)
+        farmer_map: Dict[str, Dict[str, Any]] = {}
+        invalid_farmer_entries: List[str] = []
+        for entry in farmer_costs or []:
+            raw_cat = entry.get("category")
+            std_cat = normalize_cost_category(raw_cat)
+            if not std_cat:
+                invalid_farmer_entries.append(str(raw_cat))
+                continue
+            amt = Decimal(str(entry["amount"]))
+            if amt < Decimal("0"):
+                raise ValueError(f"Farmer cost for '{std_cat}' cannot be negative.")
+            unit = entry.get("unit") or "INR/acre"
+            per_acre, per_ha = convert_to_per_acre_and_ha(amt, unit, area_acres=ac_dec)
+            farmer_map[std_cat] = {
+                "category": std_cat,
+                "label": COST_CATEGORY_LABELS[std_cat],
+                "per_acre_inr": per_acre,
+                "per_hectare_inr": per_ha,
+                "provenance_type": "FARMER_PROVIDED",
+                "metadata": {
+                    "source": "Farmer Input",
+                    "publication_date": None,
+                    "geographic_applicability": f"{norm_district}, {norm_state}",
+                    "crop": resolved_crop_name,
+                    "cost_category": std_cat,
+                    "unit": unit,
+                    "reference_period": entry.get("notes") or "Farmer-entered current cycle",
+                    "entered_by_farmer": True,
+                },
+            }
+
+        if invalid_farmer_entries:
+            raise ValueError(
+                f"Unknown cultivation cost category/categories: {', '.join(invalid_farmer_entries)}. "
+                f"Supported categories: {', '.join(COST_CATEGORIES)}"
+            )
+
+        db_benchmarks = self._load_db_category_benchmarks(db, lookup_names, norm_state, norm_district)
+
+        # Optional DB TransportCostIndex or Freight Model estimate for 'transportation' when yield known
+        freight_estimate: Optional[Dict[str, Any]] = None
+        if (
+            "transportation" not in farmer_map
+            and "transportation" not in db_benchmarks
+            and expected_yield_t_ha is not None
+            and expected_yield_t_ha > 0
+        ):
+            quintals_per_acre = (Decimal(str(expected_yield_t_ha)) * Decimal("10")) / ACRES_PER_HECTARE
+            if db is not None:
+                t_row = (
+                    db.query(TransportCostIndex)
+                    .filter(TransportCostIndex.from_district.ilike(f"%{norm_district}%"))
+                    .order_by(TransportCostIndex.updated_at.desc())
+                    .first()
+                )
+                if t_row and t_row.estimated_cost_per_quintal_inr > 0:
+                    f_per_acre = Decimal(str(t_row.estimated_cost_per_quintal_inr)) * quintals_per_acre
+                    f_per_acre, f_per_ha = convert_to_per_acre_and_ha(f_per_acre, "INR/acre")
+                    db_benchmarks["transportation"] = {
+                        "category": "transportation",
+                        "label": COST_CATEGORY_LABELS["transportation"],
+                        "per_acre_inr": f_per_acre,
+                        "per_hectare_inr": f_per_ha,
+                        "provenance_type": "OFFICIAL_BENCHMARK",
+                        "metadata": {
+                            "source": f"TransportCostIndex ({t_row.to_mandi}, {t_row.distance_km} km)",
+                            "publication_date": t_row.updated_at.date().isoformat() if t_row.updated_at else None,
+                            "geographic_applicability": f"{norm_district}, {norm_state}",
+                            "crop": resolved_crop_name,
+                            "cost_category": "transportation",
+                            "unit": "INR/acre",
+                            "reference_period": "Per crop cycle",
+                            "data_quality": DataQuality.HISTORICAL.value,
+                        },
+                    }
+            if "transportation" not in db_benchmarks and mandi_distance_km is not None:
+                freight_res = FinancialCropOptimizer.calculate_freight_cost(
+                    Decimal(str(mandi_distance_km)), quintals_per_acre
+                )
+                f_per_acre = Decimal(str(freight_res["total_freight_cost"]))
+                f_per_acre, f_per_ha = convert_to_per_acre_and_ha(f_per_acre, "INR/acre")
+                freight_estimate = {
+                    "category": "transportation",
+                    "label": COST_CATEGORY_LABELS["transportation"],
+                    "per_acre_inr": f_per_acre,
+                    "per_hectare_inr": f_per_ha,
+                    "provenance_type": "ESTIMATED",
+                    "metadata": {
+                        "source": f"Freight Model (₹0.35/Q/km + ₹30/Q handling × {mandi_distance_km} km)",
+                        "publication_date": None,
+                        "geographic_applicability": f"{norm_district}, {norm_state}",
+                        "crop": resolved_crop_name,
+                        "cost_category": "transportation",
+                        "unit": "INR/acre",
+                        "reference_period": "Estimated from yield & distance",
+                        "data_quality": DataQuality.ESTIMATED.value,
+                    },
+                }
+
+        # Optional SLTC + DES indicative allocation ONLY when explicitly requested
+        sltc_shares = DES_STRUCTURAL_SHARES.get(crop_id) if allow_scale_of_finance_estimates else None
+
+        farmer_provided_costs: List[Dict[str, Any]] = []
+        official_benchmark_costs: List[Dict[str, Any]] = []
+        estimated_costs: List[Dict[str, Any]] = []
+        missing_categories: List[str] = []
+        expense_breakdown: List[Dict[str, Any]] = []
+
+        for cat in COST_CATEGORIES:
+            chosen: Optional[Dict[str, Any]] = None
+            if cat in farmer_map:
+                chosen = farmer_map[cat]
+            elif cat in db_benchmarks:
+                chosen = db_benchmarks[cat]
+            elif cat == "transportation" and freight_estimate is not None:
+                chosen = freight_estimate
+            elif sof_ref is not None and sltc_shares is not None and cat in sltc_shares:
+                base_acre = sof_ref["amount_per_acre_inr"] * Decimal(str(scale_variant_multiplier))
+                est_acre = _round_money(base_acre * sltc_shares[cat])
+                est_ha = _round_money(est_acre * ACRES_PER_HECTARE)
+                chosen = {
+                    "category": cat,
+                    "label": COST_CATEGORY_LABELS[cat],
+                    "per_acre_inr": est_acre,
+                    "per_hectare_inr": est_ha,
+                    "provenance_type": "ESTIMATED",
+                    "metadata": {
+                        "source": f"Indicative split ({float(sltc_shares[cat])*100:.0f}%) of {sof_ref['source']}",
+                        "publication_date": sof_ref["publication_date"],
+                        "geographic_applicability": sof_ref["geographic_applicability"],
+                        "crop": resolved_crop_name,
+                        "cost_category": cat,
+                        "unit": "INR/acre",
+                        "reference_period": sof_ref["reference_period"],
+                        "data_quality": DataQuality.ESTIMATED.value,
+                    },
+                }
+
+            if chosen is None:
+                missing_categories.append(cat)
+                expense_breakdown.append({
+                    "category": cat,
+                    "label": COST_CATEGORY_LABELS[cat],
+                    "status": "MISSING",
+                    "cost_per_acre_inr": None,
+                    "cost_per_hectare_inr": None,
+                    "total_cost_inr": None,
+                    "metadata": None,
+                })
+            else:
+                per_ac = chosen["per_acre_inr"]
+                per_ha = chosen["per_hectare_inr"]
+                if area_unit_orig == "hectares" and ha_dec is not None:
+                    tot = _round_money(per_ha * ha_dec)
+                elif ac_dec is not None:
+                    tot = _round_money(per_ac * ac_dec)
+                else:
+                    tot = None
+                item_out = {
+                    "category": cat,
+                    "label": chosen["label"],
+                    "status": chosen["provenance_type"],
+                    "cost_per_acre_inr": float(per_ac),
+                    "cost_per_hectare_inr": float(per_ha),
+                    "total_cost_inr": float(tot) if tot is not None else None,
+                    "metadata": chosen["metadata"],
+                }
+                expense_breakdown.append(item_out)
+                if chosen["provenance_type"] == "FARMER_PROVIDED":
+                    farmer_provided_costs.append(item_out)
+                elif chosen["provenance_type"] == "OFFICIAL_BENCHMARK":
+                    official_benchmark_costs.append(item_out)
+                else:
+                    estimated_costs.append(item_out)
+
+        # Sum exact observed/estimated totals using Decimal
+        total_per_acre_dec = sum(
+            (Decimal(str(x["cost_per_acre_inr"])) for x in expense_breakdown if x["cost_per_acre_inr"] is not None),
+            Decimal("0.00"),
+        )
+        total_per_ha_dec = sum(
+            (Decimal(str(x["cost_per_hectare_inr"])) for x in expense_breakdown if x["cost_per_hectare_inr"] is not None),
+            Decimal("0.00"),
+        )
+        if area_unit_orig == "hectares" and ha_dec is not None:
+            total_inv_dec = _round_money(total_per_ha_dec * ha_dec)
+        elif ac_dec is not None:
+            total_inv_dec = _round_money(total_per_acre_dec * ac_dec)
+        else:
+            total_inv_dec = None
+
+        # Confidence & status classification
+        verified_count = len(farmer_provided_costs) + len(official_benchmark_costs)
+        estimated_count = len(estimated_costs)
+        total_covered = verified_count + estimated_count
+
+        if profile is None and total_covered == 0:
+            status = "insufficient_data"
+            confidence = "INSUFFICIENT"
+        elif verified_count >= 10:
+            status = "complete" if not missing_categories else "partial"
+            confidence = "HIGH"
+        elif verified_count >= 4:
+            status = "partial" if missing_categories else "estimated"
+            confidence = "MEDIUM"
+        elif total_covered > 0:
+            status = "estimated" if verified_count == 0 else "partial"
+            confidence = "LOW"
+        elif sof_ref is not None:
+            status = "aggregate_benchmark_only"
+            confidence = "LOW"
+        else:
+            status = "insufficient_data"
+            confidence = "INSUFFICIENT"
+
+        missing_information: List[str] = list(missing_categories)
+        if ac_dec is None:
+            missing_information.append("cultivation_area")
+        if profile is None:
+            missing_information.append("official_crop_scale_of_finance_profile")
+
+        sof_out = None
+        if sof_ref is not None:
+            sof_ac = _round_money(sof_ref["amount_per_acre_inr"] * Decimal(str(scale_variant_multiplier)))
+            sof_ha = _round_money(sof_ac * ACRES_PER_HECTARE)
+            sof_tot = _round_money(sof_ac * ac_dec) if ac_dec is not None else None
+            sof_out = {
+                "standard_per_acre_inr": float(sof_ac),
+                "standard_per_hectare_inr": float(sof_ha),
+                "standard_total_inr": float(sof_tot) if sof_tot is not None else None,
+                "range_per_acre_inr": sof_ref["range_per_acre_inr"],
+                "variants_note": sof_ref["variants_note"],
+                "source": sof_ref["source"],
+                "url": sof_ref["url"],
+                "publication_date": sof_ref["publication_date"],
+                "geographic_applicability": sof_ref["geographic_applicability"],
+                "reference_period": sof_ref["reference_period"],
+            }
+
+        provenance_summary = {
+            "farmer_provided_categories": len(farmer_provided_costs),
+            "official_benchmark_categories": len(official_benchmark_costs),
+            "estimated_categories": len(estimated_costs),
+            "missing_categories": len(missing_categories),
+            "total_categories": len(COST_CATEGORIES),
+            "scale_of_finance_estimates_enabled": allow_scale_of_finance_estimates,
+            "sources": self.COST_DATA_SOURCES,
+        }
+
+        explanation = (
+            f"Cultivation cost assessment for {resolved_crop_name} in {norm_district}, {norm_state}: "
+            f"{len(farmer_provided_costs)} farmer-provided, {len(official_benchmark_costs)} official DB benchmark, "
+            f"{len(estimated_costs)} estimated, and {len(missing_categories)} missing categories out of {len(COST_CATEGORIES)}. "
+            f"Sum of itemized costs: ₹{float(_round_money(total_per_acre_dec)):,.2f}/acre "
+            f"(₹{float(_round_money(total_per_ha_dec)):,.2f}/ha). Confidence: {confidence}."
+        )
+        if sof_out is not None and verified_count == 0 and estimated_count == 0:
+            explanation += (
+                f" Official SLTC/NABARD Scale of Finance aggregate reference is ₹{sof_out['standard_per_acre_inr']:,.2f}/acre "
+                "(set allow_scale_of_finance_estimates=true or supply category costs for itemized totals)."
+            )
+
+        return {
+            "crop_name": resolved_crop_name,
+            "crop_id": crop_id,
+            "state": norm_state,
+            "district": norm_district,
+            "status": status,
+            "cultivation_area": {
+                "acres": float(ac_dec.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)) if ac_dec is not None else None,
+                "hectares": float(ha_dec.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)) if ha_dec is not None else None,
+            },
+            "expense_breakdown": expense_breakdown,
+            "farmer_provided_costs": farmer_provided_costs,
+            "official_benchmark_costs": official_benchmark_costs,
+            "estimated_costs": estimated_costs,
+            "missing_expense_categories": missing_categories,
+            "total_cost_per_acre_inr": float(_round_money(total_per_acre_dec)),
+            "total_cost_per_hectare_inr": float(_round_money(total_per_ha_dec)),
+            "total_investment_inr": float(total_inv_dec) if total_inv_dec is not None else None,
+            "official_scale_of_finance_reference": sof_out,
+            "data_provenance": provenance_summary,
+            "confidence_level": confidence,
+            "missing_information": missing_information,
+            "explanation": explanation,
+            "disclaimer": "Cost estimate for planning purposes only; actual expenses vary with local wages and input prices.",
+        }
+
+
+cultivation_cost_service = CultivationCostService()

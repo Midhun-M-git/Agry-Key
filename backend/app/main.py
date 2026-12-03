@@ -12,7 +12,9 @@ from app.routers import (
     auth,
     blockchain,
     community,
+    crops,
     data_quality,
+    financial,
     geo,
     health,
     i18n,
@@ -112,6 +114,8 @@ app.include_router(notifications.router, prefix=settings.API_V1_STR)
 app.include_router(community.router, prefix=settings.API_V1_STR)
 app.include_router(soil.router, prefix=settings.API_V1_STR)
 app.include_router(services.router, prefix=settings.API_V1_STR)
+app.include_router(crops.router, prefix=settings.API_V1_STR)
+app.include_router(financial.router, prefix=settings.API_V1_STR)
 app.include_router(data_quality.router, prefix=settings.API_V1_STR)
 app.include_router(model_routes.router, prefix=settings.API_V1_STR)
 

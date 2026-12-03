@@ -1,6 +1,7 @@
-"""Agmarknet and State Agricultural Marketing Boards Mandi Price Ingestion Client."""
+"""Agmarknet and official data.gov.in Mandi Price Ingestion Client."""
 
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import os
 import time
@@ -12,7 +13,16 @@ except ImportError:
     httpx = None
 
 from app.core.config import settings
-from app.intelligence.constants import DataQuality
+from app.intelligence.constants import (
+    DataQuality,
+    SOURCE_DISTRICT_QUERY_MAP,
+    SOURCE_STATE_QUERY_MAP,
+)
+from app.intelligence.ingestion.dataset_adapters import (
+    AgmarknetMarketPriceAdapter,
+    is_valid_resource_id,
+    redact_secrets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -91,120 +101,430 @@ class RateLimitError(RuntimeError):
     """Raised when an external data provider responds with HTTP 429 after retries."""
 
 
+class DataGovApiError(RuntimeError):
+    """Structured error from data.gov.in client with redacted error details."""
+
+    def __init__(self, message: str, error_type: str = "API_ERROR", status_code: Optional[int] = None):
+        super().__init__(redact_secrets(message))
+        self.error_type = error_type
+        self.status_code = status_code
+
+
 class AgmarknetFetcher:
-    """Ingestion client for Agmarknet / data.gov.in APMC mandi prices with retries and provenance."""
+    """Official data.gov.in AGMARKNET client with pagination, retries, rate-limiting, and secret redaction."""
 
-    def __init__(self, timeout_seconds: int = 10, max_retries: int = 3):
-        self.timeout_seconds = timeout_seconds
+    def __init__(
+        self,
+        timeout_seconds: Optional[float] = None,
+        max_retries: int = 3,
+        adapter: Optional[AgmarknetMarketPriceAdapter] = None,
+    ):
+        self.timeout_seconds = float(timeout_seconds or getattr(settings, "DATA_GOV_IN_TIMEOUT_SECONDS", 15.0))
         self.max_retries = max(1, max_retries)
-        self.api_key = os.getenv("DATA_GOV_IN_API_KEY") or getattr(settings, "DATA_GOV_IN_API_KEY", "") or ""
-        resource_id = getattr(settings, "DATA_GOV_IN_RESOURCE_ID", "9ef84268-d588-465a-a308-a864a43d0070")
-        self.api_url = f"https://api.data.gov.in/resource/{resource_id}"
+        self.api_key: Optional[str] = None
+        self.resource_id: Optional[str] = None
+        self.base_url = getattr(settings, "DATA_GOV_IN_BASE_URL", "https://api.data.gov.in/resource").rstrip("/")
+        self.adapter = adapter or AgmarknetMarketPriceAdapter()
 
-    @staticmethod
-    def _parse_float(value: Any) -> Optional[float]:
-        if value is None or value == "":
-            return None
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            return None
+    @property
+    def api_url(self) -> str:
+        rid = self._effective_resource_id()
+        return f"{self.base_url}/{rid}"
 
     def _effective_api_key(self) -> str:
-        return (os.getenv("DATA_GOV_IN_API_KEY") or self.api_key or getattr(settings, "DATA_GOV_IN_API_KEY", "") or "").strip()
+        raw = (
+            self.api_key
+            if self.api_key is not None
+            else (os.getenv("DATA_GOV_IN_API_KEY") or getattr(settings, "DATA_GOV_IN_API_KEY", "") or "")
+        )
+        return raw.strip()
+
+    def _effective_resource_id(self) -> str:
+        raw = (
+            self.resource_id
+            if self.resource_id is not None
+            else (os.getenv("DATA_GOV_IN_RESOURCE_ID") or getattr(settings, "DATA_GOV_IN_RESOURCE_ID", "") or "")
+        )
+        return raw.strip()
+
+    def is_configured(self) -> bool:
+        key = self._effective_api_key()
+        rid = self._effective_resource_id()
+        return bool(key and key != "sample_key" and is_valid_resource_id(rid))
+
+    def fetch_page(
+        self,
+        offset: int = 0,
+        limit: int = 100,
+        district: Optional[str] = None,
+        state: Optional[str] = None,
+        commodity: Optional[str] = None,
+        arrival_date: Optional[str] = None,
+        exact_filters: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Fetches a single paginated slice from data.gov.in with full error handling,
+        schema introspection, retry backoff, and strict secret redaction.
+        """
+        api_key = self._effective_api_key()
+        resource_id = self._effective_resource_id()
+
+        if not api_key or api_key == "sample_key":
+            return {
+                "status": "skipped",
+                "http_status": None,
+                "error_type": "CONFIG_MISSING",
+                "error_message": "DATA_GOV_IN_API_KEY is not configured.",
+                "resource_id": resource_id,
+                "offset": offset,
+                "limit": limit,
+                "total": None,
+                "count": 0,
+                "has_more": False,
+                "discovered_fields": [],
+                "records": [],
+            }
+
+        if not resource_id:
+            return {
+                "status": "skipped",
+                "http_status": None,
+                "error_type": "RESOURCE_ID_MISSING",
+                "error_message": "DATA_GOV_IN_RESOURCE_ID is not configured.",
+                "resource_id": "",
+                "offset": offset,
+                "limit": limit,
+                "total": None,
+                "count": 0,
+                "has_more": False,
+                "discovered_fields": [],
+                "records": [],
+            }
+
+        if not is_valid_resource_id(resource_id):
+            return {
+                "status": "error",
+                "http_status": None,
+                "error_type": "INVALID_RESOURCE_ID",
+                "error_message": f"Invalid DATA_GOV_IN_RESOURCE_ID format: '{resource_id}'.",
+                "resource_id": resource_id,
+                "offset": offset,
+                "limit": limit,
+                "total": None,
+                "count": 0,
+                "has_more": False,
+                "discovered_fields": [],
+                "records": [],
+            }
+
+        if httpx is None:
+            return {
+                "status": "error",
+                "http_status": None,
+                "error_type": "MISSING_DEPENDENCY",
+                "error_message": "httpx is required for data.gov.in HTTP requests.",
+                "resource_id": resource_id,
+                "offset": offset,
+                "limit": limit,
+                "total": None,
+                "count": 0,
+                "has_more": False,
+                "discovered_fields": [],
+                "records": [],
+            }
+
+        url = f"{self.base_url}/{resource_id}"
+        params: Dict[str, Any] = {
+            "api-key": api_key,
+            "format": "json",
+            "limit": max(1, int(limit)),
+            "offset": max(0, int(offset)),
+        }
+        state_key = "filters[state.keyword]" if exact_filters else "filters[state]"
+        district_key = "filters[district.keyword]" if exact_filters else "filters[district]"
+        date_key = "filters[arrival_date.keyword]" if exact_filters else "filters[arrival_date]"
+
+        if state and state.strip():
+            raw_s = state.strip()
+            params[state_key] = SOURCE_STATE_QUERY_MAP.get(raw_s.lower(), raw_s)
+        if district and district.strip():
+            raw_d = district.strip()
+            params[district_key] = SOURCE_DISTRICT_QUERY_MAP.get(raw_d.lower(), raw_d)
+        if commodity and commodity.strip():
+            params["filters[commodity]"] = commodity.strip()
+        if arrival_date and arrival_date.strip():
+            params[date_key] = arrival_date.strip()
+
+        now = datetime.now(timezone.utc)
+        last_error_type = "API_ERROR"
+        last_error_msg = "Unknown API error"
+        last_status: Optional[int] = None
+
+        for attempt in range(self.max_retries):
+            try:
+                headers = {
+                    "User-Agent": "Mozilla/5.0 (compatible; AgryKey-DataClient/1.0)",
+                    "Accept": "application/json",
+                }
+                with httpx.Client(timeout=self.timeout_seconds, headers=headers) as client:
+                    resp = client.get(url, params=params)
+                last_status = resp.status_code
+
+                # Fail fast on auth or missing resource
+                if resp.status_code in (401, 403):
+                    msg = redact_secrets(
+                        f"Authentication/authorization rejected by data.gov.in (HTTP {resp.status_code}).",
+                        [api_key],
+                    )
+                    return {
+                        "status": "error",
+                        "http_status": resp.status_code,
+                        "error_type": "AUTH_ERROR",
+                        "error_message": msg,
+                        "resource_id": resource_id,
+                        "offset": offset,
+                        "limit": limit,
+                        "total": None,
+                        "count": 0,
+                        "has_more": False,
+                        "discovered_fields": [],
+                        "records": [],
+                    }
+
+                if resp.status_code == 404:
+                    return {
+                        "status": "error",
+                        "http_status": 404,
+                        "error_type": "NOT_FOUND",
+                        "error_message": f"Resource '{resource_id}' not found on data.gov.in (HTTP 404).",
+                        "resource_id": resource_id,
+                        "offset": offset,
+                        "limit": limit,
+                        "total": None,
+                        "count": 0,
+                        "has_more": False,
+                        "discovered_fields": [],
+                        "records": [],
+                    }
+
+                if resp.status_code == 429:
+                    retry_after = 2 ** attempt
+                    try:
+                        retry_after = float(resp.headers.get("Retry-After", retry_after))
+                    except (TypeError, ValueError):
+                        retry_after = 2 ** attempt
+                    last_error_type = "RATE_LIMIT"
+                    last_error_msg = f"data.gov.in rate limited (429), retry_after={retry_after}s"
+                    if attempt < self.max_retries - 1:
+                        time.sleep(min(retry_after, 5.0))
+                        continue
+                    return {
+                        "status": "error",
+                        "http_status": 429,
+                        "error_type": last_error_type,
+                        "error_message": redact_secrets(last_error_msg, [api_key]),
+                        "resource_id": resource_id,
+                        "offset": offset,
+                        "limit": limit,
+                        "total": None,
+                        "count": 0,
+                        "has_more": False,
+                        "discovered_fields": [],
+                        "records": [],
+                    }
+
+                if resp.status_code >= 500:
+                    last_error_type = "SERVER_ERROR"
+                    last_error_msg = f"data.gov.in server error (HTTP {resp.status_code})."
+                    if attempt < self.max_retries - 1:
+                        time.sleep(min(2 ** attempt, 4.0))
+                        continue
+                    return {
+                        "status": "error",
+                        "http_status": resp.status_code,
+                        "error_type": last_error_type,
+                        "error_message": redact_secrets(last_error_msg, [api_key]),
+                        "resource_id": resource_id,
+                        "offset": offset,
+                        "limit": limit,
+                        "total": None,
+                        "count": 0,
+                        "has_more": False,
+                        "discovered_fields": [],
+                        "records": [],
+                    }
+
+                if resp.status_code >= 400:
+                    return {
+                        "status": "error",
+                        "http_status": resp.status_code,
+                        "error_type": "HTTP_ERROR",
+                        "error_message": redact_secrets(f"Unexpected HTTP {resp.status_code} from data.gov.in.", [api_key]),
+                        "resource_id": resource_id,
+                        "offset": offset,
+                        "limit": limit,
+                        "total": None,
+                        "count": 0,
+                        "has_more": False,
+                        "discovered_fields": [],
+                        "records": [],
+                    }
+
+                try:
+                    payload = resp.json()
+                except (ValueError, json.JSONDecodeError) as json_err:
+                    return {
+                        "status": "error",
+                        "http_status": resp.status_code,
+                        "error_type": "INVALID_JSON",
+                        "error_message": redact_secrets(f"Invalid JSON from data.gov.in: {json_err}", [api_key]),
+                        "resource_id": resource_id,
+                        "offset": offset,
+                        "limit": limit,
+                        "total": None,
+                        "count": 0,
+                        "has_more": False,
+                        "discovered_fields": [],
+                        "records": [],
+                    }
+
+                if not isinstance(payload, dict):
+                    return {
+                        "status": "error",
+                        "http_status": resp.status_code,
+                        "error_type": "INVALID_JSON",
+                        "error_message": "Expected JSON object payload from data.gov.in.",
+                        "resource_id": resource_id,
+                        "offset": offset,
+                        "limit": limit,
+                        "total": None,
+                        "count": 0,
+                        "has_more": False,
+                        "discovered_fields": [],
+                        "records": [],
+                    }
+
+                raw_records = payload.get("records", [])
+                if not isinstance(raw_records, list):
+                    raw_records = []
+
+                total_raw = payload.get("total")
+                try:
+                    total_count = int(total_raw) if total_raw is not None else None
+                except (TypeError, ValueError):
+                    total_count = None
+
+                discovered_fields: List[str] = []
+                mapped_records: List[Dict[str, Any]] = []
+                for r in raw_records:
+                    if not isinstance(r, dict):
+                        continue
+                    if not discovered_fields:
+                        discovered_fields = sorted(str(k) for k in r.keys())
+                    mapped_records.append(
+                        self.adapter.map_record(
+                            raw=r,
+                            fetched_at=now,
+                            resource_id=resource_id,
+                            fallback_state=state,
+                            fallback_district=district,
+                        )
+                    )
+
+                rec_count = len(mapped_records)
+                if rec_count == 0:
+                    has_more = False
+                elif total_count is not None:
+                    has_more = (offset + rec_count) < total_count
+                else:
+                    has_more = rec_count >= limit
+
+                return {
+                    "status": "ok",
+                    "http_status": resp.status_code,
+                    "error_type": None,
+                    "error_message": None,
+                    "resource_id": resource_id,
+                    "offset": offset,
+                    "limit": limit,
+                    "total": total_count,
+                    "count": rec_count,
+                    "has_more": has_more,
+                    "discovered_fields": discovered_fields,
+                    "records": mapped_records,
+                }
+            except Exception as exc:
+                is_timeout = "timeout" in type(exc).__name__.lower() or "timed out" in str(exc).lower()
+                last_error_type = "TIMEOUT" if is_timeout else "CONNECTION_ERROR"
+                last_error_msg = redact_secrets(str(exc), [api_key])
+                logger.warning(f"[AgmarknetFetcher] Attempt {attempt + 1}/{self.max_retries} failed ({last_error_type}): {last_error_msg}")
+                if attempt < self.max_retries - 1:
+                    time.sleep(min(2 ** attempt, 4.0))
+
+        return {
+            "status": "error",
+            "http_status": last_status,
+            "error_type": last_error_type,
+            "error_message": redact_secrets(last_error_msg, [api_key]),
+            "resource_id": resource_id,
+            "offset": offset,
+            "limit": limit,
+            "total": None,
+            "count": 0,
+            "has_more": False,
+            "discovered_fields": [],
+            "records": [],
+        }
 
     def fetch_from_data_gov_api(
         self,
         district: Optional[str] = None,
         state: Optional[str] = None,
         commodity: Optional[str] = None,
+        arrival_date: Optional[str] = None,
         limit: int = 100,
         offset: int = 0,
     ) -> List[Dict[str, Any]]:
-        """
-        Queries the official data.gov.in AGMARKNET API with exponential backoff and 429 handling.
-        Raises RateLimitError or TimeoutError/httpx.HTTPError on unrecovered transport failures
-        when called directly by ingestors, or returns empty list if no key is configured.
-        """
-        api_key = self._effective_api_key()
-        if not api_key or api_key == "sample_key" or httpx is None:
+        """Backward-compatible single-page fetch that raises RateLimitError/DataGovApiError on transport failures."""
+        page = self.fetch_page(
+            offset=offset,
+            limit=limit,
+            district=district,
+            state=state,
+            commodity=commodity,
+            arrival_date=arrival_date,
+        )
+        if page["status"] == "skipped":
             return []
+        if page["status"] == "error":
+            if page["error_type"] == "RATE_LIMIT":
+                raise RateLimitError(page["error_message"])
+            raise DataGovApiError(
+                page["error_message"] or "data.gov.in API request failed",
+                error_type=page["error_type"] or "API_ERROR",
+                status_code=page["http_status"],
+            )
+        return page["records"]
 
-        params: Dict[str, Any] = {
-            "api-key": api_key,
-            "format": "json",
-            "limit": limit,
-            "offset": offset,
+    def test_connectivity(
+        self,
+        state: Optional[str] = None,
+        district: Optional[str] = None,
+        limit: int = 10,
+    ) -> Dict[str, Any]:
+        """Tests live connectivity with a small request (limit=10) and reports redacted status & schema."""
+        page = self.fetch_page(offset=0, limit=limit, district=district, state=state)
+        return {
+            "configured": self.is_configured(),
+            "status": page["status"],
+            "http_status": page["http_status"],
+            "error_type": page["error_type"],
+            "error_message": page["error_message"],
+            "resource_id": page["resource_id"],
+            "total_remote_records": page["total"],
+            "sample_count": page["count"],
+            "discovered_fields": page["discovered_fields"],
         }
-        if state:
-            params["filters[state]"] = state.strip()
-        if district:
-            params["filters[district]"] = district.strip()
-        if commodity:
-            params["filters[commodity]"] = commodity.strip()
-
-        now = datetime.now(timezone.utc)
-        last_exc: Optional[Exception] = None
-
-        for attempt in range(self.max_retries):
-            try:
-                with httpx.Client(timeout=self.timeout_seconds) as client:
-                    resp = client.get(self.api_url, params=params)
-                if resp.status_code == 429:
-                    retry_after = float(resp.headers.get("Retry-After", 2 ** attempt))
-                    last_exc = RateLimitError(f"data.gov.in rate limited (429), retry_after={retry_after}s")
-                    if attempt < self.max_retries - 1:
-                        time.sleep(min(retry_after, 5.0))
-                        continue
-                    raise last_exc
-                resp.raise_for_status()
-                payload = resp.json()
-                raw_records = payload.get("records", []) if isinstance(payload, dict) else []
-                results: List[Dict[str, Any]] = []
-                for r in raw_records:
-                    if not isinstance(r, dict):
-                        continue
-                    modal = self._parse_float(r.get("modal_price"))
-                    min_p = self._parse_float(r.get("min_price"))
-                    max_p = self._parse_float(r.get("max_price"))
-                    arrival_qty = self._parse_float(r.get("arrival_quantity") or r.get("arrivals_in_qtl") or r.get("arrivals"))
-                    arrival_date = r.get("arrival_date") or r.get("price_date") or r.get("observation_date")
-                    results.append({
-                        "commodity_name": r.get("commodity") or r.get("commodity_name") or "",
-                        "sector": "CROP",
-                        "state": r.get("state") or state or "",
-                        "district": r.get("district") or district or "",
-                        "mandi_name": r.get("market") or r.get("mandi_name") or "",
-                        "variety": r.get("variety"),
-                        "grade": r.get("grade"),
-                        "arrival_date": arrival_date,
-                        "observation_date": arrival_date,
-                        "arrival_quantity": arrival_qty,
-                        "arrival_unit": r.get("arrival_unit") or ("tonnes" if arrival_qty is not None else None),
-                        "modal_price": modal,
-                        "min_price": min_p,
-                        "max_price": max_p,
-                        "price_unit": r.get("price_unit") or "quintal",
-                        "official_source": "Agmarknet Live API (data.gov.in)",
-                        "source_id": "data_gov_in_agmarknet",
-                        "fetched_at": now,
-                        "is_live": True,
-                        "is_fresh": True,
-                        "data_quality": DataQuality.LIVE.value,
-                        "raw_record": r,
-                    })
-                return results
-            except RateLimitError:
-                raise
-            except Exception as exc:
-                last_exc = exc
-                logger.warning(f"[AgmarknetFetcher] API attempt {attempt + 1}/{self.max_retries} failed: {exc}")
-                if attempt < self.max_retries - 1:
-                    time.sleep(min(2 ** attempt, 4.0))
-
-        if last_exc is not None:
-            raise last_exc
-        return []
 
     def fetch_live_mandi_prices(
         self,
@@ -227,7 +547,7 @@ class AgmarknetFetcher:
             if live_records:
                 return live_records
         except Exception as e:
-            logger.warning(f"[AgmarknetFetcher] Live API request failed: {e}")
+            logger.warning(f"[AgmarknetFetcher] Live API request failed: {redact_secrets(str(e), [self._effective_api_key()])}")
 
         if not allow_archive_fallback:
             return []

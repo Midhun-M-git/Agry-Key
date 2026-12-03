@@ -7,7 +7,9 @@ from typing import Any, Optional, Tuple
 
 from app.intelligence.constants import (
     COMMODITY_ALIASES,
+    DISTRICT_EXACT_ALIASES,
     DataQuality,
+    STATE_EXACT_ALIASES,
     VALID_COST_UNITS,
     VALID_PRICE_UNITS,
 )
@@ -24,12 +26,22 @@ def normalize_district_name(raw_district: Optional[str]) -> str:
     if not clean:
         return ""
     clean = re.sub(r"\bdistrict\b", "", clean, flags=re.IGNORECASE).strip()
+    if not clean:
+        return ""
+    exact = DISTRICT_EXACT_ALIASES.get(clean.lower())
+    if exact:
+        return exact
     return clean.title()
 
 
 def normalize_state_name(raw_state: Optional[str]) -> str:
     clean = normalize_whitespace(raw_state)
-    return clean.title() if clean else ""
+    if not clean:
+        return ""
+    exact = STATE_EXACT_ALIASES.get(clean.lower())
+    if exact:
+        return exact
+    return clean.title()
 
 
 def normalize_market_name(raw_market: Optional[str]) -> str:
