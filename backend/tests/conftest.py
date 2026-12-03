@@ -10,6 +10,9 @@ import pytest
 os.environ["ENVIRONMENT"] = "test"
 os.environ["ALLOW_MOCK_PAYMENT"] = "true"
 os.environ["OTP_PROVIDER"] = "mock"
+os.environ["DEVELOPER_AUTH_ENABLED"] = "false"
+os.environ["TEST_LOGIN_NUMBERS"] = ""
+os.environ["TEST_LOGIN_CODE"] = ""
 os.environ["SECRET_KEY"] = "hermetic-test-secret-key-32-chars-minimum-2026"
 os.environ["SMS_API_KEY"] = "mock_test_key"
 os.environ["HUGGINGFACE_API_KEY"] = "mock_hf_test_key"
@@ -46,3 +49,23 @@ def hermetic_test_database_lifecycle():
             os.remove(_test_db_file)
         except Exception:
             pass
+
+
+@pytest.fixture(autouse=True)
+def reset_auth_rate_limits_per_test():
+    """Isolate in-memory OTP and HTTP IP rate limiters between pytest test functions."""
+    from app.main import app
+    from app.routers.auth import reset_otp_rate_limiters
+
+    def _clear_http_limiter():
+        layer = getattr(app, "middleware_stack", None)
+        while layer is not None:
+            if hasattr(layer, "requests") and hasattr(layer, "max_requests"):
+                layer.requests.clear()
+            layer = getattr(layer, "app", None)
+
+    reset_otp_rate_limiters()
+    _clear_http_limiter()
+    yield
+    reset_otp_rate_limiters()
+    _clear_http_limiter()

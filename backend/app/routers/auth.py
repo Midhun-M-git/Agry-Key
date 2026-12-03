@@ -46,8 +46,29 @@ router = APIRouter(prefix="/auth", tags=["Authentication & Accounts"])
 
 
 def _get_test_login_numbers() -> set[str]:
+    """Return normalized phone numbers explicitly authorized for developer/test OTP login."""
     raw = getattr(settings, "TEST_LOGIN_NUMBERS", "") or ""
-    return {n.strip() for n in raw.split(",") if n.strip()}
+    numbers: set[str] = set()
+    for item in raw.split(","):
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        try:
+            numbers.add(normalize_indian_phone(cleaned))
+        except ValueError:
+            numbers.add(cleaned)
+    return numbers
+
+
+_DEV_AUTH_ALLOWED_ENVS = {"development", "dev", "test", "testing", "local", "staging"}
+
+
+def _is_developer_auth_active() -> bool:
+    """Developer auth activates only when explicitly enabled in dev/test/staging (never production)."""
+    env = str(getattr(settings, "ENVIRONMENT", "")).lower()
+    if env == "production" or env not in _DEV_AUTH_ALLOWED_ENVS:
+        return False
+    return bool(getattr(settings, "DEVELOPER_AUTH_ENABLED", False))
 
 
 def _mask_phone(phone: str) -> str:
@@ -62,6 +83,13 @@ _OTP_REQUEST_COOLDOWN_SECONDS = 60
 _OTP_REQUEST_LIMIT = 3
 _MAX_VERIFY_ATTEMPTS = 5
 _otp_requests: dict[str, deque[datetime]] = defaultdict(deque)
+_otp_verify_attempts: dict[str, deque[datetime]] = defaultdict(deque)
+
+
+def reset_otp_rate_limiters() -> None:
+    """Clear in-memory OTP request and verification rate-limit buckets."""
+    _otp_requests.clear()
+    _otp_verify_attempts.clear()
 
 
 def _enforce_otp_rate_limit(phone_number: str, now: datetime) -> None:
@@ -84,6 +112,23 @@ def _enforce_otp_rate_limit(phone_number: str, now: datetime) -> None:
             detail="Too many OTP requests. Please try again after 10 minutes.",
         )
     requests.append(now)
+
+
+def _enforce_otp_verify_rate_limit(phone_number: str, now: datetime) -> None:
+    """Enforce per-phone throttling across all /verify-otp calls regardless of OTP record churn."""
+    window_seconds = int(getattr(settings, "OTP_VERIFY_RATE_LIMIT_WINDOW_SECONDS", 600))
+    max_attempts = int(getattr(settings, "OTP_VERIFY_RATE_LIMIT_MAX_ATTEMPTS", 10))
+    attempts = _otp_verify_attempts[phone_number]
+    cutoff = now - timedelta(seconds=window_seconds)
+    while attempts and attempts[0] < cutoff:
+        attempts.popleft()
+
+    if len(attempts) >= max_attempts:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many verification attempts. Please wait before trying again.",
+        )
+    attempts.append(now)
 
 
 oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
@@ -270,14 +315,14 @@ async def request_otp(
     _enforce_otp_rate_limit(normalized_phone, now)
 
     env = str(getattr(settings, "ENVIRONMENT", "")).lower()
-    is_staging = env == "staging"
     is_prod = env == "production"
+    dev_auth_active = _is_developer_auth_active()
     test_numbers = _get_test_login_numbers()
-    test_code = getattr(settings, "TEST_LOGIN_CODE", "") or ""
+    test_code = (getattr(settings, "TEST_LOGIN_CODE", "") or "").strip()
 
-    # Staging mode: accepted ONLY for listed test numbers. Every other number gets HTTP 503.
-    if is_staging:
-        if normalized_phone in test_numbers and test_code:
+    # Developer-only mode: requires explicit DEVELOPER_AUTH_ENABLED=true outside production
+    if not is_prod and dev_auth_active:
+        if normalized_phone in test_numbers and len(test_code) == 6 and test_code.isdigit():
             otp_code = test_code
             otp_hash_val = hash_otp(normalized_phone, otp_code, settings.SECRET_KEY)
             expires_at = now + timedelta(minutes=_OTP_EXPIRY_MINUTES)
@@ -293,24 +338,20 @@ async def request_otp(
             )
             db.add(otp_entry)
             db.commit()
+            logger.info("Developer-mode OTP issued for authorized number %s", _mask_phone(normalized_phone))
             return OTPResponse(
                 status="success",
-                message="Verification code sent to tester number.",
+                message="Verification code sent to your mobile number.",
                 expires_in_seconds=_OTP_EXPIRY_MINUTES * 60,
             )
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="SMS login not available yet.",
-            )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SMS login not available yet.",
+        )
 
-    # In development/test mode: if number is in test allowlist and test_code is set, use test code
-    if not is_prod and normalized_phone in test_numbers and test_code:
-        otp_code = test_code
-        otp_hash_val = hash_otp(normalized_phone, otp_code, settings.SECRET_KEY)
-    else:
-        otp_code = generate_otp_code()
-        otp_hash_val = hash_otp(normalized_phone, otp_code, settings.SECRET_KEY)
+    # Normal real OTP path (always used in production and when developer auth is disabled)
+    otp_code = generate_otp_code()
+    otp_hash_val = hash_otp(normalized_phone, otp_code, settings.SECRET_KEY)
 
     expires_at = now + timedelta(minutes=_OTP_EXPIRY_MINUTES)
 
@@ -363,6 +404,9 @@ async def verify_otp(req: OTPVerifyRequest, db: Session = Depends(get_db)):
             detail=str(exc),
         )
 
+    now = datetime.now(timezone.utc)
+    _enforce_otp_verify_rate_limit(normalized_phone, now)
+
     code = req.code
     if not code or len(code) != 6 or not code.isdigit():
         raise HTTPException(
@@ -395,7 +439,6 @@ async def verify_otp(req: OTPVerifyRequest, db: Session = Depends(get_db)):
         )
 
     # Check expiry
-    now = datetime.now(timezone.utc)
     expires_at = otp_entry.expires_at
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
@@ -411,24 +454,23 @@ async def verify_otp(req: OTPVerifyRequest, db: Session = Depends(get_db)):
     # Cryptographic hash verification against stored DB entry
     is_valid = verify_otp_hash(normalized_phone, code, settings.SECRET_KEY, otp_entry.otp_code)
 
-    env = str(getattr(settings, "ENVIRONMENT", "")).lower()
-    is_staging = env == "staging"
-    is_prod = env == "production"
+    is_prod = str(getattr(settings, "ENVIRONMENT", "")).lower() == "production"
+    dev_auth_active = _is_developer_auth_active()
     test_numbers = _get_test_login_numbers()
-    test_code = getattr(settings, "TEST_LOGIN_CODE", "") or ""
+    test_code = (getattr(settings, "TEST_LOGIN_CODE", "") or "").strip()
 
-    if is_staging and test_code and normalized_phone in test_numbers and code == test_code:
-        logger.info(f"Test login successful for {_mask_phone(normalized_phone)}")
-        is_valid = True
-    elif is_prod:
-        # Test code is strictly rejected in production
-        pass
-    elif not is_prod and not is_staging and test_code and normalized_phone in test_numbers and code == test_code:
-        logger.info(f"Test login successful for {_mask_phone(normalized_phone)}")
-        is_valid = True
+    if not is_prod and dev_auth_active:
+        if (
+            len(test_code) == 6
+            and test_code.isdigit()
+            and normalized_phone in test_numbers
+            and secrets.compare_digest(code, test_code)
+        ):
+            logger.info("Test login successful for %s", _mask_phone(normalized_phone))
+            is_valid = True
 
-    # Or verify via Twilio Verify API if configured
-    if not is_valid and settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN:
+    # Or verify via Twilio Verify API if configured (skipped when developer auth handles login)
+    if not is_valid and not dev_auth_active and settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN:
         from app.services.otp_provider import TwilioVerifyOTPProvider
         is_valid = await TwilioVerifyOTPProvider.verify_code(normalized_phone, code)
 

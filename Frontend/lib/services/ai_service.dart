@@ -13,18 +13,6 @@ class AIService {
     required double longitude,
     required Map<String, dynamic> farmPortfolio,
   }) async {
-    if (mockGetCropRecommendations != null) {
-      return mockGetCropRecommendations!(
-        state: state,
-        district: district,
-        acreage: acreage,
-        soilType: soilType,
-        waterSource: waterSource,
-        latitude: latitude,
-        longitude: longitude,
-        cropCandidates: cropCandidates,
-      );
-    }
     try {
       final payload = {
         'farmer_profile_id': farmerProfileId,
@@ -74,18 +62,6 @@ class AIService {
     String state = 'Kerala',
     String district = '',
   }) async {
-    if (mockGetCropRecommendations != null) {
-      return mockGetCropRecommendations!(
-        state: state,
-        district: district,
-        acreage: acreage,
-        soilType: soilType,
-        waterSource: waterSource,
-        latitude: latitude,
-        longitude: longitude,
-        cropCandidates: cropCandidates,
-      );
-    }
     try {
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/chat');
       final response = await http.post(

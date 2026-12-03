@@ -1,6 +1,7 @@
 """Phone number normalization and cryptographic OTP hashing utilities."""
 
 import hashlib
+import hmac
 import re
 import secrets
 from typing import Optional
@@ -57,14 +58,17 @@ def generate_otp_code() -> str:
 
 def hash_otp(phone_number: str, otp_code: str, secret_key: str) -> str:
     """
-    Computes a SHA-256 HMAC-style hash of the OTP bound to the normalized phone number and server secret.
+    Computes an HMAC-SHA256 digest of normalized phone_number + OTP keyed by secret_key.
     Ensures plaintext OTP is never persisted in the database.
     """
-    payload = f"{phone_number}:{otp_code.strip()}:{secret_key}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    normalized_phone = normalize_indian_phone(phone_number)
+    payload = f"{normalized_phone}:{otp_code.strip()}".encode("utf-8")
+    return hmac.new(secret_key.encode("utf-8"), payload, hashlib.sha256).hexdigest()
 
 
 def verify_otp_hash(phone_number: str, otp_code: str, secret_key: str, expected_hash: str) -> bool:
-    """Verifies an OTP candidate against the stored hash in constant time."""
+    """Verifies an OTP candidate against the stored HMAC-SHA256 digest in constant time."""
+    if not expected_hash:
+        return False
     candidate_hash = hash_otp(phone_number, otp_code, secret_key)
-    return secrets.compare_digest(candidate_hash, expected_hash)
+    return hmac.compare_digest(candidate_hash, expected_hash)

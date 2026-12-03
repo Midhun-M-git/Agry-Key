@@ -52,10 +52,18 @@ services:
         sync: false
       - key: OTP_PROVIDER
         value: "twilio"
+      # Temporary developer auth must stay false unless explicitly enabled for staging testers via Dashboard
+      - key: DEVELOPER_AUTH_ENABLED
+        value: "false"
+      # Comma-separated E.164 test numbers & 6-digit code (set externally in Render Dashboard only; never commit)
       - key: TEST_LOGIN_NUMBERS
         sync: false
       - key: TEST_LOGIN_CODE
         sync: false
+      - key: OTP_VERIFY_RATE_LIMIT_MAX_ATTEMPTS
+        value: "10"
+      - key: OTP_VERIFY_RATE_LIMIT_WINDOW_SECONDS
+        value: "600"
       - key: TWILIO_ACCOUNT_SID
         sync: false
       - key: TWILIO_AUTH_TOKEN

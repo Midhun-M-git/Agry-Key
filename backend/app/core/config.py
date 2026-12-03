@@ -69,6 +69,8 @@ class Settings(BaseSettings):
                 f"Security Violation: Deployed services on Render cannot run with ENVIRONMENT='{self.ENVIRONMENT}'. "
                 "ENVIRONMENT must be 'staging' or 'production'."
             )
+        if str(self.ENVIRONMENT).lower() == "production" and self.DEVELOPER_AUTH_ENABLED:
+            raise ValueError("DEVELOPER_AUTH_ENABLED cannot be True in production.")
         if self.is_deployed:
             if self.ALLOW_MOCK_PAYMENT:
                 raise ValueError("ALLOW_MOCK_PAYMENT cannot be True in a deployed environment.")
@@ -78,9 +80,13 @@ class Settings(BaseSettings):
                     "A verified carrier SMS integration (Twilio / Fast2SMS) must be configured."
                 )
             if self.OTP_PROVIDER.lower() == "twilio":
-                has_tester_allowlist = bool(getattr(self, "TEST_LOGIN_NUMBERS", "") and getattr(self, "TEST_LOGIN_CODE", ""))
+                has_dev_auth_override = bool(
+                    self.DEVELOPER_AUTH_ENABLED
+                    and getattr(self, "TEST_LOGIN_NUMBERS", "")
+                    and getattr(self, "TEST_LOGIN_CODE", "")
+                )
                 is_prod = str(self.ENVIRONMENT).lower() == "production"
-                if (is_prod or not has_tester_allowlist) and not (self.TWILIO_VERIFY_SERVICE_SID or (self.TWILIO_ACCOUNT_SID and self.TWILIO_AUTH_TOKEN)):
+                if (is_prod or not has_dev_auth_override) and not (self.TWILIO_VERIFY_SERVICE_SID or (self.TWILIO_ACCOUNT_SID and self.TWILIO_AUTH_TOKEN)):
                     raise ValueError(
                         "In a deployed environment, Twilio credentials (TWILIO_VERIFY_SERVICE_SID or "
                         "TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN) must be provided."
@@ -129,8 +135,11 @@ class Settings(BaseSettings):
     MARKET_STALE_HOURS: int = Field(default=48)
     PRIORITY_DISTRICTS: str = Field(default="Palakkad,Thrissur,Ernakulam,Coimbatore")
     OTP_PROVIDER: str = Field(default="twilio")
+    DEVELOPER_AUTH_ENABLED: bool = Field(default=False)
     TEST_LOGIN_NUMBERS: str = Field(default="")
     TEST_LOGIN_CODE: str = Field(default="")
+    OTP_VERIFY_RATE_LIMIT_MAX_ATTEMPTS: int = Field(default=10, ge=1, le=100)
+    OTP_VERIFY_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=600, ge=10, le=3600)
     SMS_API_KEY: str = Field(default="")
     SMS_OTP_TEMPLATE_ID: str = Field(default="")
     MSG91_AUTH_KEY: str = Field(default="")

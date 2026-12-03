@@ -10,14 +10,14 @@ from app.core.database import SessionLocal, Base, engine
 from app.main import app, lifespan
 from app.models.scheme import Scheme
 from app.models.user import User, OTPRecord
-from app.routers.auth import _otp_requests
+from app.routers.auth import reset_otp_rate_limiters
 
 
 @pytest.fixture(autouse=True)
 def clean_state():
-    _otp_requests.clear()
+    reset_otp_rate_limiters()
     yield
-    _otp_requests.clear()
+    reset_otp_rate_limiters()
 
 
 def test_render_development_refuses_to_start(monkeypatch):
@@ -47,6 +47,7 @@ def test_non_allowlisted_number_cannot_login_with_test_code(monkeypatch):
     test_code = "789012"
 
     monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(settings, "DEVELOPER_AUTH_ENABLED", True)
     monkeypatch.setattr(settings, "TEST_LOGIN_NUMBERS", tester_number)
     monkeypatch.setattr(settings, "TEST_LOGIN_CODE", test_code)
 
@@ -71,8 +72,9 @@ def test_allowlisted_number_can_login_in_staging_but_not_production(monkeypatch)
     tester_number = "+919876543210"
     test_code = "654321"
 
-    # --- PART A: STAGING (Allowed) ---
+    # --- PART A: STAGING (Allowed only when DEVELOPER_AUTH_ENABLED=True) ---
     monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(settings, "DEVELOPER_AUTH_ENABLED", True)
     monkeypatch.setattr(settings, "TEST_LOGIN_NUMBERS", tester_number)
     monkeypatch.setattr(settings, "TEST_LOGIN_CODE", test_code)
 
@@ -156,3 +158,65 @@ def test_deployed_cors_origins_wildcard_forbidden():
         DATABASE_URL="sqlite:///:memory:",
     )
     assert cfg.CORS_ORIGINS == ["https://agry-key.onrender.com", "https://agrykey.web.app"]
+
+
+def test_staging_rejects_developer_auth_when_flag_false(monkeypatch):
+    """Staging must reject developer OTP auth and require real SMS config when DEVELOPER_AUTH_ENABLED=false."""
+    with pytest.raises(ValueError, match="Twilio credentials"):
+        Settings(
+            ENVIRONMENT="staging",
+            ALLOW_MOCK_PAYMENT=False,
+            DEVELOPER_AUTH_ENABLED=False,
+            OTP_PROVIDER="twilio",
+            TEST_LOGIN_NUMBERS="+919876543210",
+            TEST_LOGIN_CODE="654321",
+            CORS_ORIGINS="https://agrykey.web.app",
+            SECRET_KEY="d" * 64,
+            DATABASE_URL="sqlite:///:memory:",
+        )
+
+    tester_number = "+919876543211"
+    test_code = "654321"
+    dispatched = []
+
+    class CaptureSMSProvider:
+        async def send_otp(self, phone: str, otp: str) -> bool:
+            dispatched.append((phone, otp))
+            return True
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(settings, "DEVELOPER_AUTH_ENABLED", False)
+    monkeypatch.setattr(settings, "TEST_LOGIN_NUMBERS", tester_number)
+    monkeypatch.setattr(settings, "TEST_LOGIN_CODE", test_code)
+    monkeypatch.setattr("app.routers.auth.get_otp_provider", lambda: CaptureSMSProvider())
+    monkeypatch.setattr("app.routers.auth.generate_otp_code", lambda: "738291")
+
+    client = TestClient(app)
+    req_resp = client.post("/api/v1/auth/request-otp", json={"phone_number": tester_number})
+    assert req_resp.status_code == 200
+    assert dispatched == [(tester_number, "738291")]
+
+    # Submitting TEST_LOGIN_CODE must be rejected in staging when DEVELOPER_AUTH_ENABLED=False
+    bad_verify = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"phone_number": tester_number, "otp": test_code},
+    )
+    assert bad_verify.status_code == 400
+
+
+def test_staging_uses_real_provider_when_developer_auth_disabled(monkeypatch):
+    """When DEVELOPER_AUTH_ENABLED=false in staging, real OTP provider path runs and never fakes failures."""
+    class FailingSMSProvider:
+        async def send_otp(self, phone: str, otp: str) -> bool:
+            return False
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "staging")
+    monkeypatch.setattr(settings, "DEVELOPER_AUTH_ENABLED", False)
+    monkeypatch.setattr(settings, "TEST_LOGIN_NUMBERS", "+919876543212")
+    monkeypatch.setattr(settings, "TEST_LOGIN_CODE", "654321")
+    monkeypatch.setattr("app.routers.auth.get_otp_provider", lambda: FailingSMSProvider())
+
+    client = TestClient(app)
+    resp = client.post("/api/v1/auth/request-otp", json={"phone_number": "+919876543212"})
+    assert resp.status_code == 502
+    assert "Failed to send verification SMS" in resp.json()["detail"]

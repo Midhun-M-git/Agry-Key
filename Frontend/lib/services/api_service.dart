@@ -120,7 +120,7 @@ class ApiService {
         Uri.parse('${ApiConfig.baseUrl}/api/v1/auth/request-otp'),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({"phone_number": phoneNumber}),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       final data = jsonDecode(response.body);
       if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -154,7 +154,7 @@ class ApiService {
           "phone_number": phoneNumber,
           "otp": otpCode,
         }),
-      );
+      ).timeout(const Duration(seconds: 15));
 
       final data = jsonDecode(response.body);
       if (response.statusCode >= 200 && response.statusCode < 300) {
