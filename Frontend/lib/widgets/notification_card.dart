@@ -78,71 +78,76 @@ class NotificationCard extends StatelessWidget {
             ),
           ],
         ),
-        child: ListTile(
-          onTap: onTap,
-          leading: CircleAvatar(
-            backgroundColor: typeColor.withOpacity(0.12),
-            child: Icon(_getIconForType(notification.alertType), color: typeColor, size: 22),
-          ),
-          title: Text(
-            notification.title,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: notification.isRead ? FontWeight.w500 : FontWeight.bold,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: ListTile(
+            onTap: onTap,
+            leading: CircleAvatar(
+              backgroundColor: typeColor.withOpacity(0.12),
+              child: Icon(_getIconForType(notification.alertType), color: typeColor, size: 22),
             ),
-          ),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 4),
-              Text(
-                notification.message,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Colors.grey.shade700,
+            title: Text(
+              notification.title,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: notification.isRead ? FontWeight.w500 : FontWeight.bold,
+              ),
+            ),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 4),
+                Text(
+                  notification.message,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Colors.grey.shade700,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade100,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: Colors.grey.shade300),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade100,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: Colors.grey.shade300),
+                      ),
+                      child: Text(
+                        _getSource(notification),
+                        style: TextStyle(fontSize: 10, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
+                      ),
                     ),
-                    child: Text(
-                      _getSource(notification),
-                      style: TextStyle(fontSize: 10, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
-                    ),
-                  ),
-                  if (notification.createdAt != null) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      _formatDateTime(notification.createdAt!),
-                      style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
-                    ),
+                    if (notification.createdAt != null) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        _formatDateTime(notification.createdAt!),
+                        style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                      ),
+                    ],
                   ],
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
+            trailing: !notification.isRead
+                ? Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.green.shade600,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      "NEW",
+                      style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                    ),
+                  )
+                : null,
           ),
-          trailing: !notification.isRead
-              ? Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.green.shade600,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Text(
-                    "NEW",
-                    style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
-                  ),
-                )
-              : null,
         ),
       ),
     );
