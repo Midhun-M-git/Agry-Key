@@ -13,6 +13,7 @@ from app.models.payment import Payment, PaymentStatus
 from app.models.user import User, UserRole
 from app.routers.auth import get_current_user
 from app.schemas.order import OrderCreate, OrderResponse, OrderStatusUpdate, TrackingEvent
+from app.services.alert_service import alert_service
 from app.services.invoice_generator import InvoiceGenerator
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
@@ -156,6 +157,10 @@ def create_order(
     db.add(order)
     db.commit()
     db.refresh(order)
+    try:
+        alert_service.dispatch_order_alert(db, order, event="created")
+    except Exception as exc:
+        pass
     return _to_response(order, db)
 
 
@@ -227,6 +232,10 @@ def update_order_status(
             cod_payment.updated_at = now
     db.commit()
     db.refresh(order)
+    try:
+        alert_service.dispatch_order_alert(db, order, event=f"status_{req.status.value.lower()}")
+    except Exception as exc:
+        pass
     return _to_response(order, db)
 
 
@@ -258,6 +267,10 @@ def cancel_order(
     order.cancelled_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(order)
+    try:
+        alert_service.dispatch_order_alert(db, order, event="cancelled")
+    except Exception as exc:
+        pass
     return _to_response(order, db)
 
 

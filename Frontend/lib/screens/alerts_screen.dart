@@ -73,15 +73,35 @@ class _AlertsScreenState extends State<AlertsScreen> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
 
+    final unreadCount = _alerts.where((a) => !a.isRead).length;
+    final titleText = unreadCount > 0 ? "${l10n.alertsTitle} ($unreadCount)" : l10n.alertsTitle;
+
     return Scaffold(
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         title: Text(
-          l10n.alertsTitle,
+          titleText,
           style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         backgroundColor: Colors.green,
         actions: [
+          IconButton(
+            icon: const Icon(Icons.cloud_sync, color: Colors.white),
+            tooltip: l10n.actionSyncWeather,
+            onPressed: () async {
+              final count = await AlertsService.syncWeatherAlerts(
+                lat: 10.7867,
+                lng: 76.6547,
+              );
+              if (mounted) {
+                final msg = "${l10n.alertsWeatherSynced} ($count)";
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(msg)),
+                );
+                _loadAlerts();
+              }
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.white),
             onPressed: _loadAlerts,
@@ -91,23 +111,21 @@ class _AlertsScreenState extends State<AlertsScreen> {
       ),
       body: Column(
         children: [
-          // Filter Chips
+          // Filter Chips (only active generators: All, Weather, Orders)
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Row(
               children: [
-                _buildFilterChip(l10n.isMalayalam ? 'എല്ലാം' : 'All', null),
-                _buildFilterChip(l10n.isMalayalam ? 'കാലാവസ്ഥ' : 'Weather', 'WEATHER'),
-                _buildFilterChip(l10n.isMalayalam ? 'മാർക്കറ്റ്' : 'Market', 'MARKET'),
-                _buildFilterChip(l10n.isMalayalam ? 'പദ്ധതികൾ' : 'Schemes', 'SCHEME'),
-                _buildFilterChip(l10n.isMalayalam ? 'കീട-രോഗ ബാധ' : 'Pest & Disease', 'DISEASE'),
+                _buildFilterChip(l10n.filterAll, null),
+                _buildFilterChip(l10n.filterWeather, 'WEATHER'),
+                _buildFilterChip(l10n.filterOrders, 'ORDER'),
               ],
             ),
           ),
           Expanded(
             child: _isLoading
-                ? LoadingWidget(message: l10n.isMalayalam ? 'അറിയിപ്പുകൾ പരിശോധിക്കുന്നു...' : 'Loading farmer alerts...')
+                ? LoadingWidget(message: l10n.alertsLoading)
                 : _errorMessage != null && _alerts.isEmpty
                     ? AppErrorWidget(
                         message: _errorMessage!,

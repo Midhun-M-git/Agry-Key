@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../utils/localization.dart';
+import '../l10n/app_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/app_state.dart';
 import '../services/weather_service.dart';
@@ -70,17 +70,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   void _speakDashboardGreeting(WeatherData weather) {
-    final lang = AppState.selectedLanguage;
+    if (!mounted) return;
+    final l10n = context.l10n;
     final loc = "${weather.district}, ${weather.state}";
     final temp = "${weather.temperature.toStringAsFixed(1)}°C";
-    String greeting = "Welcome to AgriKey. Current temperature in $loc is $temp. Tap Crop Advisory to hear the best crops for your farm.";
-    if (lang == 'Malayalam') {
-      greeting = "നമസ്കാരം! $loc ൽ ഇന്നത്തെ കാലാവസ്ഥ $temp ആണ്. നിങ്ങളുടെ മണ്ണിന് അനുയോജ്യമായ വിള നിർദ്ദേശങ്ങൾ പരിശോധിക്കൂ.";
-    } else if (lang == 'Hindi') {
-      greeting = "नमस्ते! $loc में आज का तापमान $temp है। अपनी भूमि के लिए सर्वोत्तम फसल सलाह देखने के लिए टैप करें।";
-    } else if (lang == 'Tamil') {
-      greeting = "வணக்கம்! $loc இல் இன்றைய வெப்பநிலை $temp ஆகும். உங்கள் பண்ணைக்கான சிறந்த பயிர் ஆலோசனையை பாருங்கள்.";
-    }
+    final greeting = l10n.dashboardVoiceGreeting(loc, temp);
     TTSService.speak(greeting);
   }
 
@@ -122,44 +116,33 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
   }
 
-  String _getGreeting() {
+  String _getGreeting(AppLocalizations l10n) {
     final hour = DateTime.now().hour;
     if (hour < 12) {
-      return L10n.get(
-        "Good Morning",
-        "സുപ്രഭാതം",
-        "सुप्रभात",
-        "காலை வணக்கம்",
-      );
+      return l10n.dashboardGreetingMorning;
     } else if (hour < 17) {
-      return L10n.get(
-        "Good Afternoon",
-        "ശുഭ ഉച്ചതിരിഞ്ഞ്",
-        "शुभ दोपहर",
-        "மதிய வணக்கம்",
-      );
+      return l10n.dashboardGreetingAfternoon;
     } else {
-      return L10n.get(
-        "Good Evening",
-        "ശുഭ സായാഹ്നം",
-        "शुभ संध्या",
-        "மாலை வணக்கம்",
-      );
+      return l10n.dashboardGreetingEvening;
     }
   }
 
   @override
+  @override
   Widget build(BuildContext context) {
     AppState.watchAll(ref);
+    final l10n = context.l10n;
+    final appTitle = l10n.appTitle;
+
     return Scaffold(
       backgroundColor: const Color(0xFFF5FAF5),
 
       appBar: AppBar(
         elevation: 0,
         backgroundColor: Colors.green,
-        title: const Text(
-          "AGRI KEY",
-          style: TextStyle(
+        title: Text(
+          appTitle,
+          style: const TextStyle(
             fontWeight: FontWeight.bold,
             color: Colors.white,
           ),
@@ -222,14 +205,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             /// Greeting
-            Text(
-              AppState.userName.isEmpty
-                  ? _getGreeting()
-                  : "${_getGreeting()}, ${AppState.userName}",
-              style: const TextStyle(
-                fontSize: 26,
-                fontWeight: FontWeight.bold,
-              ),
+            Builder(
+              builder: (ctx) {
+                final greetingStr = AppState.userName.isEmpty
+                    ? _getGreeting(l10n)
+                    : "${_getGreeting(l10n)}, ${AppState.userName}";
+                return Text(
+                  greetingStr,
+                  style: const TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.bold,
+                  ),
+                );
+              },
             ),
 
             const SizedBox(height: 5),
@@ -245,18 +233,21 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
                 const SizedBox(width: 5),
 
-                Text(
-                  AppState.userLocation.isEmpty
-                      ? L10n.get(
-                          "Location Not Set",
-                          "സ്ഥലം നൽകിയിട്ടില്ല",
-                          "स्थान सेट नहीं है",
-                          "இருப்பிடம் அமைக்கப்படவில்லை",
-                        )
-                      : AppState.userLocation,
-                  style: const TextStyle(
-                    color: Colors.grey,
-                    fontSize: 16,
+                Expanded(
+                  child: Builder(
+                    builder: (ctx) {
+                      final locStr = AppState.userLocation.isEmpty
+                          ? l10n.dashboardLocationNotSet
+                          : AppState.userLocation;
+                      return Text(
+                        locStr,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.grey,
+                          fontSize: 16,
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -272,18 +263,21 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
                 const SizedBox(width: 5),
 
-                Text(
-                  AppState.userOccupation.isEmpty
-                      ? L10n.get(
-                          "Occupation Not Set",
-                          "തൊഴിൽ നൽകിയിട്ടില്ല",
-                          "पेशा सेट नहीं है",
-                          "தொழில் அமைக்கப்படவில்லை",
-                        )
-                      : AppState.userOccupation,
-                  style: const TextStyle(
-                    color: Colors.green,
-                    fontWeight: FontWeight.w600,
+                Expanded(
+                  child: Builder(
+                    builder: (ctx) {
+                      final occStr = AppState.userOccupation.isEmpty
+                          ? l10n.dashboardOccupationNotSet
+                          : AppState.userOccupation;
+                      return Text(
+                        occStr,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.green,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -317,7 +311,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       MaterialPageRoute(
                         builder: (_) => const WeatherScreen(),
                       ),
-                    ).then((_) => _fetchLiveWeather());
+                    );
                   }
                 },
                 child: Padding(
@@ -331,28 +325,28 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    L10n.get(
-                                      "Select District Location",
-                                      "ജില്ല തിരഞ്ഞെടുക്കുക",
-                                      "जिला चुनें",
-                                      "மாவட்டத்தைத் தேர்ந்தெடுக்கவும்",
-                                    ),
-                                    style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.black87,
-                                    ),
+                                  Builder(
+                                    builder: (ctx) {
+                                      final title = l10n.dashboardSelectDistrictLocation;
+                                      return Text(
+                                        title,
+                                        style: const TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.black87,
+                                        ),
+                                      );
+                                    },
                                   ),
                                   const SizedBox(height: 4),
-                                  Text(
-                                    L10n.get(
-                                      "Tap to select your district for weather and advisory.",
-                                      "കാലാവസ്ഥയും നിർദ്ദേശങ്ങളും ലഭിക്കാൻ ജില്ല തിരഞ്ഞെടുക്കുക.",
-                                      "मौसम और सलाह के लिए अपना जिला चुनें।",
-                                      "வானிலை மற்றும் ஆலோசனை பெற உங்கள் மாவட்டத்தை தேர்வு செய்யவும்.",
-                                    ),
-                                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                  Builder(
+                                    builder: (ctx) {
+                                      final prompt = l10n.dashboardSelectDistrictPrompt;
+                                      return Text(
+                                        prompt,
+                                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                      );
+                                    },
                                   ),
                                 ],
                               ),
@@ -376,28 +370,28 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
-                                          Text(
-                                            L10n.get(
-                                              "Weather Unavailable",
-                                              "കാലാവസ്ഥ ലഭ്യമല്ല",
-                                              "मौसम अनुपलब्ध",
-                                              "வானிலை கிடைக்கவில்லை",
-                                            ),
-                                            style: const TextStyle(
-                                              fontSize: 16,
-                                              fontWeight: FontWeight.bold,
-                                              color: Colors.black87,
-                                            ),
+                                          Builder(
+                                            builder: (ctx) {
+                                              final title = l10n.dashboardWeatherUnavailable;
+                                              return Text(
+                                                title,
+                                                style: const TextStyle(
+                                                  fontSize: 16,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: Colors.black87,
+                                                ),
+                                              );
+                                            },
                                           ),
                                           const SizedBox(height: 4),
-                                          Text(
-                                            L10n.get(
-                                              "Live data could not be retrieved. Tap to retry.",
-                                              "വിവരങ്ങൾ ലഭ്യമായില്ല. വീണ്ടും ശ്രമിക്കാൻ അമർത്തുക.",
-                                              "डेटा प्राप्त नहीं हो सका। पुनः प्रयास करें।",
-                                              "தரவைப் பெற முடியவில்லை. மீண்டும் முயற்சிக்கவும்.",
-                                            ),
-                                            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                          Builder(
+                                            builder: (ctx) {
+                                              final retryMsg = l10n.dashboardWeatherRetry;
+                                              return Text(
+                                                retryMsg,
+                                                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                                              );
+                                            },
                                           ),
                                         ],
                                       ),
@@ -413,18 +407,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                       children: [
                                         Row(
                                           children: [
-                                            Text(
-                                              L10n.get(
-                                                "Today's Weather",
-                                                "ഇന്നത്തെ കാലാവസ്ഥ",
-                                                "आज का मौसम",
-                                                "இன்றைய வானிலை",
-                                              ),
-                                              style: const TextStyle(
-                                                fontSize: 16,
-                                                fontWeight: FontWeight.bold,
-                                                color: Colors.black87,
-                                              ),
+                                            Builder(
+                                              builder: (ctx) {
+                                                final title = l10n.dashboardTodaysWeather;
+                                                return Text(
+                                                  title,
+                                                  style: const TextStyle(
+                                                    fontSize: 16,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: Colors.black87,
+                                                  ),
+                                                );
+                                              },
                                             ),
                                             const SizedBox(width: 6),
                                             const Icon(Icons.open_in_new, size: 14, color: Colors.grey),
@@ -435,31 +429,46 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                           children: [
                                             const Icon(Icons.location_on, size: 14, color: Colors.green),
                                             const SizedBox(width: 4),
-                                            Text(
-                                              "${_weatherData!.district}, ${_weatherData!.state}",
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                fontWeight: FontWeight.w600,
-                                                color: Colors.green.shade800,
-                                              ),
+                                            Builder(
+                                              builder: (ctx) {
+                                                final locStr = "${_weatherData!.district}, ${_weatherData!.state}";
+                                                return Text(
+                                                  locStr,
+                                                  style: TextStyle(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: Colors.green.shade800,
+                                                  ),
+                                                );
+                                              },
                                             ),
                                           ],
                                         ),
                                         const SizedBox(height: 6),
-                                        Text(
-                                          "${_weatherData!.temperature.toStringAsFixed(1)}°C",
-                                          style: const TextStyle(
-                                            fontSize: 32,
-                                            fontWeight: FontWeight.bold,
-                                            color: Colors.green,
-                                          ),
+                                        Builder(
+                                          builder: (ctx) {
+                                            final tempStr = "${_weatherData!.temperature.toStringAsFixed(1)}°C";
+                                            return Text(
+                                              tempStr,
+                                              style: const TextStyle(
+                                                fontSize: 32,
+                                                fontWeight: FontWeight.bold,
+                                                color: Colors.green,
+                                              ),
+                                            );
+                                          },
                                         ),
-                                        Text(
-                                          "${_weatherData!.condition} · ${L10n.get("Humidity", "ആർദ്രത", "आर्द्रता", "ஈரப்பதம்")}: ${_weatherData!.humidity}%",
-                                          style: TextStyle(
-                                            color: Colors.grey.shade700,
-                                            fontSize: 13,
-                                          ),
+                                        Builder(
+                                          builder: (ctx) {
+                                            final condStr = "${_weatherData!.condition} · ${l10n.dashboardWeatherHumidity}: ${_weatherData!.humidity}%";
+                                            return Text(
+                                              condStr,
+                                              style: TextStyle(
+                                                color: Colors.grey.shade700,
+                                                fontSize: 13,
+                                              ),
+                                            );
+                                          },
                                         ),
                                       ],
                                     ),
@@ -471,12 +480,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                           color: Colors.orange,
                                         ),
                                         const SizedBox(height: 4),
-                                        Text(
-                                          L10n.get("Tap for details", "കൂടുതൽ വിവരങ്ങൾ", "विवरण देखें", "விவரங்களை பார்க்க"),
-                                          style: const TextStyle(
-                                            fontSize: 11,
-                                            color: Colors.grey,
-                                          ),
+                                        Builder(
+                                          builder: (ctx) {
+                                            final tapStr = l10n.dashboardTapForDetails;
+                                            return Text(
+                                              tapStr,
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                                color: Colors.grey,
+                                              ),
+                                            );
+                                          },
                                         ),
                                       ],
                                     ),
@@ -488,41 +502,36 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
             const SizedBox(height: 20),
             Card(
-  child: ListTile(
-    leading: const Icon(
-      Icons.campaign,
-      color: Colors.green,
-    ),
-    title: Text(
-  L10n.get(
-    "Farmer Alerts",
-    "കർഷക അറിയിപ്പുകൾ",
-    "किसान अलर्ट",
-    "விவசாயி எச்சரிக்கைகள்",
-  ),
-),
-
-subtitle: Text(
-  L10n.get(
-    "Weather, Schemes & Farm Updates",
-    "കാലാവസ്ഥ, പദ്ധതികൾ, കൃഷി വിവരങ്ങൾ",
-    "मौसम, योजनाएँ और कृषि अपडेट",
-    "வானிலை, திட்டங்கள் மற்றும் பண்ணை தகவல்கள்",
-  ),
-),
-    trailing: const Icon(
-      Icons.arrow_forward_ios,
-    ),
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const AlertsScreen(),
-        ),
-      );
-    },
-  ),
-),
+              child: ListTile(
+                leading: const Icon(
+                  Icons.campaign,
+                  color: Colors.green,
+                ),
+                title: Builder(
+                  builder: (ctx) {
+                    final title = l10n.dashboardFarmerAlerts;
+                    return Text(title);
+                  },
+                ),
+                subtitle: Builder(
+                  builder: (ctx) {
+                    final sub = l10n.dashboardAlertsSubtitle;
+                    return Text(sub);
+                  },
+                ),
+                trailing: const Icon(
+                  Icons.arrow_forward_ios,
+                ),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const AlertsScreen(),
+                    ),
+                  );
+                },
+              ),
+            ),
 
             /// Voice Assistant
             Container(
@@ -550,57 +559,54 @@ subtitle: Text(
 
                   const SizedBox(height: 10),
 
-                  Text(
-  L10n.get(
-    "Ask AGRI KEY",
-    "AGRI KEYനോട് ചോദിക്കൂ",
-    "AGRI KEY से पूछें",
-    "AGRI KEY-யிடம் கேளுங்கள்",
-  ),
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 22,
-                      fontWeight:
-                          FontWeight.bold,
-                    ),
+                  Builder(
+                    builder: (ctx) {
+                      final askTitle = l10n.dashboardAskAgriKey;
+                      return Text(
+                        askTitle,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      );
+                    },
                   ),
 
                   const SizedBox(height: 8),
 
-                  Text(
-  L10n.get(
-    "Weather • Market • Crops • AI Advice",
-    "കാലാവസ്ഥ • മാർക്കറ്റ് • വിളകൾ • AI ഉപദേശം",
-    "मौसम • बाजार • फसल • AI सलाह",
-    "வானிலை • சந்தை • பயிர்கள் • AI ஆலோசனை",
-  ),
-  textAlign: TextAlign.center,
-  style: const TextStyle(
-    color: Colors.white,
-  ),
-),
+                  Builder(
+                    builder: (ctx) {
+                      final askSub = l10n.dashboardAskAgriKeySub;
+                      return Text(
+                        askSub,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                        ),
+                      );
+                    },
+                  ),
 
                   const SizedBox(height: 15),
 
-                 ElevatedButton.icon(
-  onPressed: () {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const AIAssistantScreen(),
-      ),
-    );
-  },
-  icon: const Icon(Icons.mic),
-  label: Text(
-    L10n.get(
-      "Start Speaking",
-      "സംസാരം ആരംഭിക്കുക",
-      "बोलना शुरू करें",
-      "பேசத் தொடங்குங்கள்",
-    ),
-  ),
-),
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const AIAssistantScreen(),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.mic),
+                    label: Builder(
+                      builder: (ctx) {
+                        final startSpeaking = l10n.dashboardStartSpeaking;
+                        return Text(startSpeaking);
+                      },
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -653,17 +659,19 @@ subtitle: Text(
                         children: [
                           Row(
                             children: [
-                              Text(
-                                L10n.get(
-                                  "Crop Income Planner",
-                                  "വിള വരുമാന പ്ലാനർ",
-                                  "फसल लाभ सलाहकार",
-                                  "பயிர் லாப ஆலோசகர்",
-                                ),
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
+                              Flexible(
+                                child: Builder(
+                                  builder: (ctx) {
+                                    final plannerTitle = l10n.dashboardCropIncomePlannerTitle;
+                                    return Text(
+                                      plannerTitle,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    );
+                                  },
                                 ),
                               ),
                               const SizedBox(width: 6),
@@ -673,22 +681,27 @@ subtitle: Text(
                                   color: Colors.amber,
                                   borderRadius: BorderRadius.circular(6),
                                 ),
-                                child: const Text(
-                                  "NEW",
-                                  style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.black),
+                                child: Builder(
+                                  builder: (ctx) {
+                                    final newBadge = l10n.dashboardNewBadge;
+                                    return Text(
+                                      newBadge,
+                                      style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.black),
+                                    );
+                                  },
                                 ),
                               ),
                             ],
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            L10n.get(
-                              "Calculates net profit after fertilizer, mandi transport & weather risks.",
-                              "വളം, മണ്ടി ചരക്കുകൂലി, കാലാവസ്ഥ എന്നിവ കണക്കാക്കി ലാഭം കണ്ടെത്തൂ.",
-                              "खाद, मंडी परिवहन और मौसम जोखिम के बाद शुद्ध लाभ की गणना करें।",
-                              "உர மற்றும் போக்குவரத்து செலவு போக நிகர லாபத்தை கணக்கிடுங்கள்.",
-                            ),
-                            style: TextStyle(color: Colors.white.withOpacity(0.9), fontSize: 11),
+                          Builder(
+                            builder: (ctx) {
+                              final plannerSub = l10n.dashboardCropIncomePlannerSub;
+                              return Text(
+                                plannerSub,
+                                style: TextStyle(color: Colors.white.withOpacity(0.9), fontSize: 11),
+                              );
+                            },
                           ),
                         ],
                       ),
@@ -701,273 +714,207 @@ subtitle: Text(
 
             const SizedBox(height: 25),
 
-            Text(
-  L10n.get(
-    "Quick Actions",
-    "ദ്രുത സേവനങ്ങൾ",
-    "त्वरित सेवाएँ",
-    "விரைவு சேவைகள்",
-  ),
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-              ),
+            Builder(
+              builder: (ctx) {
+                final qaTitle = l10n.dashboardQuickActions;
+                return Text(
+                  qaTitle,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                  ),
+                );
+              },
             ),
 
             const SizedBox(height: 15),
 
             GridView.count(
-  shrinkWrap: true,
-  physics: const NeverScrollableScrollPhysics(),
-
-  crossAxisCount: 3,
-  crossAxisSpacing: 12,
-  mainAxisSpacing: 12,
-  childAspectRatio: 1.0,
-
- children: [
-
-  GestureDetector(
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const FarmerProductsScreen(),
-        ),
-      );
-    },
-    child: actionCard(
-      Icons.inventory_2,
-      L10n.get(
-        "Products",
-        "ഉൽപ്പന്നങ്ങൾ",
-        "उत्पाद",
-        "பொருட்கள்",
-      ),
-    ),
-  ),
-
-  GestureDetector(
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const WeatherScreen(),
-        ),
-      );
-    },
-    child: actionCard(
-      Icons.cloud,
-      L10n.get(
-        "Weather",
-        "കാലാവസ്ഥ",
-        "मौसम",
-        "வானிலை",
-      ),
-    ),
-  ),
-
-  GestureDetector(
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const MarketScreen(),
-        ),
-      );
-    },
-    child: actionCard(
-      Icons.trending_up,
-      L10n.get(
-        "Market",
-        "മാർക്കറ്റ്",
-        "बाज़ार",
-        "சந்தை",
-      ),
-    ),
-  ),
-
-  GestureDetector(
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const SoilHealthScreen(),
-        ),
-      );
-    },
-    child: actionCard(
-      Icons.water_drop,
-      L10n.get(
-        "Soil",
-        "മണ്ണ്",
-        "मिट्टी",
-        "மண்",
-      ),
-    ),
-  ),
-
-  GestureDetector(
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const CropAdvisoryScreen(),
-        ),
-      );
-    },
-    child: actionCard(
-      Icons.grass,
-      L10n.get(
-        "Crop",
-        "വിള",
-        "फसल",
-        "பயிர்",
-      ),
-    ),
-  ),
-
-  GestureDetector(
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const BlockchainVerifyScreen(),
-        ),
-      );
-    },
-    child: actionCard(
-      Icons.verified_user,
-      L10n.get(
-        "Anti-Fraud",
-        "വ്യാജവിരുദ്ധം",
-        "धोखाधड़ी रोधी",
-        "மோசடி தடுப்பு",
-      ),
-    ),
-  ),
-
-  GestureDetector(
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const SchemesScreen(),
-        ),
-      );
-    },
-    child: actionCard(
-      Icons.account_balance,
-      L10n.get(
-        "Schemes",
-        "പദ്ധതികൾ",
-        "योजनाएँ",
-        "திட்டங்கள்",
-      ),
-    ),
-  ),
-
-  GestureDetector(
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const CommunityScreen(),
-        ),
-      );
-    },
-    child: actionCard(
-      Icons.people,
-      L10n.get(
-        "Community",
-        "സമൂഹം",
-        "समुदाय",
-        "சமூகம்",
-      ),
-    ),
-  ),
-  GestureDetector(
-  onTap: () {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) =>
-            const FarmerOrdersScreen(),
-      ),
-    );
-  },
-
-  child: actionCard(
-    Icons.shopping_bag,
-    L10n.get(
-      "Orders",
-      "ഓർഡറുകൾ",
-      "ऑर्डर",
-      "ஆர்டர்கள்",
-    ),
-  ),
-),
-
-  GestureDetector(
-    onTap: () {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const AIAssistantScreen(),
-        ),
-      );
-    },
-    child: actionCard(
-      Icons.smart_toy,
-      L10n.get(
-        "AI Assistant",
-        "AI സഹായി",
-        "AI सहायक",
-        "AI உதவியாளர்",
-      ),
-    ),
-  ),
-],
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              crossAxisCount: 3,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
+              childAspectRatio: 1.0,
+              children: [
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const FarmerProductsScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.inventory_2,
+                    l10n.dashboardActionProducts,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const WeatherScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.cloud,
+                    l10n.dashboardActionWeather,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const MarketScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.trending_up,
+                    l10n.dashboardActionMarket,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const SoilHealthScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.water_drop,
+                    l10n.dashboardActionSoil,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const CropAdvisoryScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.grass,
+                    l10n.dashboardActionCrop,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const BlockchainVerifyScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.verified_user,
+                    l10n.dashboardActionAntiFraud,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const SchemesScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.account_balance,
+                    l10n.dashboardActionSchemes,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const CommunityScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.people,
+                    l10n.dashboardActionCommunity,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const FarmerOrdersScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.shopping_bag,
+                    l10n.dashboardActionOrders,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const AIAssistantScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.smart_toy,
+                    l10n.dashboardActionAIAssistant,
+                  ),
+                ),
+              ],
             ),
 
-           const SizedBox(height: 15),
+            const SizedBox(height: 15),
 
-SizedBox(
-  width: double.infinity,
-  child: OutlinedButton.icon(
-    onPressed: () {
-  Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (context) =>
-          const AllServicesScreen(),
-    ),
-  );
-},
-    icon: const Icon(Icons.grid_view),
-   label: Text(
-  L10n.get(
-    "View All Services",
-    "എല്ലാ സേവനങ്ങളും കാണുക",
-    "सभी सेवाएँ देखें",
-    "அனைத்து சேவைகளையும் காண்க",
-  ),
-),
-  ),
-),
-             const SizedBox(height: 25),
-
-            Text(
-  L10n.get(
-    "AI Recommendation",
-    "AI ശുപാർശ",
-    "AI सिफारिश",
-    "AI பரிந்துரை",
-  ),
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (context) => const AllServicesScreen(),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.grid_view),
+                label: Builder(
+                  builder: (ctx) {
+                    final viewAll = l10n.dashboardViewAllServices;
+                    return Text(viewAll);
+                  },
+                ),
               ),
+            ),
+            const SizedBox(height: 25),
+
+            Builder(
+              builder: (ctx) {
+                final recTitle = l10n.dashboardAiRecommendation;
+                return Text(
+                  recTitle,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                  ),
+                );
+              },
             ),
 
             const SizedBox(height: 10),
@@ -975,33 +922,33 @@ SizedBox(
             Card(
               color: Colors.green.shade50,
               child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  L10n.get(
-  "Based on today's weather forecast, irrigation can be postponed until evening.",
-  "ഇന്നത്തെ കാലാവസ്ഥ പ്രവചനപ്രകാരം ജലസേചനം വൈകുന്നേരത്തേക്ക് മാറ്റാം.",
-  "आज के मौसम पूर्वानुमान के अनुसार सिंचाई शाम तक टाली जा सकती है।",
-  "இன்றைய வானிலை முன்னறிவிப்பின் அடிப்படையில் நீர்ப்பாசனத்தை மாலை வரை ஒத்திவைக்கலாம்.",
-),
-                  style: TextStyle(
-                    fontSize: 16,
-                  ),
+                padding: const EdgeInsets.all(16),
+                child: Builder(
+                  builder: (ctx) {
+                    final recBody = l10n.dashboardAiRecommendationBody;
+                    return Text(
+                      recBody,
+                      style: const TextStyle(
+                        fontSize: 16,
+                      ),
+                    );
+                  },
                 ),
               ),
             ),
             const SizedBox(height: 20),
 
-            Text(
-              L10n.get(
-                "Nearby Veterinary Services",
-                "അടുത്തുള്ള മൃഗാശുപത്രികൾ",
-                "निकटतम पशु चिकित्सा सेवाएं",
-                "அருகிலுள்ள கால்நடை சேவைகள்",
-              ),
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-              ),
+            Builder(
+              builder: (ctx) {
+                final vetTitle = l10n.dashboardNearbyVetServices;
+                return Text(
+                  vetTitle,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                  ),
+                );
+              },
             ),
 
             const SizedBox(height: 10),
@@ -1019,24 +966,24 @@ SizedBox(
                         Icon(Icons.medical_services, color: Colors.green.shade800),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: Text(
-                            L10n.get(
-                              "Emergency Veterinary Support",
-                              "അടിയന്തിര വെറ്ററിനറി സഹായം",
-                              "आपातकालीन पशु चिकित्सा सहायता",
-                              "அவசர கால்நடை உதவி",
-                            ),
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.green.shade900,
-                            ),
+                          child: Builder(
+                            builder: (ctx) {
+                              final supportTitle = l10n.dashboardEmergencyVetSupport;
+                              return Text(
+                                supportTitle,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.green.shade900,
+                                ),
+                              );
+                            },
                           ),
                         ),
                       ],
                     ),
                     const Divider(height: 20),
-                    // Service row — properly laid out with Expanded text
+                    // Service row
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -1049,14 +996,24 @@ SizedBox(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text(
-                                "District Veterinary Polyclinic",
-                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                              Builder(
+                                builder: (ctx) {
+                                  final polyclinic = l10n.dashboardVetPolyclinic;
+                                  return Text(
+                                    polyclinic,
+                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                  );
+                                },
                               ),
                               const SizedBox(height: 4),
-                              const Text(
-                                "Government Hospital, Emergency & Mobile Ambulance Unit",
-                                style: TextStyle(fontSize: 12, color: Colors.black54),
+                              Builder(
+                                builder: (ctx) {
+                                  final hospital = l10n.dashboardVetHospitalSub;
+                                  return Text(
+                                    hospital,
+                                    style: const TextStyle(fontSize: 12, color: Colors.black54),
+                                  );
+                                },
                               ),
                               const SizedBox(height: 10),
                               SizedBox(
@@ -1064,13 +1021,23 @@ SizedBox(
                                 child: ElevatedButton.icon(
                                   onPressed: () {
                                     ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text("Calling Veterinary Helpline: +91 9447012345 / 1962"),
+                                      SnackBar(
+                                        content: Builder(
+                                          builder: (ctx) {
+                                            final helplineStr = l10n.dashboardCallingVetHelpline;
+                                            return Text(helplineStr);
+                                          },
+                                        ),
                                       ),
                                     );
                                   },
                                   icon: const Icon(Icons.call, size: 16),
-                                  label: const Text("Call 1962"),
+                                  label: Builder(
+                                    builder: (ctx) {
+                                      final callStr = l10n.dashboardCall1962;
+                                      return Text(callStr);
+                                    },
+                                  ),
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: Colors.green.shade700,
                                     foregroundColor: Colors.white,
@@ -1101,103 +1068,69 @@ SizedBox(
         children: [
           const VoiceCompanionBar(),
           BottomNavigationBar(
-  currentIndex: 0,
-
- onTap: (index) {
-
-  if (index == 1) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const MarketScreen(),
+            currentIndex: 0,
+            onTap: (index) {
+              if (index == 1) {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const MarketScreen(),
+                  ),
+                );
+              }
+              if (index == 2) {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const SchemesScreen(),
+                  ),
+                );
+              }
+              if (index == 3) {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const CommunityScreen(),
+                  ),
+                );
+              }
+              if (index == 4) {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const ProfileScreen(),
+                  ),
+                );
+              }
+            },
+            selectedItemColor: Colors.green,
+            type: BottomNavigationBarType.fixed,
+            items: [
+              BottomNavigationBarItem(
+                icon: const Icon(Icons.home),
+                label: l10n.dashboardNavHome,
+              ),
+              BottomNavigationBarItem(
+                icon: const Icon(Icons.store),
+                label: l10n.dashboardNavMarket,
+              ),
+              BottomNavigationBarItem(
+                icon: const Icon(Icons.account_balance),
+                label: l10n.dashboardNavSchemes,
+              ),
+              BottomNavigationBarItem(
+                icon: const Icon(Icons.people),
+                label: l10n.dashboardNavCommunity,
+              ),
+              BottomNavigationBarItem(
+                icon: const Icon(Icons.person),
+                label: l10n.dashboardNavProfile,
+              ),
+            ],
+          ),
+        ],
       ),
     );
-  }
-
-  if (index == 2) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const SchemesScreen(),
-      ),
-    );
-  }
-
-  if (index == 3) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const CommunityScreen(),
-      ),
-    );
-  }
-  if (index == 4) {
-  Navigator.push(
-    context,
-    MaterialPageRoute(
-      builder: (_) => const ProfileScreen(),
-    ),
-  );
-}
-},
-  selectedItemColor: Colors.green,
-  type: BottomNavigationBarType.fixed,
-
-  items: [
-  BottomNavigationBarItem(
-    icon: const Icon(Icons.home),
-    label: L10n.get(
-      "Home",
-      "ഹോം",
-      "होम",
-      "முகப்பு",
-    ),
-  ),
-
-  BottomNavigationBarItem(
-    icon: const Icon(Icons.store),
-    label: L10n.get(
-      "Market",
-      "മാർക്കറ്റ്",
-      "बाज़ार",
-      "சந்தை",
-    ),
-  ),
-
-  BottomNavigationBarItem(
-  icon: const Icon(Icons.account_balance),
-  label: L10n.get(
-    "Schemes",
-    "പദ്ധതികൾ",
-    "योजनाएँ",
-    "திட்டங்கள்",
-  ),
-),
-
-  BottomNavigationBarItem(
-    icon: const Icon(Icons.people),
-    label: L10n.get(
-      "Community",
-      "സമൂഹം",
-      "समुदाय",
-      "சமூகம்",
-    ),
-  ),
-
-  BottomNavigationBarItem(
-    icon: const Icon(Icons.person),
-    label: L10n.get(
-      "Profile",
-      "പ്രൊഫൈൽ",
-      "प्रोफ़ाइल",
-      "சுயவிவரம்",
-    ),
-  ),
-],
-      ),
-    ],
-  ),
-);
   }
 
   static Widget actionCard(
@@ -1211,30 +1144,36 @@ SizedBox(
             BorderRadius.circular(15),
       ),
 
-      child: Column(
-        mainAxisAlignment:
-            MainAxisAlignment.center,
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Column(
+            mainAxisAlignment:
+                MainAxisAlignment.center,
 
-        children: [
-          Icon(
-            icon,
-            color: Colors.green,
-            size: 40,
+            children: [
+              Icon(
+                icon,
+                color: Colors.green,
+                size: 40,
+              ),
+
+              const SizedBox(height: 10),
+
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
+              ),
+            ],
           ),
-
-          const SizedBox(height: 10),
-
-         Text(
-  title,
-  textAlign: TextAlign.center,
-  maxLines: 2,
-  overflow: TextOverflow.ellipsis,
-  style: const TextStyle(
-    fontWeight: FontWeight.bold,
-    fontSize: 12,
-  ),
-),
-        ],
+        ),
       ),
     );
   }

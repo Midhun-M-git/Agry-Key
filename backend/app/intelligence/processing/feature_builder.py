@@ -1,0 +1,321 @@
+"""Leak-free historical market dataset aggregation and causal feature engineering."""
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+import hashlib
+import json
+import math
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+from sqlalchemy.orm import Session
+
+from app.intelligence.constants import ValidationStatus
+from app.intelligence.processing.normalizer import normalize_commodity_name, normalize_district_name
+from app.models.climate import WeatherObservation
+from app.models.economics import MarketPriceTrend
+
+FREQ_TO_PANDAS = {
+    "daily": "D",
+    "weekly": "W-MON",
+    "monthly": "MS",
+}
+
+SEASONAL_PERIOD = {
+    "daily": 7,
+    "weekly": 52,
+    "monthly": 12,
+}
+
+
+@dataclass
+class HistoricalSeriesBundle:
+    commodity_name: str
+    district: str
+    market_name: str
+    price_unit: str
+    frequency: str
+    series_df: pd.DataFrame  # index: period_date (pd.Timestamp), columns: modal_price, min_price, max_price, arrival_quantity
+    observed_count: int
+    total_periods: int
+    missing_ratio: float
+    dataset_hash: str
+    start_date: Optional[date]
+    end_date: Optional[date]
+
+
+def _period_start(obs_date: date, frequency: str) -> pd.Timestamp:
+    ts = pd.Timestamp(obs_date)
+    if frequency == "daily":
+        return ts.normalize()
+    if frequency == "weekly":
+        return (ts - pd.Timedelta(days=ts.weekday())).normalize()
+    # monthly: first of month
+    return pd.Timestamp(year=ts.year, month=ts.month, day=1)
+
+
+def _advance_period(origin: date, frequency: str, horizon: int) -> date:
+    ts = pd.Timestamp(origin)
+    if frequency == "daily":
+        return (ts + pd.Timedelta(days=horizon)).date()
+    if frequency == "weekly":
+        return (ts + pd.Timedelta(weeks=horizon)).date()
+    return (ts + pd.DateOffset(months=horizon)).date()
+
+
+def _kerala_season_code(month: int) -> int:
+    # 0 = Virippu (Kharif, May-Sep), 1 = Mundakan (Rabi, Oct-Jan), 2 = Puncha (Summer, Feb-Apr)
+    if month in (5, 6, 7, 8, 9):
+        return 0
+    if month in (10, 11, 12, 1):
+        return 1
+    return 2
+
+
+def load_market_series(
+    db: Session,
+    commodity: str,
+    district: str,
+    market: Optional[str] = None,
+    price_unit: Optional[str] = None,
+    frequency: str = "monthly",
+    include_flagged: bool = True,
+) -> Optional[HistoricalSeriesBundle]:
+    """
+    Loads validated historical observations from market_price_trends for a single
+    (commodity, district, market, unit). Never invents or interpolates missing prices.
+    """
+    if frequency not in FREQ_TO_PANDAS:
+        raise ValueError(f"Unsupported frequency '{frequency}'. Must be one of {list(FREQ_TO_PANDAS.keys())}.")
+
+    norm_comm = normalize_commodity_name(commodity)
+    norm_dist = normalize_district_name(district)
+
+    allowed_statuses = [ValidationStatus.VALID.value]
+    if include_flagged:
+        allowed_statuses.append(ValidationStatus.FLAGGED.value)
+
+    query = db.query(MarketPriceTrend).filter(
+        MarketPriceTrend.commodity_name.ilike(norm_comm),
+        MarketPriceTrend.district.ilike(norm_dist),
+        MarketPriceTrend.validation_status.in_(allowed_statuses),
+        (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
+        MarketPriceTrend.observation_date.isnot(None),
+    )
+    if market and market.upper() != "ALL":
+        query = query.filter(MarketPriceTrend.mandi_name.ilike(market.strip()))
+
+    rows = query.order_by(MarketPriceTrend.observation_date.asc()).all()
+    if not rows:
+        return None
+
+    # Enforce strict unit homogeneity (use dominant unit if price_unit not explicitly specified)
+    if price_unit:
+        chosen_unit = price_unit.strip().lower()
+    else:
+        unit_counts: Dict[str, int] = {}
+        for r in rows:
+            u = (r.price_unit or "quintal").lower()
+            unit_counts[u] = unit_counts.get(u, 0) + 1
+        chosen_unit = max(unit_counts.items(), key=lambda x: x[1])[0]
+
+    filtered = [r for r in rows if (r.price_unit or "quintal").lower() == chosen_unit]
+    if not filtered:
+        return None
+
+    records = []
+    for r in filtered:
+        records.append({
+            "period_date": _period_start(r.observation_date, frequency),
+            "modal_price": float(r.modal_price),
+            "min_price": float(r.min_price) if r.min_price is not None else np.nan,
+            "max_price": float(r.max_price) if r.max_price is not None else np.nan,
+            "arrival_quantity": float(r.arrival_quantity) if r.arrival_quantity is not None else np.nan,
+        })
+
+    raw_df = pd.DataFrame(records)
+
+    # Aggregate within each period: arrival-weighted average if arrivals are positive, else median
+    def _agg_period(grp: pd.DataFrame) -> pd.Series:
+        arr = grp["arrival_quantity"].dropna()
+        if len(arr) == len(grp) and arr.sum() > 0:
+            weights = grp["arrival_quantity"].to_numpy(dtype=float)
+            modal = float(np.average(grp["modal_price"].to_numpy(dtype=float), weights=weights))
+        else:
+            modal = float(grp["modal_price"].median())
+        min_p = float(grp["min_price"].median()) if grp["min_price"].notna().any() else np.nan
+        max_p = float(grp["max_price"].median()) if grp["max_price"].notna().any() else np.nan
+        arr_sum = float(grp["arrival_quantity"].sum()) if grp["arrival_quantity"].notna().any() else np.nan
+        return pd.Series({
+            "modal_price": round(modal, 4),
+            "min_price": min_p,
+            "max_price": max_p,
+            "arrival_quantity": arr_sum,
+        })
+
+    agg_df = raw_df.groupby("period_date", sort=True).apply(_agg_period, include_groups=False)
+    agg_df.index = pd.DatetimeIndex(agg_df.index)
+    agg_df = agg_df.sort_index()
+
+    # Reindex to continuous calendar grid WITHOUT filling missing prices (missing stays NaN!)
+    full_idx = pd.date_range(start=agg_df.index.min(), end=agg_df.index.max(), freq=FREQ_TO_PANDAS[frequency])
+    grid_df = agg_df.reindex(full_idx)
+
+    observed_count = int(grid_df["modal_price"].notna().sum())
+    total_periods = int(len(grid_df))
+    missing_ratio = float(1.0 - (observed_count / total_periods)) if total_periods > 0 else 1.0
+
+    hash_payload = json.dumps(
+        [
+            [idx.date().isoformat(), None if pd.isna(val) else float(val)]
+            for idx, val in grid_df["modal_price"].items()
+        ],
+        separators=(",", ":"),
+    )
+    dataset_hash = hashlib.sha256(hash_payload.encode("utf-8")).hexdigest()
+
+    return HistoricalSeriesBundle(
+        commodity_name=norm_comm,
+        district=norm_dist,
+        market_name=market.strip() if (market and market.upper() != "ALL") else "ALL",
+        price_unit=chosen_unit,
+        frequency=frequency,
+        series_df=grid_df,
+        observed_count=observed_count,
+        total_periods=total_periods,
+        missing_ratio=round(missing_ratio, 4),
+        dataset_hash=dataset_hash,
+        start_date=grid_df.index.min().date() if total_periods > 0 else None,
+        end_date=grid_df.index.max().date() if total_periods > 0 else None,
+    )
+
+
+def load_weather_series_for_district(db: Session, district: str) -> pd.DataFrame:
+    """Loads valid historical weather observations for causal feature joining."""
+    norm_dist = normalize_district_name(district)
+    rows = (
+        db.query(WeatherObservation)
+        .filter(
+            WeatherObservation.district.ilike(norm_dist),
+            WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+        )
+        .order_by(WeatherObservation.observation_date.asc())
+        .all()
+    )
+    if not rows:
+        return pd.DataFrame(columns=["observation_date", "rainfall_mm", "temp_mean_c", "et0_evapotranspiration_mm"])
+
+    df = pd.DataFrame([
+        {
+            "observation_date": pd.Timestamp(r.observation_date),
+            "rainfall_mm": float(r.rainfall_mm) if r.rainfall_mm is not None else np.nan,
+            "temp_mean_c": float(r.temp_mean_c) if r.temp_mean_c is not None else np.nan,
+            "et0_evapotranspiration_mm": float(r.et0_evapotranspiration_mm) if r.et0_evapotranspiration_mm is not None else np.nan,
+        }
+        for r in rows
+    ])
+    return df.sort_values("observation_date").reset_index(drop=True)
+
+
+def build_causal_features(
+    series_df: pd.DataFrame,
+    frequency: str = "monthly",
+    horizon: int = 1,
+    weather_df: Optional[pd.DataFrame] = None,
+) -> pd.DataFrame:
+    """
+    Constructs strictly causal lag, rolling, seasonal, and weather features for direct horizon-h prediction.
+
+    Leakage Guarantees:
+    - Features at row `origin_date` depend ONLY on prices/arrivals/weather at `date <= origin_date`.
+    - Target `target_price` is `modal_price` shifted backward by `horizon` periods (`P_{t+h}`).
+    - `target_date` is recorded explicitly so walk-forward splits filter training samples by `target_date <= cutoff`.
+    """
+    df = series_df.copy().sort_index()
+    prices = df["modal_price"]
+
+    feat = pd.DataFrame(index=df.index)
+    feat["origin_date"] = [idx.date() for idx in df.index]
+    feat["target_date"] = [_advance_period(idx.date(), frequency, horizon) for idx in df.index]
+    feat["horizon"] = int(horizon)
+
+    # Causal lags (lag 0 is latest price observed at origin t)
+    for lag in (0, 1, 2, 3, 6, 12):
+        feat[f"price_lag_{lag}"] = prices.shift(lag)
+
+    # Causal rolling stats strictly up to origin t
+    feat["rolling_mean_3"] = prices.rolling(window=3, min_periods=2).mean()
+    feat["rolling_mean_6"] = prices.rolling(window=6, min_periods=3).mean()
+    feat["rolling_mean_12"] = prices.rolling(window=12, min_periods=6).mean()
+    feat["rolling_std_3"] = prices.rolling(window=3, min_periods=2).std().fillna(0.0)
+    feat["rolling_std_6"] = prices.rolling(window=6, min_periods=3).std().fillna(0.0)
+
+    # Arrival & spread features (strictly causal)
+    arr = df["arrival_quantity"]
+    feat["arrival_lag_0"] = arr
+    feat["arrival_mean_3"] = arr.rolling(window=3, min_periods=1).mean()
+    feat["price_spread_pct"] = np.where(
+        (prices > 0) & df["min_price"].notna() & df["max_price"].notna(),
+        (df["max_price"] - df["min_price"]) / prices,
+        0.0,
+    )
+
+    # Deterministic calendar features of known future target date
+    t_months = [td.month for td in feat["target_date"]]
+    feat["target_month"] = t_months
+    feat["target_month_sin"] = [math.sin(2.0 * math.pi * m / 12.0) for m in t_months]
+    feat["target_month_cos"] = [math.cos(2.0 * math.pi * m / 12.0) for m in t_months]
+    feat["kerala_season_code"] = [_kerala_season_code(m) for m in t_months]
+    feat["origin_year"] = [od.year for od in feat["origin_date"]]
+
+    # Strictly causal historical weather features (window ending at origin period end, <= origin_date)
+    if weather_df is not None and not weather_df.empty:
+        w = weather_df.copy()
+        w["observation_date"] = pd.to_datetime(w["observation_date"])
+        rain_30, temp_30, et0_30 = [], [], []
+        for od in feat["origin_date"]:
+            end_ts = pd.Timestamp(od)
+            start_ts = end_ts - pd.Timedelta(days=30)
+            sub = w[(w["observation_date"] > start_ts) & (w["observation_date"] <= end_ts)]
+            rain_30.append(float(sub["rainfall_mm"].sum()) if not sub.empty and sub["rainfall_mm"].notna().any() else np.nan)
+            temp_30.append(float(sub["temp_mean_c"].mean()) if not sub.empty and sub["temp_mean_c"].notna().any() else np.nan)
+            et0_30.append(float(sub["et0_evapotranspiration_mm"].mean()) if not sub.empty and sub["et0_evapotranspiration_mm"].notna().any() else np.nan)
+        feat["weather_rain_sum_30d"] = rain_30
+        feat["weather_temp_mean_30d"] = temp_30
+        feat["weather_et0_mean_30d"] = et0_30
+
+    # Target at t+h (explicitly aligned; never used as an input feature)
+    feat["target_price"] = prices.shift(-horizon)
+    return feat
+
+
+FEATURE_COLUMNS_BASE: List[str] = [
+    "price_lag_0",
+    "price_lag_1",
+    "price_lag_2",
+    "price_lag_3",
+    "price_lag_6",
+    "price_lag_12",
+    "rolling_mean_3",
+    "rolling_mean_6",
+    "rolling_mean_12",
+    "rolling_std_3",
+    "rolling_std_6",
+    "arrival_lag_0",
+    "arrival_mean_3",
+    "price_spread_pct",
+    "target_month",
+    "target_month_sin",
+    "target_month_cos",
+    "kerala_season_code",
+    "origin_year",
+    "horizon",
+]
+
+WEATHER_FEATURE_COLUMNS: List[str] = [
+    "weather_rain_sum_30d",
+    "weather_temp_mean_30d",
+    "weather_et0_mean_30d",
+]
+

@@ -2,7 +2,7 @@
 
 from app.models.user import User, FarmerProfile, OTPRecord
 from app.models.farm import AgriculturalPlot, LivestockUnit, PoultryUnit, AquacultureUnit
-from app.models.climate import HistoricalClimateData, SuggestionAuditLog
+from app.models.climate import HistoricalClimateData, SuggestionAuditLog, WeatherObservation
 from app.models.economics import (
     FertilizerPriceIndex,
     FuelPriceIndex,
@@ -11,7 +11,13 @@ from app.models.economics import (
     ElectricityTariffIndex,
     TransportCostIndex,
     MarketPriceTrend,
+    MarketPriceRawRecord,
+    CultivationCostRecord,
+    CropSuitability,
+    CropCost,
 )
+from app.models.ingestion import IngestionCheckpoint, IngestionRun, DataQualityReport
+from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
 from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard
 from app.models.blockchain import (
     OfficialFertilizerMRP,
@@ -43,6 +49,7 @@ __all__ = [
     "AquacultureUnit",
     "HistoricalClimateData",
     "SuggestionAuditLog",
+    "WeatherObservation",
     "FertilizerPriceIndex",
     "FuelPriceIndex",
     "FeedPriceIndex",
@@ -50,6 +57,15 @@ __all__ = [
     "ElectricityTariffIndex",
     "TransportCostIndex",
     "MarketPriceTrend",
+    "MarketPriceRawRecord",
+    "CultivationCostRecord",
+    "CropSuitability",
+    "CropCost",
+    "IngestionCheckpoint",
+    "IngestionRun",
+    "DataQualityReport",
+    "ForecastModelVersion",
+    "PriceForecastHistory",
     "DistrictSoilSurvey",
     "FarmerSoilHealthCard",
     "OfficialFertilizerMRP",

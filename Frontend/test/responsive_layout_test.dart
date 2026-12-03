@@ -4,10 +4,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:agrikey/core/app_state.dart';
 import 'package:agrikey/l10n/app_localizations.dart';
 import 'package:agrikey/models/scheme.dart';
 import 'package:agrikey/screens/alerts_screen.dart';
+import 'package:agrikey/screens/community_screen.dart';
+import 'package:agrikey/screens/crop_advisory_screen.dart';
+import 'package:agrikey/screens/dashboard_screen.dart';
+import 'package:agrikey/screens/market_screen.dart';
 import 'package:agrikey/screens/schemes_screen.dart';
+import 'package:agrikey/screens/weather_screen.dart';
 import 'package:agrikey/widgets/scheme_card.dart';
 import 'package:agrikey/widgets/voice_companion_bar.dart';
 
@@ -70,7 +76,16 @@ void main() {
   );
 
   setUp(() {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'is_location_confirmed': true,
+      'farmer_district': 'Palakkad',
+      'farmer_state': 'Kerala',
+      'language_code': 'ml',
+      'user_role': 'FARMER',
+    });
+    AppState.district = 'Palakkad';
+    AppState.state = 'Kerala';
+    AppState.selectedRole = 'FARMER';
   });
 
   group('Responsive Layout & No-Overflow Verification across Viewports & TextScales', () {
@@ -149,6 +164,91 @@ void main() {
             buildResponsiveWrapper(
               textScale: scale,
               child: const AlertsScreen(),
+            ),
+          );
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('DashboardScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+          tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
+          tester.view.devicePixelRatio = 2.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          await tester.pumpWidget(
+            buildResponsiveWrapper(
+              textScale: scale,
+              child: const DashboardScreen(),
+            ),
+          );
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('MarketScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+          tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
+          tester.view.devicePixelRatio = 2.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          await tester.pumpWidget(
+            buildResponsiveWrapper(
+              textScale: scale,
+              child: const MarketScreen(),
+            ),
+          );
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('CommunityScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+          tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
+          tester.view.devicePixelRatio = 2.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          await tester.pumpWidget(
+            buildResponsiveWrapper(
+              textScale: scale,
+              child: const CommunityScreen(),
+            ),
+          );
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('WeatherScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+          tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
+          tester.view.devicePixelRatio = 2.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          await tester.pumpWidget(
+            buildResponsiveWrapper(
+              textScale: scale,
+              child: const WeatherScreen(),
+            ),
+          );
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('CropAdvisoryScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+          tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
+          tester.view.devicePixelRatio = 2.0;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+
+          await tester.pumpWidget(
+            buildResponsiveWrapper(
+              textScale: scale,
+              child: const CropAdvisoryScreen(),
             ),
           );
           await tester.pump();

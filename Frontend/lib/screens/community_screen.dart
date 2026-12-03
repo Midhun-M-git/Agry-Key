@@ -225,7 +225,7 @@ class _CommunityScreenState extends ConsumerState<CommunityScreen> {
                                                   ),
                                                   const SizedBox(width: 4),
                                                   Text(
-                                                    "${post.likeCount}",
+                                                    post.likeCount.toString(),
                                                     style: TextStyle(
                                                       color: post.likedByCurrentUser
                                                           ? Colors.red
@@ -247,12 +247,17 @@ class _CommunityScreenState extends ConsumerState<CommunityScreen> {
                                                 color: Colors.grey.shade600,
                                               ),
                                               const SizedBox(width: 4),
-                                              Text(
-                                                "${post.commentCount} ${l10n.communityComments}",
+                                              Builder(
+                                                builder: (context) {
+                                                  final commLabel = "${post.commentCount} ${l10n.communityComments}";
+                                                  return Text(
+                                                    commLabel,
                                                 style: TextStyle(
                                                   color: Colors.grey.shade700,
                                                   fontSize: 12,
                                                 ),
+                                                  );
+                                                },
                                               ),
                                             ],
                                           ),

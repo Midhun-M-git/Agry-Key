@@ -6,8 +6,8 @@ from sqlalchemy import pool
 
 from alembic import context
 
-from app.core.config import settings
-from app.core.database import Base
+from app.core.config import normalize_database_url_value, settings
+from app.core.database import Base, build_ssl_connect_args
 import app.models  # noqa: F401
 
 # this is the Alembic Config object, which provides
@@ -23,7 +23,13 @@ if config.config_file_name is not None:
 # for 'autogenerate' support
 target_metadata = Base.metadata
 
-db_url = os.environ.get("DATABASE_URL") or config.get_main_option("sqlalchemy.url") or settings.DATABASE_URL
+# Precedence: explicit environment variable > Settings (.env / Pydantic) > alembic.ini fallback
+_raw_db_url = (
+    os.environ.get("DATABASE_URL")
+    or settings.DATABASE_URL
+    or config.get_main_option("sqlalchemy.url")
+)
+db_url = normalize_database_url_value(_raw_db_url)
 config.set_main_option(
     "sqlalchemy.url", db_url.replace("%", "%%")
 )
@@ -66,10 +72,18 @@ def run_migrations_online() -> None:
     and associate a connection with the context.
 
     """
+    ssl_args = build_ssl_connect_args(
+        db_url,
+        is_deployed=settings.is_deployed,
+        explicit_ssl_mode=settings.DATABASE_SSL_MODE,
+    )
+    engine_kwargs = {"prefix": "sqlalchemy.", "poolclass": pool.NullPool}
+    if ssl_args:
+        engine_kwargs["connect_args"] = ssl_args
+
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
+        **engine_kwargs,
     )
 
     with connectable.connect() as connection:

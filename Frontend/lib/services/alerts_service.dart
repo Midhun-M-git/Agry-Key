@@ -4,11 +4,17 @@ import '../models/notification.dart';
 import 'api_service.dart';
 
 class AlertsService {
+  /// Test hook for mocking alerts in widget tests
+  static Future<List<AppNotification>> Function({bool unreadOnly, String? alertType})? mockFetchAlerts;
+
   /// Fetches notifications and agricultural alerts for the logged-in user.
   static Future<List<AppNotification>> fetchAlerts({
     bool unreadOnly = false,
     String? alertType,
   }) async {
+    if (mockFetchAlerts != null) {
+      return mockFetchAlerts!(unreadOnly: unreadOnly, alertType: alertType);
+    }
     try {
       final queryParams = <String, String>{};
       if (unreadOnly) queryParams['unread_only'] = 'true';
@@ -54,6 +60,27 @@ class AlertsService {
     } catch (_) {
       return false;
     }
+  }
+
+  /// Triggers a manual sync of real weather alerts from IMD / OpenWeather.
+  static Future<int> syncWeatherAlerts({
+    required double lat,
+    required double lng,
+  }) async {
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/notifications/sync-weather-alerts').replace(
+        queryParameters: {
+          'lat': lat.toString(),
+          'lng': lng.toString(),
+        },
+      );
+      final response = await ApiService.requestWithAuth(method: 'POST', uri: uri);
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        return (data['alerts_created'] as num?)?.toInt() ?? 0;
+      }
+    } catch (_) {}
+    return 0;
   }
 
   // No fallback data — alerts must come from the real backend.

@@ -11,6 +11,10 @@ passlib[bcrypt]>=1.7.4
 python-multipart>=0.0.9
 geopy>=2.4.1
 numpy>=1.26.0
+pandas>=2.1.0
+scikit-learn>=1.4.0
+statsmodels>=0.14.0
+xgboost>=2.0.0
 httpx>=0.26.0
 openmeteo-requests==1.7.4
 requests-cache==1.2.1

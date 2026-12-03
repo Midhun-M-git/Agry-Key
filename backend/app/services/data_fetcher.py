@@ -155,7 +155,10 @@ class DataFetcherService:
         """Build agricultural alerts from forecast thresholds."""
         alerts = []
         for day in forecast:
-            if day["temperature_min_c"] <= 0:
+            t_min = day.get("temperature_min_c")
+            t_max = day.get("temperature_max_c")
+            precip = day.get("precipitation_mm")
+            if t_min is not None and t_min <= 0:
                 alerts.append(
                     {
                         "type": "frost",
@@ -164,7 +167,7 @@ class DataFetcherService:
                         "message": "Frost risk: protect sensitive crops and irrigation lines.",
                     }
                 )
-            if day["precipitation_mm"] >= 50:
+            if precip is not None and precip >= 50:
                 alerts.append(
                     {
                         "type": "heavy_rain",
@@ -173,7 +176,7 @@ class DataFetcherService:
                         "message": "Heavy rain expected: improve field drainage and postpone spraying.",
                     }
                 )
-            if day["temperature_max_c"] >= 35:
+            if t_max is not None and t_max >= 35:
                 alerts.append(
                     {
                         "type": "heat_stress",
@@ -185,30 +188,50 @@ class DataFetcherService:
         return alerts
 
     def fetch_mandi_prices(self, district: str) -> List[Dict[str, Any]]:
-        """Fetch verified Agmarknet APMC mandi prices from database or live fetcher."""
+        """Fetch verified Agmarknet APMC mandi prices from database (latest valid observation) or live fetcher."""
         from app.core.database import SessionLocal
         from app.models.economics import MarketPriceTrend
         from app.services.agmarknet_fetcher import agmarknet_fetcher
+        from app.intelligence.constants import DataQuality
 
         db = SessionLocal()
         try:
             records = (
                 db.query(MarketPriceTrend)
-                .filter(MarketPriceTrend.district.ilike(district.strip()))
+                .filter(
+                    MarketPriceTrend.district.ilike(district.strip()),
+                    (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
+                    MarketPriceTrend.validation_status != "REJECTED",
+                )
+                .order_by(MarketPriceTrend.observation_date.desc(), MarketPriceTrend.fetched_at.desc())
                 .all()
             )
             if records:
+                seen_keys = set()
                 results = []
                 for r in records:
+                    key = (r.commodity_name.lower(), r.mandi_name.lower(), (r.variety or "").lower())
+                    if key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    is_fresh = bool(r.is_live) and agmarknet_fetcher.is_data_fresh(r.fetched_at)
+                    dq = r.data_quality or (DataQuality.LIVE.value if is_fresh else DataQuality.HISTORICAL.value)
                     results.append({
                         "commodity": r.commodity_name,
-                        "price_per_quintal": to_unit_aware_quintal_price(r.modal_price, r.price_unit),
-                        "modal_price": r.modal_price,
+                        "price_per_quintal": to_unit_aware_quintal_price(float(r.modal_price), r.price_unit),
+                        "modal_price": float(r.modal_price),
+                        "min_price": float(r.min_price),
+                        "max_price": float(r.max_price),
                         "price_unit": r.price_unit,
                         "mandi": r.mandi_name,
                         "trend": "UP" if r.modal_price >= (r.min_price + r.max_price) / 2 else "STABLE",
                         "official_source": r.official_source,
-                        "is_fresh": agmarknet_fetcher.is_data_fresh(r.fetched_at),
+                        "observation_date": r.observation_date.isoformat() if r.observation_date else None,
+                        "fetched_at": r.fetched_at.isoformat() if r.fetched_at else None,
+                        "is_live": bool(r.is_live),
+                        "is_fresh": is_fresh,
+                        "data_quality": dq,
+                        "validation_status": r.validation_status,
                     })
                 return results
         except Exception as e:
@@ -216,18 +239,25 @@ class DataFetcherService:
         finally:
             db.close()
 
-        # Fallback to agmarknet_fetcher service
+        # Fallback to agmarknet_fetcher service — preserve truthful is_live / is_fresh / data_quality
         live_records = agmarknet_fetcher.fetch_live_mandi_prices(district=district)
         return [
             {
                 "commodity": r["commodity_name"],
                 "price_per_quintal": to_unit_aware_quintal_price(r["modal_price"], r["price_unit"]),
                 "modal_price": r["modal_price"],
+                "min_price": r.get("min_price"),
+                "max_price": r.get("max_price"),
                 "price_unit": r["price_unit"],
                 "mandi": r["mandi_name"],
-                "trend": "UP",
+                "trend": None,
                 "official_source": r["official_source"],
-                "is_fresh": True,
+                "observation_date": r.get("observation_date"),
+                "fetched_at": r["fetched_at"].isoformat() if hasattr(r.get("fetched_at"), "isoformat") else r.get("fetched_at"),
+                "is_live": bool(r.get("is_live", False)),
+                "is_fresh": bool(r.get("is_fresh", False)),
+                "data_quality": r.get("data_quality", DataQuality.STALE.value),
+                "validation_status": "VALID",
             }
             for r in live_records
         ]

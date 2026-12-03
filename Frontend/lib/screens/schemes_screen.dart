@@ -249,9 +249,14 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                           const Icon(Icons.link, color: Colors.green, size: 18),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Text(
-                              '${l10n.actionOpenOfficialPortal}: ${scheme.officialUrl}',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF1B5E20), fontWeight: FontWeight.bold),
+                            child: Builder(
+                              builder: (context) {
+                                final portalLink = '${l10n.actionOpenOfficialPortal}: ${scheme.officialUrl}';
+                                return Text(
+                                  portalLink,
+                                  style: const TextStyle(fontSize: 12, color: Color(0xFF1B5E20), fontWeight: FontWeight.bold),
+                                );
+                              },
                             ),
                           ),
                         ],

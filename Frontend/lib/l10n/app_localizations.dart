@@ -232,6 +232,123 @@ class AppLocalizations {
   String get langExplicitChoiceSaved => isMalayalam
       ? 'ഭാഷ മലയാളമായി തിരഞ്ഞെടുത്തു'
       : 'English language preference saved';
+
+  // --- Filter & Alerts Section ---
+  String get filterAll => isMalayalam ? 'എല്ലാം' : 'All';
+  String get filterWeather => isMalayalam ? 'കാലാവസ്ഥ' : 'Weather';
+  String get filterOrders => isMalayalam ? 'ഓർഡറുകൾ' : 'Orders';
+  String get actionSyncWeather => isMalayalam ? 'കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ പുതുക്കുക' : 'Sync Weather Alerts';
+  String get alertsWeatherSynced => isMalayalam ? 'കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ വിജയകരമായി പുതുക്കി' : 'Weather alerts synchronized';
+  String get alertsLoading => isMalayalam ? 'അറിയിപ്പുകൾ പരിശോധിക്കുന്നു...' : 'Loading farmer alerts...';
+
+  // --- Settings Screen ---
+  String get settingsLanguageTitle => isMalayalam ? 'ഭാഷ' : 'Language';
+  String get settingsNotificationsTitle => isMalayalam ? 'അറിയിപ്പുകൾ' : 'Notifications';
+  String get settingsNotificationsSubtitle => isMalayalam ? 'അറിയിപ്പ് ക്രമീകരണങ്ങൾ മാറ്റുക' : 'Manage notification settings';
+  String get settingsPrivacyTitle => isMalayalam ? 'സ്വകാര്യതയും സുരക്ഷയും' : 'Privacy & Security';
+  String get settingsPrivacySubtitle => isMalayalam ? 'സ്വകാര്യതാ ക്രമീകരണങ്ങൾ' : 'Manage privacy settings';
+  String get settingsHelpTitle => isMalayalam ? 'സഹായവും പിന്തുണയും' : 'Help & Support';
+  String get settingsHelpSubtitle => isMalayalam ? 'സഹായത്തിനായി ബന്ധപ്പെടുക' : 'Contact support';
+  String get settingsAppUpdateTitle => isMalayalam ? 'ആപ്പ് അപ്ഡേറ്റ്' : 'App Update';
+  String get settingsAppUpdateCheck => isMalayalam ? 'പരിശോധിക്കുക' : 'Check';
+  String get settingsAppVersionPrefix => isMalayalam ? 'നിലവിലെ പതിപ്പ്:' : 'Current Version:';
+  String get settingsAboutTitle => isMalayalam ? 'അഗ്രി-കീയെക്കുറിച്ച്' : 'About AGRI KEY';
+  String get settingsAboutSubtitle => isMalayalam ? 'സ്മാർട്ട് കാർഷിക സഹായി' : 'Autonomous Agricultural Intelligence Companion';
+  String get settingsReviewed => isMalayalam ? '(പരിശോധിച്ചത്)' : '(Reviewed)';
+  String get settingsUnreviewed => isMalayalam ? '(പരിശോധിക്കാത്ത പരിഭാഷ)' : '(Unreviewed translation)';
+
+  // --- Crop Planner & Advisory ---
+  String get plannerDistrictSelectError => isMalayalam ? 'കൃത്യമായ വിള നിർദ്ദേശങ്ങൾ ലഭിക്കുന്നതിന് ദയവായി നിങ്ങളുടെ ജില്ല തിരഞ്ഞെടുക്കുക.' : 'Please select your district to get tailored crop advisory.';
+  String get plannerVoiceUnavailable => isMalayalam ? 'വിള വരുമാന പ്ലാനർ വിവരങ്ങൾ നിലവിൽ ലഭ്യമല്ല. തത്സമയ വിവരങ്ങൾ അല്ലെങ്കിൽ കർഷക വിവരങ്ങൾ ആവശ്യമാണ്.' : 'Crop income planner data is currently unavailable. Live observations or farmer input required.';
+  String get plannerPlotHeader => isMalayalam ? 'അഗ്രിസ്റ്റാക്ക് കൃഷിഭൂമി വിവരങ്ങൾ' : 'Farmer Land Parcel';
+  String get plannerNoPlotRecord => isMalayalam ? 'രജിസ്റ്റർ ചെയ്ത പ്ലോട്ട് ലഭ്യമല്ല' : 'No registered plot record';
+  String get plannerLiveGps => isMalayalam ? 'തത്സമയം' : 'LIVE GPS SYNC';
+  String get plannerPriceForecastActive => isMalayalam ? 'വിപണി വില പ്രവചനം' : 'Market Price Forecast Active';
+  String get plannerCultivationArea => isMalayalam ? 'കൃഷിഭൂമി വിസ്തീർണം (കർഷകൻ നൽകിയത്):' : 'Cultivation Area (Farmer Entered):';
+  String get plannerAcres => isMalayalam ? 'ഏക്കർ' : 'Acres';
+  String get plannerSelectSoilType => isMalayalam ? 'മണ്ണ് തിരഞ്ഞെടുക്കുക:' : 'Select Soil Type:';
+  String get plannerWaterSource => isMalayalam ? 'ജലസ്രോതസ്സ്:' : 'Water & Irrigation Source:';
+  String get plannerDays => isMalayalam ? 'ദിവസം' : 'Days';
+  String get plannerStop => isMalayalam ? 'നിർത്തൂ' : 'Stop';
+  String get plannerListen => isMalayalam ? 'കേൾക്കൂ' : 'Listen';
+  String get plannerProjectedNetProfit => isMalayalam ? 'പ്രതീക്ഷിക്കുന്ന അറ്റാദായം' : 'PROJECTED NET PROFIT';
+  String get plannerMetricExpectedYield => isMalayalam ? 'പ്രതീക്ഷിക്കുന്ന വിളവ്:' : 'Expected Yield:';
+  String get plannerMetricHarvestPrice => isMalayalam ? 'വിളവെടുപ്പ് വിപണി വില:' : 'Forecasted Mandi Price at Harvest:';
+  String get plannerMetricGrossRevenue => isMalayalam ? 'മൊത്തം വരുമാനം:' : 'Gross Harvest Revenue:';
+  String get plannerMetricSeedCost => isMalayalam ? 'വിത്ത് ചെലവ്:' : 'Seed & Nursery Cost:';
+  String get plannerMetricFertilizerCost => isMalayalam ? 'വളം ചെലവ്:' : 'Fertilizer Cost:';
+  String get plannerMetricLaborCost => isMalayalam ? 'കൂലി, ജലസേചനം:' : 'Labor & Irrigation:';
+  String get plannerMetricTransportCost => isMalayalam ? 'മണ്ടി ചരക്കുകൂലി:' : 'APMC Mandi Transport Logistics:';
+  String get plannerMetricTotalInvestment => isMalayalam ? 'ആകെ മുടക്കുമുതൽ:' : 'Total Required Investment:';
+  String get plannerMetricRoi => isMalayalam ? 'ലാഭശതമാനം' : 'ROI';
+  String get plannerScenarioDisclaimer => isMalayalam ? 'കണക്കുകൂട്ടൽ കർഷകൻ നൽകിയ വിവരങ്ങളും വിപണി നിരക്കുകളും അടിസ്ഥാനമാക്കി (സാധ്യത മാത്രം, ഉറപ്പല്ല).' : 'Scenario, not a guarantee (calculations based strictly on farmer inputs and market rates)';
+  String get plannerUnavailableTitle => isMalayalam ? 'വിള വരുമാന വിവരങ്ങൾ ലഭ്യമല്ല' : 'Crop Income Optimization Unavailable';
+  String get plannerUnavailableReasonDefault => isMalayalam ? 'ഈ പ്ലോട്ടിനുള്ള വിത്ത്, വളം, ഉത്പാദന ചെലവുകൾ ലഭ്യമല്ല. തത്സമയ വിവരങ്ങൾ അല്ലെങ്കിൽ കർഷക വിവരങ്ങൾ ആവശ്യമാണ്.' : 'Crop financial benchmarks (yield, input costs, mandi prices) are not available for this plot. Live observation or farmer input required.';
+  String get plannerRankedAlternativesTitle => isMalayalam ? 'കൂടുതൽ ലാഭം തരുന്ന ഇതര വിളകൾ' : 'Ranked Crop Alternatives for Maximum Return';
+  String get plannerRankedAlternativesSubtitle => isMalayalam ? 'രേഖപ്പെടുത്തിയ പ്ലോട്ടും വിപണി വിലകളും അടിസ്ഥാനമാക്കി കണക്കാക്കിയത്.' : 'Calculated from farmer-entered acreage, soil type, and market prices.';
+  String get plannerVoiceHint => isMalayalam ? 'വിളകളെക്കുറിച്ച് ചോദിക്കാൻ മൈക്ക് അമർത്തുക' : 'Tap mic to ask questions about these crops';
+  String get plannerLoadingMessage => isMalayalam ? 'വിള വരുമാന കണക്കുകൾ തയ്യാറാക്കുന്നു...' : 'Calculating crop income estimates from acreage, soil type, and mandi prices...';
+
+  // --- Dashboard ---
+  String get dashboardGreetingMorning => isMalayalam ? 'സുപ്രഭാതം' : 'Good Morning';
+  String get dashboardGreetingAfternoon => isMalayalam ? 'ശുഭദിനം' : 'Good Afternoon';
+  String get dashboardGreetingEvening => isMalayalam ? 'ശുഭസായാഹ്നം' : 'Good Evening';
+  String dashboardVoiceGreeting(String location, String temp) => isMalayalam
+      ? 'നമസ്കാരം! $location ൽ ഇന്നത്തെ കാലാവസ്ഥ $temp ആണ്. നിങ്ങളുടെ മണ്ണിന് അനുയോജ്യമായ വിള നിർദ്ദേശങ്ങൾ പരിശോധിക്കൂ.'
+      : 'Welcome to AgriKey. Current temperature in $location is $temp. Tap Crop Advisory to hear the best crops for your farm.';
+  String get dashboardWeatherHumidity => isMalayalam ? 'ആർദ്രത' : 'Humidity';
+  String get dashboardTapForDetails => isMalayalam ? 'കൂടുതൽ വിവരങ്ങൾ' : 'Tap for details';
+  String get dashboardLocationNotSet => isMalayalam ? 'സ്ഥലം നൽകിയിട്ടില്ല' : 'Location Not Set';
+  String get dashboardOccupationNotSet => isMalayalam ? 'തൊഴിൽ നൽകിയിട്ടില്ല' : 'Occupation Not Set';
+  String get dashboardSelectDistrictLocation => isMalayalam ? 'ജില്ല തിരഞ്ഞെടുക്കുക' : 'Select District Location';
+  String get dashboardSelectDistrictPrompt => isMalayalam ? 'കാലാവസ്ഥയും നിർദ്ദേശങ്ങളും ലഭിക്കാൻ ജില്ല തിരഞ്ഞെടുക്കുക.' : 'Tap to select your district for weather and advisory.';
+  String get dashboardWeatherUnavailable => isMalayalam ? 'കാലാവസ്ഥ ലഭ്യമല്ല' : 'Weather Unavailable';
+  String get dashboardWeatherRetry => isMalayalam ? 'വിവരങ്ങൾ ലഭ്യമായില്ല. വീണ്ടും ശ്രമിക്കാൻ അമർത്തുക.' : 'Live data could not be retrieved. Tap to retry.';
+  String get dashboardTodaysWeather => isMalayalam ? 'ഇന്നത്തെ കാലാവസ്ഥ' : "Today's Weather";
+  String get dashboardFarmerAlerts => isMalayalam ? 'കർഷക അറിയിപ്പുകൾ' : 'Farmer Alerts';
+  String get dashboardAlertsSubtitle => isMalayalam ? 'കാലാവസ്ഥ, പദ്ധതികൾ, കൃഷി വിവരങ്ങൾ' : 'Weather, Schemes & Farm Updates';
+  String get dashboardAskAgriKey => isMalayalam ? 'AGRI KEYനോട് ചോദിക്കൂ' : 'Ask AGRI KEY';
+  String get dashboardAskAgriKeySub => isMalayalam ? 'കാലാവസ്ഥ • മാർക്കറ്റ് • വിളകൾ • AI ഉപദേശം' : 'Weather • Market • Crops • AI Advice';
+  String get dashboardStartSpeaking => isMalayalam ? 'സംസാരം ആരംഭിക്കുക' : 'Start Speaking';
+  String get dashboardCropIncomePlannerTitle => isMalayalam ? 'വിള വരുമാന പ്ലാനർ' : 'Crop Income Planner';
+  String get dashboardNewBadge => isMalayalam ? 'പുതിയത്' : 'NEW';
+  String get dashboardCropIncomePlannerSub => isMalayalam ? 'വളം, മണ്ടി ചരക്കുകൂലി, കാലാവസ്ഥ എന്നിവ കണക്കാക്കി ലാഭം കണ്ടെത്തൂ.' : 'Calculates net profit after fertilizer, mandi transport & weather risks.';
+  String get dashboardQuickActions => isMalayalam ? 'ദ്രുത സേവനങ്ങൾ' : 'Quick Actions';
+  String get dashboardActionProducts => isMalayalam ? 'ഉൽപ്പന്നങ്ങൾ' : 'Products';
+  String get dashboardActionWeather => isMalayalam ? 'കാലാവസ്ഥ' : 'Weather';
+  String get dashboardActionMarket => isMalayalam ? 'മാർക്കറ്റ്' : 'Market';
+  String get dashboardActionSoil => isMalayalam ? 'മണ്ണ്' : 'Soil';
+  String get dashboardActionCrop => isMalayalam ? 'വിള' : 'Crop';
+  String get dashboardActionAntiFraud => isMalayalam ? 'വ്യാജവിരുദ്ധം' : 'Anti-Fraud';
+  String get dashboardActionSchemes => isMalayalam ? 'പദ്ധതികൾ' : 'Schemes';
+  String get dashboardActionCommunity => isMalayalam ? 'സമൂഹം' : 'Community';
+  String get dashboardActionOrders => isMalayalam ? 'ഓർഡറുകൾ' : 'Orders';
+  String get dashboardActionAIAssistant => isMalayalam ? 'AI സഹായി' : 'AI Assistant';
+  String get dashboardViewAllServices => isMalayalam ? 'എല്ലാ സേവനങ്ങളും കാണുക' : 'View All Services';
+  String get dashboardAiRecommendation => isMalayalam ? 'AI ശുപാർശ' : 'AI Recommendation';
+  String get dashboardAiRecommendationBody => isMalayalam ? 'ഇന്നത്തെ കാലാവസ്ഥ പ്രവചനപ്രകാരം ജലസേചനം വൈകുന്നേരത്തേക്ക് മാറ്റാം.' : "Based on today's weather forecast, irrigation can be postponed until evening.";
+  String get dashboardNearbyVetServices => isMalayalam ? 'അടുത്തുള്ള മൃഗാശുപത്രികൾ' : 'Nearby Veterinary Services';
+  String get dashboardEmergencyVetSupport => isMalayalam ? 'അടിയന്തിര വെറ്ററിനറി സഹായം' : 'Emergency Veterinary Support';
+  String get dashboardVetPolyclinic => isMalayalam ? 'ജില്ലാ വെറ്ററിനറി പോളിക്ലിനിക്ക്' : 'District Veterinary Polyclinic';
+  String get dashboardVetHospitalSub => isMalayalam ? 'സർക്കാർ ആശുപത്രി, എമർജൻസി & മൊബൈൽ ആംബുലൻസ് യൂണിറ്റ്' : 'Government Hospital, Emergency & Mobile Ambulance Unit';
+  String get dashboardCallingVetHelpline => isMalayalam ? 'വെറ്ററിനറി ഹെൽപ്പ് ലൈനിലേക്ക് വിളിക്കുന്നു: +91 9447012345 / 1962' : 'Calling Veterinary Helpline: +91 9447012345 / 1962';
+  String get dashboardCall1962 => isMalayalam ? '1962 ലേക്ക് വിളിക്കുക' : 'Call 1962';
+  String get dashboardNavHome => isMalayalam ? 'ഹോം' : 'Home';
+  String get dashboardNavMarket => isMalayalam ? 'മാർക്കറ്റ്' : 'Market';
+  String get dashboardNavSchemes => isMalayalam ? 'പദ്ധതികൾ' : 'Schemes';
+  String get dashboardNavCommunity => isMalayalam ? 'സമൂഹം' : 'Community';
+  String get dashboardNavProfile => isMalayalam ? 'പ്രൊഫൈൽ' : 'Profile';
+  String get dashboardDailyTipsTitle => isMalayalam ? 'ഇന്നത്തെ കാർഷിക നിർദ്ദേശങ്ങൾ' : 'Daily Agricultural Advisory';
+  String get dashboardQuickServicesTitle => isMalayalam ? 'പ്രധാന സേവനങ്ങൾ' : 'Core Services';
+  String get dashboardCropIncomePlannerDesc => isMalayalam ? 'വിള വരുമാന പ്ലാനർ' : 'Crop Income Planner';
+  String get dashboardMarketPricesDesc => isMalayalam ? 'തത്സമയ വിപണി വിലകൾ' : 'Live Mandi Prices';
+  String get dashboardSchemesDesc => isMalayalam ? 'സർക്കാർ ധനസഹായങ്ങൾ' : 'Government Welfare Schemes';
+  String get dashboardCommunityDesc => isMalayalam ? 'കർഷക കൂട്ടായ്മ' : 'Farmer Community Network';
+  String get dashboardSoilHealthDesc => isMalayalam ? 'മണ്ണ് പരിശോധനാ ഫലം' : 'Soil Health & Testing';
+  String get dashboardWeatherAdvisoryDesc => isMalayalam ? 'കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ' : 'Weather Alerts & Forecast';
+  String get dashboardVoiceCompanionHint => isMalayalam ? 'ചോദ്യങ്ങൾ ചോദിക്കാൻ മൈക്ക് അമർത്തുക' : 'Tap mic to ask questions or navigate';
+  String get dashboardRecentActivity => isMalayalam ? 'സമീപകാല വിവരങ്ങൾ' : 'Recent Updates';
+  String get dashboardMarketTrends => isMalayalam ? 'വിപണി മാറ്റങ്ങൾ' : 'Market Price Highlights';
 }
 
 class _AppLocalizationsDelegate

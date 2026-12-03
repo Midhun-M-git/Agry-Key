@@ -39,7 +39,14 @@ _STATE_DEFAULT_LANGUAGES = {
     "delhi": ("hi", "hindi_standard"),
 }
 
-_geolocator = Nominatim(user_agent="agry-key-backend")
+_geolocator = None
+
+
+def _get_geolocator():
+    global _geolocator
+    if _geolocator is None:
+        _geolocator = Nominatim(user_agent="agry-key-backend", timeout=2)
+    return _geolocator
 
 
 def _reverse_geocode(latitude: float, longitude: float) -> tuple[str, str, bool]:
@@ -52,7 +59,8 @@ def _reverse_geocode(latitude: float, longitude: float) -> tuple[str, str, bool]
         return "", "", False
 
     try:
-        location = _geolocator.reverse((latitude, longitude), exactly_one=True, timeout=3)
+        geolocator = _get_geolocator()
+        location = geolocator.reverse((latitude, longitude), exactly_one=True, timeout=2)
         if location and location.raw:
             address = location.raw.get("address", {})
             state = address.get("state")

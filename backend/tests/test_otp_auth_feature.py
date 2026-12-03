@@ -8,18 +8,29 @@ from app.main import app
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.user import User, FarmerProfile, OTPRecord, UserRole
-from app.routers.auth import _otp_requests
+from app.routers.auth import reset_otp_rate_limiters
 from app.utils.phone import normalize_indian_phone
 
 client = TestClient(app)
 
 
+def _clear_http_rate_limiter() -> None:
+    """Clear in-memory RateLimitMiddleware buckets so auth tests don't exhaust shared TestClient IP quota."""
+    layer = getattr(app, "middleware_stack", None)
+    while layer is not None:
+        if hasattr(layer, "requests") and hasattr(layer, "max_requests"):
+            layer.requests.clear()
+        layer = getattr(layer, "app", None)
+
+
 @pytest.fixture(autouse=True)
 def reset_rate_limits():
     """Resets rate limiting queue between test runs."""
-    _otp_requests.clear()
+    reset_otp_rate_limiters()
+    _clear_http_rate_limiter()
     yield
-    _otp_requests.clear()
+    reset_otp_rate_limiters()
+    _clear_http_rate_limiter()
 
 
 
@@ -205,37 +216,6 @@ def test_otp_response_never_exposes_code():
     assert "otp" not in data
 
 
-def test_temporary_otp_bypass_with_123456():
-    """
-    TEMPORARY FIX TEST:
-    Validates that entering any valid mobile number and OTP 123456 immediately
-    succeeds and logs in or creates farmer account.
-    MUST FIX: Must fix after some days after restoring OTP subscription.
-    """
-    test_phone = "9822334455"
-    expected_norm_phone = "+919822334455"
-
-    # 1. Request OTP (returns success with bypass code)
-    req_resp = client.post("/api/v1/auth/request-otp", json={"phone_number": test_phone})
-    assert req_resp.status_code == 200
-    assert req_resp.json()["status"] == "success"
-
-    # 2. Verify with test code 123456
-    verify_resp = client.post(
-        "/api/v1/auth/verify-otp",
-        json={"phone_number": test_phone, "otp": "123456"},
-    )
-    assert verify_resp.status_code == 200
-    data = verify_resp.json()
-    assert data["token_type"] == "bearer"
-    assert data["access_token"] != ""
-    assert data["user"]["phone_number"] == expected_norm_phone
-
-
-@pytest.mark.skip(
-    reason="TEMPORARY FIX: External OTP delivery service disabled due to inactive carrier subscription. "
-           "MUST FIX: Must fix after some days after restoring OTP subscription."
-)
 def test_failed_sms_delivery_returns_502(monkeypatch):
     """Validates that failed external SMS delivery reports 502 Bad Gateway rather than fake success."""
     class FailingProvider:
@@ -248,10 +228,6 @@ def test_failed_sms_delivery_returns_502(monkeypatch):
     assert "Failed to send verification SMS" in resp.json()["detail"]
 
 
-@pytest.mark.skip(
-    reason="TEMPORARY FIX: External OTP delivery service disabled due to inactive carrier subscription. "
-           "MUST FIX: Must fix after some days after restoring OTP subscription."
-)
 def test_dev_otp_provider_rejected_in_production(monkeypatch):
     """Validates that development mock OTP provider is rejected with 500 when running in production."""
     from app.services.otp_provider import DevelopmentOTPProvider
@@ -265,3 +241,246 @@ def test_dev_otp_provider_rejected_in_production(monkeypatch):
         assert "SMS" in resp.json()["detail"]
     finally:
         settings.ENVIRONMENT = prev_env
+
+
+def test_developer_auth_authorized_number_succeeds(monkeypatch):
+    """Authorized developer number authenticates with TEST_LOGIN_CODE without invoking paid SMS."""
+    provider_calls = []
+    monkeypatch.setattr("app.routers.auth.get_otp_provider", lambda: provider_calls.append("called"))
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(settings, "DEVELOPER_AUTH_ENABLED", True)
+    monkeypatch.setattr(settings, "TEST_LOGIN_NUMBERS", "9820011223,+919820099887")
+    monkeypatch.setattr(settings, "TEST_LOGIN_CODE", "246810")
+
+    req_resp = client.post("/api/v1/auth/request-otp", json={"phone_number": "9820011223"})
+    assert req_resp.status_code == 200
+    req_data = req_resp.json()
+    assert req_data["status"] == "success"
+    assert "246810" not in req_data["message"]
+    assert provider_calls == []
+
+    verify_resp = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"phone_number": "+919820011223", "otp": "246810"},
+    )
+    assert verify_resp.status_code == 200
+    auth_data = verify_resp.json()
+    assert auth_data["token_type"] == "bearer"
+    assert auth_data["access_token"] != ""
+    assert auth_data["refresh_token"] != ""
+    assert auth_data["user"]["phone_number"] == "+919820011223"
+
+
+def test_developer_auth_unauthorized_number_rejected(monkeypatch):
+    """Unauthorized number cannot request OTP or authenticate with TEST_LOGIN_CODE or 123456."""
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(settings, "DEVELOPER_AUTH_ENABLED", True)
+    monkeypatch.setattr(settings, "TEST_LOGIN_NUMBERS", "+919820011223")
+    monkeypatch.setattr(settings, "TEST_LOGIN_CODE", "246810")
+
+    req_resp = client.post("/api/v1/auth/request-otp", json={"phone_number": "9899988877"})
+    assert req_resp.status_code == 503
+
+    for candidate in ("246810", "123456"):
+        verify_resp = client.post(
+            "/api/v1/auth/verify-otp",
+            json={"phone_number": "9899988877", "otp": candidate},
+        )
+        assert verify_resp.status_code == 400
+
+
+def test_developer_auth_wrong_otp_rejected(monkeypatch):
+    """Authorized developer number submitting an incorrect OTP is rejected with 400."""
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(settings, "DEVELOPER_AUTH_ENABLED", True)
+    monkeypatch.setattr(settings, "TEST_LOGIN_NUMBERS", "+919820011224")
+    monkeypatch.setattr(settings, "TEST_LOGIN_CODE", "246810")
+
+    req_resp = client.post("/api/v1/auth/request-otp", json={"phone_number": "9820011224"})
+    assert req_resp.status_code == 200
+
+    wrong_resp = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"phone_number": "9820011224", "otp": "123456"},
+    )
+    assert wrong_resp.status_code == 400
+    assert "Invalid OTP" in wrong_resp.json()["detail"]
+
+
+def test_developer_auth_rejected_in_production(monkeypatch):
+    """Production configuration refuses DEVELOPER_AUTH_ENABLED and runtime production rejects dev OTP."""
+    from app.core.config import Settings
+    from app.services.otp_provider import DevelopmentOTPProvider
+
+    with pytest.raises(ValueError, match="DEVELOPER_AUTH_ENABLED"):
+        Settings(
+            ENVIRONMENT="production",
+            DEVELOPER_AUTH_ENABLED=True,
+            OTP_PROVIDER="twilio",
+            TWILIO_ACCOUNT_SID="test_sid",
+            TWILIO_AUTH_TOKEN="test_token",
+            CORS_ORIGINS="https://agrykey.web.app",
+            SECRET_KEY="x" * 64,
+            DATABASE_URL="sqlite:///:memory:",
+        )
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "DEVELOPER_AUTH_ENABLED", True)
+    monkeypatch.setattr(settings, "TEST_LOGIN_NUMBERS", "+919820011225")
+    monkeypatch.setattr(settings, "TEST_LOGIN_CODE", "246810")
+    monkeypatch.setattr("app.routers.auth.get_otp_provider", lambda: DevelopmentOTPProvider())
+
+    req_resp = client.post("/api/v1/auth/request-otp", json={"phone_number": "9820011225"})
+    assert req_resp.status_code == 503
+
+    verify_resp = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"phone_number": "9820011225", "otp": "246810"},
+    )
+    assert verify_resp.status_code == 400
+
+
+def test_normal_otp_provider_used_when_developer_auth_disabled(monkeypatch):
+    """When developer auth is disabled, real OTP provider flow runs even if test numbers exist."""
+    dispatched = []
+
+    class CaptureProvider:
+        async def send_otp(self, phone: str, otp: str) -> bool:
+            dispatched.append((phone, otp))
+            return True
+
+    monkeypatch.setattr("app.routers.auth.get_otp_provider", lambda: CaptureProvider())
+    monkeypatch.setattr("app.routers.auth.generate_otp_code", lambda: "445566")
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(settings, "DEVELOPER_AUTH_ENABLED", False)
+    monkeypatch.setattr(settings, "TEST_LOGIN_NUMBERS", "+919820011226")
+    monkeypatch.setattr(settings, "TEST_LOGIN_CODE", "246810")
+
+    req_resp = client.post("/api/v1/auth/request-otp", json={"phone_number": "9820011226"})
+    assert req_resp.status_code == 200
+    assert dispatched == [("+919820011226", "445566")]
+
+    # Test login code must NOT work when developer auth is disabled
+    bad_resp = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"phone_number": "9820011226", "otp": "246810"},
+    )
+    assert bad_resp.status_code == 400
+
+    # Normal generated OTP works
+    ok_resp = client.post(
+        "/api/v1/auth/verify-otp",
+        json={"phone_number": "9820011226", "otp": "445566"},
+    )
+    assert ok_resp.status_code == 200
+
+
+def test_verify_otp_per_phone_rate_limit_blocks_excessive_and_new_otp_bypass(monkeypatch):
+    """Excessive /verify-otp calls return 429 and requesting new OTP records cannot reset verification limit."""
+    monkeypatch.setattr(settings, "OTP_VERIFY_RATE_LIMIT_MAX_ATTEMPTS", 4)
+    monkeypatch.setattr(settings, "OTP_VERIFY_RATE_LIMIT_WINDOW_SECONDS", 600)
+    monkeypatch.setattr(settings, "OTP_PROVIDER", "development")
+    monkeypatch.setattr("app.routers.auth.generate_otp_code", lambda: "112233")
+
+    phone = "9820011300"
+    assert client.post("/api/v1/auth/request-otp", json={"phone_number": phone}).status_code == 200
+
+    # 3 wrong attempts fail with 400 (within per-phone limit 4)
+    for _ in range(3):
+        resp = client.post("/api/v1/auth/verify-otp", json={"phone_number": phone, "otp": "999999"})
+        assert resp.status_code == 400
+
+    # Requesting a fresh OTP record must NOT reset per-phone verification throttling
+    from app.routers.auth import _otp_requests
+    _otp_requests.clear()
+    assert client.post("/api/v1/auth/request-otp", json={"phone_number": phone}).status_code == 200
+
+    # 4th verify call uses remaining slot (wrong OTP -> 400)
+    fourth = client.post("/api/v1/auth/verify-otp", json={"phone_number": phone, "otp": "999999"})
+    assert fourth.status_code == 400
+
+    # 5th verify call exceeds max_attempts (4) -> 429 Too Many Requests even with correct OTP
+    blocked = client.post("/api/v1/auth/verify-otp", json={"phone_number": phone, "otp": "112233"})
+    assert blocked.status_code == 429
+
+
+def test_verify_otp_rate_limit_resets_after_window_and_isolates_phones(monkeypatch):
+    """Per-phone verification rate limits isolate different phones and expire cleanly after window."""
+    monkeypatch.setattr(settings, "OTP_VERIFY_RATE_LIMIT_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(settings, "OTP_VERIFY_RATE_LIMIT_WINDOW_SECONDS", 60)
+    monkeypatch.setattr("app.routers.auth.generate_otp_code", lambda: "665544")
+
+    phone_a = "+919820011301"
+    phone_b = "+919820011302"
+
+    assert client.post("/api/v1/auth/request-otp", json={"phone_number": phone_a}).status_code == 200
+    assert client.post("/api/v1/auth/request-otp", json={"phone_number": phone_b}).status_code == 200
+
+    # Exhaust phone A verification limit (2 attempts), 3rd gets 429
+    for _ in range(2):
+        assert client.post("/api/v1/auth/verify-otp", json={"phone_number": phone_a, "otp": "000000"}).status_code == 400
+    assert client.post("/api/v1/auth/verify-otp", json={"phone_number": phone_a, "otp": "665544"}).status_code == 429
+
+    # Independent phone B can still verify normally
+    ok_b = client.post("/api/v1/auth/verify-otp", json={"phone_number": phone_b, "otp": "665544"})
+    assert ok_b.status_code == 200
+
+    # Simulate window expiration for phone A -> verification succeeds again
+    from app.routers.auth import _otp_verify_attempts
+    expired_ts = datetime.now(timezone.utc) - timedelta(seconds=120)
+    _otp_verify_attempts[phone_a].clear()
+    _otp_verify_attempts[phone_a].append(expired_ts)
+    ok_a = client.post("/api/v1/auth/verify-otp", json={"phone_number": phone_a, "otp": "665544"})
+    assert ok_a.status_code == 200
+
+
+def test_request_otp_rate_limiting_preserved(monkeypatch):
+    """Existing /request-otp cooldown and rolling-window rate limiting returns HTTP 429."""
+    monkeypatch.setattr(settings, "OTP_PROVIDER", "twilio")
+
+    class AlwaysTrueProvider:
+        async def send_otp(self, phone: str, otp: str) -> bool:
+            return True
+
+    monkeypatch.setattr("app.routers.auth.get_otp_provider", lambda: AlwaysTrueProvider())
+
+    phone = "+919820011303"
+    assert client.post("/api/v1/auth/request-otp", json={"phone_number": phone}).status_code == 200
+    # Immediate second request hits 60s cooldown -> 429
+    cooldown_resp = client.post("/api/v1/auth/request-otp", json={"phone_number": phone})
+    assert cooldown_resp.status_code == 429
+
+    # 3 aged requests within 10m window hit _OTP_REQUEST_LIMIT -> 429
+    from app.routers.auth import _otp_requests
+    _otp_requests[phone].clear()
+    now = datetime.now(timezone.utc)
+    _otp_requests[phone].extend([
+        now - timedelta(minutes=8),
+        now - timedelta(minutes=6),
+        now - timedelta(minutes=2),
+    ])
+    limit_resp = client.post("/api/v1/auth/request-otp", json={"phone_number": phone})
+    assert limit_resp.status_code == 429
+
+
+def test_hmac_otp_hash_verification_and_phone_separation():
+    """HMAC-SHA256 OTP hashes verify matching codes, enforce phone normalization/separation, and reject legacy hashes."""
+    import hashlib
+    from app.utils.phone import hash_otp, verify_otp_hash
+
+    secret = "unit-test-hmac-secret-key-minimum-32-chars"
+    digest = hash_otp("9876543210", "519283", secret)
+    assert len(digest) == 64
+
+    # Equivalent formatted phone succeeds
+    assert verify_otp_hash("+91 98765 43210", "519283", secret, digest) is True
+    # Wrong OTP fails
+    assert verify_otp_hash("+919876543210", "000000", secret, digest) is False
+    # Wrong secret fails
+    assert verify_otp_hash("+919876543210", "519283", "different-secret", digest) is False
+    # Different phone number fails even with identical OTP
+    assert verify_otp_hash("+919876543219", "519283", secret, digest) is False
+    # Legacy plain SHA-256 format is rejected cleanly
+    legacy_digest = hashlib.sha256(f"+919876543210:519283:{secret}".encode("utf-8")).hexdigest()
+    assert legacy_digest != digest
+    assert verify_otp_hash("+919876543210", "519283", secret, legacy_digest) is False
