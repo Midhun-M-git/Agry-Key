@@ -1,9 +1,37 @@
 """App environment configuration settings powered by Pydantic Settings."""
 
 import os
-from typing import List, Union
+from typing import List, Optional, Union
+from urllib.parse import urlsplit, urlunsplit
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def normalize_database_url_value(raw_url: str) -> str:
+    """Normalize PostgreSQL URLs to use psycopg2 while preserving SQLite URLs."""
+    url = (raw_url or "").strip()
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg2://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return url
+
+
+def redact_database_url(raw_url: Optional[str]) -> str:
+    """Mask embedded credentials in database URLs before logging or error reporting."""
+    if not raw_url:
+        return "<empty>"
+    try:
+        parts = urlsplit(raw_url)
+        if parts.password is None:
+            return raw_url
+        user = parts.username or ""
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        netloc = f"{user}:***@{host}{port}" if user else f"***@{host}{port}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    except Exception:
+        return "<redacted-db-url>"
 
 
 class Settings(BaseSettings):
@@ -21,6 +49,11 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 43200
 
     DATABASE_URL: str = "sqlite:///./agry_key.db"
+    DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=50)
+    DATABASE_MAX_OVERFLOW: int = Field(default=5, ge=0, le=50)
+    DATABASE_POOL_TIMEOUT: int = Field(default=15, ge=1, le=120)
+    DATABASE_POOL_RECYCLE: int = Field(default=300, ge=30, le=3600)
+    DATABASE_SSL_MODE: Optional[str] = Field(default=None)
     CORS_ORIGINS: Union[str, List[str]] = "*"
 
     @property
@@ -150,11 +183,7 @@ class Settings(BaseSettings):
     @classmethod
     def normalize_database_url(cls, v: str) -> str:
         """Accept common PostgreSQL URLs while keeping SQLite as the dev default."""
-        if v.startswith("postgres://"):
-            return "postgresql+psycopg2://" + v[len("postgres://"):]
-        if v.startswith("postgresql://"):
-            return "postgresql+psycopg2://" + v[len("postgresql://"):]
-        return v
+        return normalize_database_url_value(v)
 
     model_config = SettingsConfigDict(
         env_file=None if os.environ.get("ENVIRONMENT", "").lower() in ("test", "testing") else (".env", "backend/.env", "../backend/.env"),

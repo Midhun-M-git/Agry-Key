@@ -31,6 +31,11 @@ from app.routers import (
     weather,
 )
 
+from pathlib import Path
+from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
+from sqlalchemy import inspect, text
+
 from app.core.database import Base, engine, SessionLocal
 import app.models  # noqa: F401
 from app.intelligence.ingestion.scheduler import ingestion_scheduler
@@ -38,19 +43,55 @@ from app.routers.health import verify_startup_provenance
 from app.routers.schemes import seed_schemes
 
 
+def get_expected_alembic_heads() -> set[str]:
+    """Return expected Alembic head revision IDs configured in backend/alembic.ini."""
+    backend_dir = Path(__file__).resolve().parents[1]
+    alembic_ini = backend_dir / "alembic.ini"
+    alembic_cfg = AlembicConfig(str(alembic_ini))
+    script_dir = ScriptDirectory.from_config(alembic_cfg)
+    return set(script_dir.get_heads())
+
+
+def verify_deployed_schema_migrated(target_engine=engine) -> None:
+    """In deployed environments, verify DB matches expected Alembic head(s) rather than create_all()."""
+    inspector = inspect(target_engine)
+    if not inspector.has_table("alembic_version"):
+        raise RuntimeError(
+            "Database schema is not initialized (missing 'alembic_version' table). "
+            "Run 'alembic upgrade head' before starting deployed services."
+        )
+    with target_engine.connect() as conn:
+        rows = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
+    applied_revisions = {row[0] for row in rows if row and row[0]}
+    if not applied_revisions:
+        raise RuntimeError(
+            "Database 'alembic_version' has no applied revision. "
+            "Run 'alembic upgrade head' before starting deployed services."
+        )
+    expected_heads = get_expected_alembic_heads()
+    if applied_revisions != expected_heads:
+        raise RuntimeError(
+            f"Database schema revision mismatch: applied={sorted(applied_revisions)}, "
+            f"expected={sorted(expected_heads)}. Run 'alembic upgrade head' before starting deployed services."
+        )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Render deployment safety check
     import os, sys, logging
+    logger = logging.getLogger("app.main")
     if os.environ.get("RENDER") and str(settings.ENVIRONMENT).lower() in ("development", "dev", "test", "testing", "local"):
-        logger = logging.getLogger("app.main")
         logger.critical(f"CRITICAL: Refusing to start on Render with ENVIRONMENT={settings.ENVIRONMENT}")
         raise RuntimeError(
             f"Security Violation: Deployed services on Render cannot run with ENVIRONMENT='{settings.ENVIRONMENT}'. "
             "Must be 'staging' or 'production'."
         )
 
-    Base.metadata.create_all(bind=engine)
+    if not settings.is_deployed:
+        Base.metadata.create_all(bind=engine)
+    else:
+        verify_deployed_schema_migrated(engine)
     db = SessionLocal()
     try:
         # Deployment Lockdown: Fail-closed if demo seed data or demo users are detected in production
