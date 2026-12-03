@@ -10,6 +10,8 @@ import '../services/tts_service.dart';
 import 'role_selection_screen.dart';
 
 class LanguageSelectionScreen extends ConsumerStatefulWidget {
+  /// Set true only for manual developer/tester inspection of AI machine translations.
+  static const bool showUnreviewedLanguages = false;
   const LanguageSelectionScreen({super.key});
 
   @override
@@ -298,15 +300,35 @@ class _LanguageSelectionScreenState
                       _buildLanguageTile(
                         code: 'en',
                         title: 'English',
-                        nativeSubtitle: 'Default application language',
+                        nativeSubtitle: 'Default application language (Reviewed)',
                         isSelected: currentLocale.languageCode == 'en',
                       ),
                       _buildLanguageTile(
                         code: 'ml',
                         title: 'മലയാളം',
-                        nativeSubtitle: 'Malayalam (കേരളം)',
+                        nativeSubtitle: 'Malayalam (കേരളം) (Reviewed)',
                         isSelected: currentLocale.languageCode == 'ml',
                       ),
+                      if (LanguageSelectionScreen.showUnreviewedLanguages) ...[
+                        _buildLanguageTile(
+                          code: 'hi',
+                          title: 'हिन्दी',
+                          nativeSubtitle: 'Hindi (Unreviewed translation)',
+                          isSelected: currentLocale.languageCode == 'hi',
+                        ),
+                        _buildLanguageTile(
+                          code: 'ta',
+                          title: 'தமிழ்',
+                          nativeSubtitle: 'Tamil (Unreviewed translation)',
+                          isSelected: currentLocale.languageCode == 'ta',
+                        ),
+                        _buildLanguageTile(
+                          code: 'te',
+                          title: 'తెలుగు',
+                          nativeSubtitle: 'Telugu (Unreviewed translation)',
+                          isSelected: currentLocale.languageCode == 'te',
+                        ),
+                      ],
                       const SizedBox(height: 24),
                       SizedBox(
                         width: double.infinity,

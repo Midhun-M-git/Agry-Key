@@ -97,3 +97,15 @@ def subscribe_to_alerts(
     )
     db.commit()
     return NotificationSubscriptionResponse(alert_types=alert_types)
+
+@router.post("/sync-weather-alerts", response_model=list[NotificationResponse])
+def sync_weather_alerts(
+    lat: float = Query(..., ge=-90, le=90),
+    lng: float = Query(..., ge=-180, le=180),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Syncs live Open-Meteo weather alerts into user's notification feed with deduplication."""
+    from app.services.alert_service import alert_service
+    alerts = alert_service.sync_weather_alerts_for_user(db, current_user, lat, lng)
+    return [_to_response(a) for a in alerts]

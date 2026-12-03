@@ -12,11 +12,13 @@ from app.routers import (
     auth,
     blockchain,
     community,
+    data_quality,
     geo,
     health,
     i18n,
     marketplace,
     market,
+    models as model_routes,
     notifications,
     onboarding,
     orders,
@@ -29,26 +31,40 @@ from app.routers import (
 
 from app.core.database import Base, engine, SessionLocal
 import app.models  # noqa: F401
+from app.intelligence.ingestion.scheduler import ingestion_scheduler
 from app.routers.health import verify_startup_provenance
 from app.routers.schemes import seed_schemes
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    # Render deployment safety check
+    import os, sys, logging
+    if os.environ.get("RENDER") and str(settings.ENVIRONMENT).lower() in ("development", "dev", "test", "testing", "local"):
+        logger = logging.getLogger("app.main")
+        logger.critical(f"CRITICAL: Refusing to start on Render with ENVIRONMENT={settings.ENVIRONMENT}")
+        raise RuntimeError(
+            f"Security Violation: Deployed services on Render cannot run with ENVIRONMENT='{settings.ENVIRONMENT}'. "
+            "Must be 'staging' or 'production'."
+        )
+
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         # Deployment Lockdown: Fail-closed if demo seed data or demo users are detected in production
         lockdown_err = verify_startup_provenance(db, force=True)
         if lockdown_err and settings.is_deployed:
-            import logging, sys
             logger = logging.getLogger("app.main")
             logger.critical(f"CRITICAL: Production startup aborted! {lockdown_err}")
             sys.exit(1)
-        seed_schemes(db)
     finally:
         db.close()
-    yield
+
+    ingestion_scheduler.start()
+    try:
+        yield
+    finally:
+        await ingestion_scheduler.stop()
 
 
 app = FastAPI(
@@ -96,6 +112,8 @@ app.include_router(notifications.router, prefix=settings.API_V1_STR)
 app.include_router(community.router, prefix=settings.API_V1_STR)
 app.include_router(soil.router, prefix=settings.API_V1_STR)
 app.include_router(services.router, prefix=settings.API_V1_STR)
+app.include_router(data_quality.router, prefix=settings.API_V1_STR)
+app.include_router(model_routes.router, prefix=settings.API_V1_STR)
 
 # Backward-compatible alias mounts without /api/v1 prefix
 app.include_router(community.router)

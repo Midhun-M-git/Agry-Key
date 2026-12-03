@@ -104,22 +104,42 @@ class NotificationCard extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),
-              if (notification.createdAt != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  _formatDate(notification.createdAt!),
-                  style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
-                ),
-              ],
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade100,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                    child: Text(
+                      _getSource(notification),
+                      style: TextStyle(fontSize: 10, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
+                    ),
+                  ),
+                  if (notification.createdAt != null) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      _formatDateTime(notification.createdAt!),
+                      style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
+                    ),
+                  ],
+                ],
+              ),
             ],
           ),
           trailing: !notification.isRead
               ? Container(
-                  width: 8,
-                  height: 8,
-                  decoration: const BoxDecoration(
-                    color: Colors.green,
-                    shape: BoxShape.circle,
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade600,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Text(
+                    "NEW",
+                    style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
                   ),
                 )
               : null,
@@ -128,7 +148,34 @@ class NotificationCard extends StatelessWidget {
     );
   }
 
-  String _formatDate(DateTime dt) {
-    return '${dt.day}/${dt.month}/${dt.year}';
+  String _getSource(AppNotification n) {
+    final metaSource = n.metadata?['source'] ?? n.metadata?['source_reference'];
+    if (metaSource != null && metaSource.toString().isNotEmpty) {
+      return metaSource.toString();
+    }
+    switch (n.alertType.toUpperCase()) {
+      case 'WEATHER':
+        return 'Open-Meteo';
+      case 'ORDER':
+        return 'Order Event';
+      case 'MARKET':
+        return 'Agmarknet';
+      case 'SCHEME':
+        return 'Govt Scheme';
+      case 'DISEASE':
+        return 'Agri-Advisory';
+      default:
+        return 'Agry-Key System';
+    }
   }
+
+  String _formatDateTime(DateTime dt) {
+    final day = dt.day.toString().padLeft(2, '0');
+    final mon = dt.month.toString().padLeft(2, '0');
+    final yr = dt.year;
+    final hr = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    return '$day/$mon/$yr $hr:$min';
+  }
+
 }

@@ -142,11 +142,27 @@ For detailed guidelines on contributing regional slang or soil survey datasets, 
 
 ---
 
-## Data Policy
+## Data Policy & Current Operational Status
 
-- **Zero Fake Data**: The backend contains zero hardcoded/mock prices or false contact numbers.
-- **Live Fetching**: Primary economic data (PPAC fuel rates, mFMS fertilizer MRPs, IMD weather, Agmarknet mandi rates) is fetched live by Phase 4 AI Agents.
-- **Ground Surveys**: Regional soil test data is populated directly by field survey teams into `soil_survey.json` or the `district_soil_surveys` database table.
+### 1. Live & Real Today
+- **Agmarknet Live Mandi Rates**: Real-time modal produce prices from Data.gov.in / Agmarknet APIs where mandis are reporting.
+- **Open-Meteo Weather Forecasts**: Live temperature, rainfall, and wind forecasts via Open-Meteo API.
+- **Farmer Data**: Real farmer-registered land parcels, livestock units, produce inventory, and buyer order transactions.
+
+### 2. Empty / Sourced Benchmark Templates
+- **Crop Suitability & Costs**: Empty CSV templates (`crop_suitability_template.csv` and `crop_costs_template.csv`). No rows invented. When benchmarks are missing, the Crop Income Planner fails closed: returns localized "unavailable", displays zero rupee amounts, and defaults to NO crop (especially tomato).
+- **Government Schemes**: Sourced schemes default to `verification_status: "unverified"` and are strictly hidden in staging and production until manual verification checks are recorded.
+
+### 3. Tester-Only in Staging
+- **SMS Login Allowlist**: `TEST_LOGIN_NUMBERS` (comma-separated E.164) + `TEST_LOGIN_CODE`. Accepted only for listed tester numbers in staging; strictly rejected in production. All other numbers receive HTTP 503 `"SMS login not available yet."`.
+- **Translations**: English and Malayalam are reviewed; Tamil, Hindi, and Telugu are labeled as "Unreviewed translation" and hidden in the language picker unless developer tester mode is enabled.
+- **Demo Data Seeding**: Removed from startup lifespan entirely; CLI refuses when `is_deployed`.
+
+### 4. Deployed Service Configuration (`render.yaml`)
+- **`startCommand`**: `sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT"`
+- **`healthCheckPath`**: `/api/v1/health/liveness`
+- **`ENVIRONMENT`**: `staging`
+- **`CORS_ORIGINS`**: Explicit domains only (`https://agry-key.onrender.com,https://agrykey.web.app`), never wildcard `*`.
 
 ---
 

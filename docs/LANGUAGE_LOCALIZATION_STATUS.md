@@ -35,3 +35,9 @@ The localization framework in Agry-Key has been upgraded from ad-hoc inline maps
 - **Automated Validation:** 100% verified via unit and widget tests (`test/language_switching_test.dart` and `test/responsive_layout_test.dart`).
 - **Native-Speaker Review:** Marked as **PENDING native Malayalam speaker and agronomic terminology review** on production hardware.
 
+
+
+## 6. Translation Provenance & Gating
+- **English (`en`):** Sourced and verified baseline language authored by platform developers.
+- **Malayalam (`ml`):** Pilot regional language translated and reviewed by project core team; active in UI.
+- **Tamil (`ta`), Hindi (`hi`), Telugu (`te`):** Machine/LLM-generated translations. In accordance with truthful claims policy, they are labeled as "unreviewed translation" and remain gated to ensure unverified agronomic terms are not presented as authoritative.

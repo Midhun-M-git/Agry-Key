@@ -1,6 +1,8 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
+from sqlalchemy.orm import Session
+from app.core.database import get_db
 from app.schemas.advisory import AdvisoryRequest, AdvisoryResponse
 from app.agents.advisory import advisory_agent
 from app.agents.verifier import verifier_agent
@@ -16,18 +18,23 @@ class CropOptimizationRequest(BaseModel):
     acreage: float = 1.0
     soil_type: str = "RED_LOAMY"
     water_source: str = "BOREWELL"
+    season: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    farmer_soil_ph: Optional[float] = None
     crop_candidates: Optional[list[Dict[str, Any]]] = None
 
 
 @router.post("/crop-recommendations")
-async def get_crop_recommendations(request: CropOptimizationRequest):
+async def get_crop_recommendations(
+    request: CropOptimizationRequest,
+    db: Session = Depends(get_db),
+):
     """
     Computes multi-factor crop recommendations based on soil chemistry,
     weather forecast, input costs, logistics, and harvest-window price forecasts.
     Returns ranked alternative options for maximum profit, low risk, and quick cashflow.
-    Requires crop_candidates with financial metrics; otherwise returns unavailable.
+    Requires crop_candidates or database records; otherwise returns unavailable.
     """
     try:
         recommendations = financial_crop_optimizer.optimize(
@@ -36,9 +43,12 @@ async def get_crop_recommendations(request: CropOptimizationRequest):
             acreage=request.acreage,
             soil_type=request.soil_type,
             water_source=request.water_source,
+            season=request.season,
             latitude=request.latitude or 0.0,
             longitude=request.longitude or 0.0,
+            farmer_soil_ph=request.farmer_soil_ph,
             crop_candidates=request.crop_candidates,
+            db=db,
         )
         return recommendations
     except Exception as e:

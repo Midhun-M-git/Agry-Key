@@ -13,6 +13,18 @@ class AIService {
     required double longitude,
     required Map<String, dynamic> farmPortfolio,
   }) async {
+    if (mockGetCropRecommendations != null) {
+      return mockGetCropRecommendations!(
+        state: state,
+        district: district,
+        acreage: acreage,
+        soilType: soilType,
+        waterSource: waterSource,
+        latitude: latitude,
+        longitude: longitude,
+        cropCandidates: cropCandidates,
+      );
+    }
     try {
       final payload = {
         'farmer_profile_id': farmerProfileId,
@@ -62,6 +74,18 @@ class AIService {
     String state = 'Kerala',
     String district = '',
   }) async {
+    if (mockGetCropRecommendations != null) {
+      return mockGetCropRecommendations!(
+        state: state,
+        district: district,
+        acreage: acreage,
+        soilType: soilType,
+        waterSource: waterSource,
+        latitude: latitude,
+        longitude: longitude,
+        cropCandidates: cropCandidates,
+      );
+    }
     try {
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/chat');
       final response = await http.post(
@@ -83,6 +107,18 @@ class AIService {
     return 'Unable to connect to Agry-Key AI. Please check your internet connection.';
   }
 
+  /// Test hook for mocking crop recommendations in widget tests
+  static Future<Map<String, dynamic>> Function({
+    required String state,
+    required String district,
+    required double acreage,
+    required String soilType,
+    required String waterSource,
+    double latitude,
+    double longitude,
+    List<Map<String, dynamic>>? cropCandidates,
+  })? mockGetCropRecommendations;
+
   /// Calls multi-variable financial crop optimization endpoint (/api/v1/advisory/crop-recommendations).
   /// Strictly requires verified user-supplied crop parameters or live database observations.
   static Future<Map<String, dynamic>> getCropRecommendations({
@@ -95,6 +131,18 @@ class AIService {
     double longitude = 0.0,
     List<Map<String, dynamic>>? cropCandidates,
   }) async {
+    if (mockGetCropRecommendations != null) {
+      return mockGetCropRecommendations!(
+        state: state,
+        district: district,
+        acreage: acreage,
+        soilType: soilType,
+        waterSource: waterSource,
+        latitude: latitude,
+        longitude: longitude,
+        cropCandidates: cropCandidates,
+      );
+    }
     try {
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/crop-recommendations');
       final payload = <String, dynamic>{

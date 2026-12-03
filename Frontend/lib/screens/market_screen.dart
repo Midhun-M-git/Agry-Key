@@ -259,14 +259,19 @@ class _MarketScreenState extends ConsumerState<MarketScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Flexible(
-                  child: Text(
-                    '₹${marketPrice.price.toStringAsFixed(2)} / ${marketPrice.unit}',
+                  child: Builder(
+                    builder: (context) {
+                      final priceLabel = '₹${marketPrice.price.toStringAsFixed(2)} / ${marketPrice.unit}';
+                      return Text(
+                        priceLabel,
                     style: const TextStyle(
                       fontWeight: FontWeight.bold,
                       fontSize: 18,
                       color: Color(0xFF1B5E20),
                     ),
                     overflow: TextOverflow.ellipsis,
+                      );
+                    },
                   ),
                 ),
                 const SizedBox(width: 8),

@@ -20,7 +20,7 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.9
       - key: ENVIRONMENT
-        value: "development"
+        value: "staging"
       - key: PROJECT_NAME
         value: "Agry-Key Backend"
       - key: API_V1_STR
@@ -32,13 +32,17 @@ services:
       - key: ACCESS_TOKEN_EXPIRE_MINUTES
         value: "1440"
       - key: CORS_ORIGINS
-        value: "*"
+        value: "https://agry-key.onrender.com,https://agrykey.web.app"
       - key: DATABASE_URL
         fromDatabase:
           name: agry-key-db
           property: connectionString
       - key: OTP_PROVIDER
-        value: "development"
+        value: "twilio"
+      - key: TEST_LOGIN_NUMBERS
+        sync: false
+      - key: TEST_LOGIN_CODE
+        sync: false
       - key: TWILIO_ACCOUNT_SID
         sync: false
       - key: TWILIO_AUTH_TOKEN

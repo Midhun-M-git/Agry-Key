@@ -1,13 +1,15 @@
-"""Live Mandi market prices and agricultural commodity price trends."""
+"""Live Mandi market prices and agricultural commodity historical price trends."""
 
-from datetime import datetime, timezone, timedelta
-from typing import List, Optional, Dict, Any
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
+from app.intelligence.constants import DataQuality, ValidationStatus
+from app.intelligence.processing.normalizer import compute_market_data_quality, parse_observation_date
 from app.models.economics import MarketPriceTrend
-from app.services.agmarknet_fetcher import agmarknet_fetcher, PRIMARY_MANDI_DATASETS
+from app.services.agmarknet_fetcher import PRIMARY_MANDI_DATASETS, agmarknet_fetcher
 
 router = APIRouter(prefix="/market", tags=["Market Prices"])
 
@@ -29,19 +31,45 @@ def _format_price_entry(record: Dict[str, Any]) -> Dict[str, Any]:
         except (ValueError, TypeError):
             trend = None
 
-    obs_date = record.get("observation_date") or record.get("trend_date") or record.get("arrival_date")
-    if obs_date is not None and hasattr(obs_date, "isoformat"):
-        obs_date = obs_date.isoformat()
+    raw_obs = record.get("observation_date") or record.get("trend_date") or record.get("arrival_date")
+    if raw_obs is not None and hasattr(raw_obs, "isoformat"):
+        obs_date_str = raw_obs.isoformat()
+        parsed_obs = parse_observation_date(raw_obs)
+    else:
+        obs_date_str = str(raw_obs) if raw_obs else None
+        parsed_obs = parse_observation_date(raw_obs)
+
+    raw_fetched = record.get("fetched_at")
+    fetched_at_str = raw_fetched.isoformat() if hasattr(raw_fetched, "isoformat") else (str(raw_fetched) if raw_fetched else None)
+
+    is_live = bool(record.get("is_live", False))
+    explicit_dq = record.get("data_quality")
+    if explicit_dq:
+        dq = str(explicit_dq)
+    else:
+        stale_hours = int(getattr(settings, "MARKET_STALE_HOURS", 48))
+        dt_fetched = raw_fetched if hasattr(raw_fetched, "tzinfo") else None
+        dq = compute_market_data_quality(
+            is_live=is_live,
+            observation_date=parsed_obs,
+            fetched_at=dt_fetched,
+            stale_hours=stale_hours,
+        ).value
+
+    is_fresh = bool(record.get("is_fresh", dq == DataQuality.LIVE.value))
 
     return {
         "crop": commodity,
         "commodity_name": commodity,
+        "variety": record.get("variety"),
+        "grade": record.get("grade"),
         "price": modal,
         "modal_price": modal,
         "min_price": min_p,
         "max_price": max_p,
         "unit": unit,
         "price_unit": unit,
+        "arrival_quantity": record.get("arrival_quantity"),
         "change_percent": trend,
         "mandi": mandi,
         "mandi_name": mandi,
@@ -49,9 +77,41 @@ def _format_price_entry(record: Dict[str, Any]) -> Dict[str, Any]:
         "state": state,
         "sector": record.get("sector", "CROP"),
         "official_source": record.get("official_source", "Agmarknet APMC Portal / State Marketing Board"),
-        "observation_date": str(obs_date) if obs_date else None,
-        "is_live": bool(record.get("is_live", False)),
+        "observation_date": obs_date_str,
+        "fetched_at": fetched_at_str,
+        "is_live": is_live and dq == DataQuality.LIVE.value,
+        "is_fresh": is_fresh,
+        "data_quality": dq,
+        "validation_status": record.get("validation_status", ValidationStatus.VALID.value),
         "data_type": "reference_market_price",
+    }
+
+
+def _db_row_to_dict(r: MarketPriceTrend) -> Dict[str, Any]:
+    is_fresh = bool(r.is_live) and agmarknet_fetcher.is_data_fresh(
+        r.fetched_at,
+        max_age_hours=int(getattr(settings, "MARKET_STALE_HOURS", 48)),
+    )
+    return {
+        "commodity_name": r.commodity_name,
+        "variety": r.variety,
+        "grade": r.grade,
+        "modal_price": r.modal_price,
+        "min_price": r.min_price,
+        "max_price": r.max_price,
+        "price_unit": r.price_unit,
+        "arrival_quantity": r.arrival_quantity,
+        "mandi_name": r.mandi_name,
+        "district": r.district,
+        "state": r.state,
+        "sector": r.sector,
+        "official_source": r.official_source,
+        "observation_date": r.observation_date or r.arrival_date or (r.fetched_at.date() if r.fetched_at else None),
+        "fetched_at": r.fetched_at,
+        "is_live": bool(r.is_live) and is_fresh,
+        "is_fresh": is_fresh,
+        "data_quality": r.data_quality,
+        "validation_status": r.validation_status,
     }
 
 
@@ -63,11 +123,13 @@ def get_mandi_prices(
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
     """
-    Returns live APMC mandi prices for agricultural produce, filtered by district, state, or crop.
-    First checks database records, falling back to comprehensive verified Agmarknet baseline datasets.
+    Returns latest APMC mandi prices per commodity/mandi filtered by district, state, or crop.
+    Excludes REJECTED and demo_seed records, and preserves honest LIVE/HISTORICAL/STALE labels.
     """
-    # 1. Check DB first
-    query = db.query(MarketPriceTrend).filter((MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != 'demo_seed'))
+    query = db.query(MarketPriceTrend).filter(
+        (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
+        MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+    )
     if district and district.strip():
         query = query.filter(MarketPriceTrend.district.ilike(f"%{district.strip()}%"))
     if state and state.strip():
@@ -75,35 +137,31 @@ def get_mandi_prices(
     if crop and crop.strip():
         query = query.filter(MarketPriceTrend.commodity_name.ilike(f"%{crop.strip()}%"))
 
-    db_records = query.all()
+    db_records = query.order_by(
+        MarketPriceTrend.observation_date.desc(),
+        MarketPriceTrend.fetched_at.desc(),
+    ).all()
+
     if db_records:
-        return [
-            _format_price_entry({
-                "commodity_name": r.commodity_name,
-                "modal_price": r.modal_price,
-                "min_price": r.min_price,
-                "max_price": r.max_price,
-                "price_unit": r.price_unit,
-                "mandi_name": r.mandi_name,
-                "district": r.district,
-                "state": r.state,
-                "sector": r.sector,
-                "official_source": r.official_source,
-            })
-            for r in db_records
-        ]
+        # Return latest observation per (commodity, mandi, variety) so historical curves stay in /history
+        latest_entries: List[Dict[str, Any]] = []
+        seen = set()
+        for r in db_records:
+            dedupe = (r.commodity_name.lower(), r.mandi_name.lower(), (r.variety or "").lower())
+            if dedupe in seen:
+                continue
+            seen.add(dedupe)
+            latest_entries.append(_format_price_entry(_db_row_to_dict(r)))
+        return latest_entries
 
-    # 2. Comprehensive Agmarknet Ingestion dataset fallback
-    live_items = agmarknet_fetcher.fetch_live_mandi_prices(district=district, state=state)
-
+    # Fallback to Agmarknet fetcher (live API if configured, else tagged STALE archive)
+    live_items = agmarknet_fetcher.fetch_live_mandi_prices(district=district, state=state, commodity=crop)
     if crop and crop.strip():
         c_low = crop.strip().lower()
         live_items = [
             item for item in live_items
             if c_low in item["commodity_name"].lower() or item["commodity_name"].lower() in c_low
         ]
-
-    # Never substitute unrelated districts if query returned no matches
     return [_format_price_entry(item) for item in live_items]
 
 
@@ -112,34 +170,42 @@ def search_crops(
     query: str = Query(..., min_length=1, description="Crop search query"),
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
-    """Searches crops and commodities across all active mandis."""
+    """Searches latest non-rejected commodities across all active mandis."""
     q_clean = query.strip().lower()
 
-    # Search in DB
-    db_items = db.query(MarketPriceTrend).filter(
-        MarketPriceTrend.commodity_name.ilike(f"%{q_clean}%"),
-        (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != 'demo_seed'),
-    ).all()
+    db_items = (
+        db.query(MarketPriceTrend)
+        .filter(
+            MarketPriceTrend.commodity_name.ilike(f"%{q_clean}%"),
+            (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
+            MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+        )
+        .order_by(MarketPriceTrend.observation_date.desc(), MarketPriceTrend.fetched_at.desc())
+        .all()
+    )
 
     if db_items:
-        return [
-            _format_price_entry({
-                "commodity_name": r.commodity_name,
-                "modal_price": r.modal_price,
-                "min_price": r.min_price,
-                "max_price": r.max_price,
-                "price_unit": r.price_unit,
-                "mandi_name": r.mandi_name,
-                "district": r.district,
-                "state": r.state,
-                "sector": r.sector,
-            })
-            for r in db_items
-        ]
+        latest: List[Dict[str, Any]] = []
+        seen = set()
+        for r in db_items:
+            dedupe = (r.commodity_name.lower(), r.mandi_name.lower(), (r.variety or "").lower())
+            if dedupe in seen:
+                continue
+            seen.add(dedupe)
+            latest.append(_format_price_entry(_db_row_to_dict(r)))
+        return latest
 
-    # Fallback search in primary datasets
     matches = [
-        item for item in PRIMARY_MANDI_DATASETS
+        {
+            **item,
+            "official_source": "Agmarknet APMC Portal / State Marketing Board (Benchmark Archive)",
+            "observation_date": "2026-03-15",
+            "fetched_at": None,
+            "is_live": False,
+            "is_fresh": False,
+            "data_quality": DataQuality.STALE.value,
+        }
+        for item in PRIMARY_MANDI_DATASETS
         if q_clean in item["commodity_name"].lower() or q_clean in item.get("sector", "").lower()
     ]
     return [_format_price_entry(item) for item in matches]
@@ -152,39 +218,85 @@ def get_price_history(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """
-    Returns dated historical observations recorded in the database.
-    If no observations exist for this crop and region, honestly returns status: unavailable.
+    Returns dated chronological historical observations recorded in the database.
+    If no observations exist for this crop and region, returns status: unavailable.
     Never invents synthetic multipliers or fake historical price curves.
     """
     c_clean = crop.strip().lower()
     query = db.query(MarketPriceTrend).filter(
         MarketPriceTrend.commodity_name.ilike(f"%{c_clean}%"),
-        (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != 'demo_seed'),
+        (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
+        MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
     )
     if district and district.strip():
         query = query.filter(MarketPriceTrend.district.ilike(f"%{district.strip()}%"))
 
-    records = query.order_by(MarketPriceTrend.fetched_at.asc()).all()
+    records = query.order_by(
+        MarketPriceTrend.observation_date.asc(),
+        MarketPriceTrend.fetched_at.asc(),
+    ).all()
     if not records:
         return {
             "status": "unavailable",
+            "data_quality": DataQuality.UNAVAILABLE.value,
             "message": f"Historical price observations for '{crop}' are unavailable for this region.",
             "history": [],
         }
 
     history = [
         {
-            "date": r.fetched_at.isoformat() if hasattr(r.fetched_at, "isoformat") else str(r.fetched_at),
+            "date": (
+                r.observation_date.isoformat()
+                if r.observation_date is not None
+                else (r.fetched_at.isoformat() if hasattr(r.fetched_at, "isoformat") else str(r.fetched_at))
+            ),
+            "observation_date": r.observation_date.isoformat() if r.observation_date else None,
+            "fetched_at": r.fetched_at.isoformat() if hasattr(r.fetched_at, "isoformat") else str(r.fetched_at),
             "price": float(r.modal_price),
             "modal_price": float(r.modal_price),
+            "min_price": float(r.min_price),
+            "max_price": float(r.max_price),
             "unit": r.price_unit,
             "mandi": r.mandi_name,
+            "variety": r.variety,
+            "grade": r.grade,
+            "arrival_quantity": r.arrival_quantity,
             "source": r.official_source,
+            "data_quality": r.data_quality,
+            "validation_status": r.validation_status,
         }
         for r in records
     ]
     return {
         "status": "available",
         "crop": crop,
+        "count": len(history),
         "history": history,
     }
+
+
+@router.get("/forecast")
+def get_market_forecast(
+    crop: str = Query(..., min_length=1, description="Commodity/crop name"),
+    district: str = Query(default="Palakkad", description="Target district"),
+    market: Optional[str] = Query(default=None, description="Specific mandi/market filter"),
+    frequency: str = Query(default="monthly", pattern="^(daily|weekly|monthly)$"),
+    horizon: int = Query(default=6, ge=1, le=24, description="Forecast horizon in periods"),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Returns harvest-horizon market price forecast ONLY from an explicitly PROMOTED
+    validated model; returns status: 'unavailable' with null values otherwise.
+    """
+    from app.intelligence.forecasting.price_forecaster import price_forecaster_service
+
+    return price_forecaster_service.forecast_harvest_price(
+        db=db,
+        commodity=crop,
+        district=district,
+        market=market,
+        frequency=frequency,
+        horizon=horizon,
+        allow_validated_candidate=False,
+        persist_history=True,
+    )

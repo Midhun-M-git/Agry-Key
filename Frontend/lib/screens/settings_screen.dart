@@ -2,112 +2,116 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/api_config.dart';
 import '../core/app_state.dart';
+import '../core/locale_provider.dart';
+import '../l10n/app_localizations.dart';
 import '../services/update_service.dart';
+import 'language_selection_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
   @override
-  _SettingsScreenState createState() => _SettingsScreenState();
+  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     AppState.watchAll(ref);
+    final l10n = context.l10n;
+    final currentLocale = ref.watch(localeProvider);
+    final activeCode = currentLocale.languageCode;
+    final currentLangLabel = activeCode == 'ml' ? 'Malayalam' : 'English';
+    final enOptionLabel = "English ${l10n.settingsReviewed}";
+    final mlOptionLabel = "Malayalam ${l10n.settingsReviewed}";
+    final hiOptionLabel = "Hindi ${l10n.settingsUnreviewed}";
+    final taOptionLabel = "Tamil ${l10n.settingsUnreviewed}";
+    final versionLabel = "${l10n.settingsAppVersionPrefix} ${ApiConfig.appVersion}";
+
+    final dropdownItems = <DropdownMenuItem<String>>[
+      DropdownMenuItem(
+        value: 'en',
+        child: Text(enOptionLabel),
+      ),
+      DropdownMenuItem(
+        value: 'ml',
+        child: Text(mlOptionLabel),
+      ),
+    ];
+
+    if (LanguageSelectionScreen.showUnreviewedLanguages) {
+      dropdownItems.addAll([
+        DropdownMenuItem(
+          value: 'hi',
+          child: Text(hiOptionLabel),
+        ),
+        DropdownMenuItem(
+          value: 'ta',
+          child: Text(taOptionLabel),
+        ),
+      ]);
+    }
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Settings"),
+        title: Text(l10n.navSettings),
         backgroundColor: Colors.green,
       ),
-
       body: ListView(
         children: [
-
           ListTile(
             leading: const Icon(
               Icons.language,
               color: Colors.green,
             ),
-            title: const Text("Language"),
-            subtitle: Text(AppState.selectedLanguage),
-
+            title: Text(l10n.settingsLanguageTitle),
+            subtitle: Text(currentLangLabel),
             trailing: DropdownButton<String>(
-              value: AppState.selectedLanguage,
-
-              items: const [
-                DropdownMenuItem(
-                  value: "English",
-                  child: Text("English"),
-                ),
-                DropdownMenuItem(
-                  value: "Malayalam",
-                  child: Text("Malayalam"),
-                ),
-                DropdownMenuItem(
-                  value: "Hindi",
-                  child: Text("Hindi"),
-                ),
-                DropdownMenuItem(
-                  value: "Tamil",
-                  child: Text("Tamil"),
-                ),
-              ],
-
+              value: dropdownItems.any((item) => item.value == activeCode) ? activeCode : 'en',
+              items: dropdownItems,
               onChanged: (value) {
-                setState(() {
-                  ref.read(languageProvider.notifier).setLanguage(value!);
-                });
+                if (value == null) return;
+                final fullLang = value == 'ml' ? 'Malayalam' : (value == 'hi' ? 'Hindi' : (value == 'ta' ? 'Tamil' : 'English'));
+                ref.read(languageProvider.notifier).setLanguage(fullLang);
+                ref.read(localeProvider.notifier).setLocale(Locale(value), isExplicit: true);
               },
             ),
           ),
-
           const Divider(),
-
-          const ListTile(
-            leading: Icon(
+          ListTile(
+            leading: const Icon(
               Icons.notifications,
               color: Colors.green,
             ),
-            title: Text("Notifications"),
-            subtitle: Text(
-              "Manage notification settings",
-            ),
+            title: Text(l10n.settingsNotificationsTitle),
+            subtitle: Text(l10n.settingsNotificationsSubtitle),
           ),
-
-          Divider(),
-
-          const ListTile(
-            leading: Icon(
+          const Divider(),
+          ListTile(
+            leading: const Icon(
               Icons.lock,
               color: Colors.green,
             ),
-            title: Text("Privacy & Security"),
-            subtitle: Text(
-              "Manage privacy settings",
-            ),
+            title: Text(l10n.settingsPrivacyTitle),
+            subtitle: Text(l10n.settingsPrivacySubtitle),
           ),
-
-          Divider(),
-
-          const ListTile(
-            leading: Icon(
+          const Divider(),
+          ListTile(
+            leading: const Icon(
               Icons.help_outline,
               color: Colors.green,
             ),
-            title: Text("Help & Support"),
-            subtitle: Text("Contact support"),
+            title: Text(l10n.settingsHelpTitle),
+            subtitle: Text(l10n.settingsHelpSubtitle),
           ),
-
           const Divider(),
-
           ListTile(
             leading: const Icon(
               Icons.system_update_rounded,
               color: Colors.green,
             ),
-            title: const Text("App Update"),
-            subtitle: const Text("Current Version: ${ApiConfig.appVersion}"),
+            title: Text(l10n.settingsAppUpdateTitle),
+            subtitle: Text(versionLabel),
             trailing: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
@@ -115,9 +119,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: Colors.green.shade200),
               ),
-              child: const Text(
-                "Check",
-                style: TextStyle(
+              child: Text(
+                l10n.settingsAppUpdateCheck,
+                style: const TextStyle(
                   color: Colors.green,
                   fontWeight: FontWeight.bold,
                   fontSize: 12,
@@ -126,16 +130,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             onTap: () => UpdateService.checkForUpdate(context, manual: true),
           ),
-
           const Divider(),
-
-          const ListTile(
-            leading: Icon(
+          ListTile(
+            leading: const Icon(
               Icons.info_outline,
               color: Colors.green,
             ),
-            title: Text("About AGRI KEY"),
-            subtitle: Text("Autonomous Agricultural Intelligence Companion"),
+            title: Text(l10n.settingsAboutTitle),
+            subtitle: Text(l10n.settingsAboutSubtitle),
           ),
         ],
       ),

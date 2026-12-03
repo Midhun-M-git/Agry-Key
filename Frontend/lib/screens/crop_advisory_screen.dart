@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/app_state.dart';
+import '../l10n/app_localizations.dart';
 import '../services/ai_service.dart';
 import '../services/location_service.dart';
 import '../services/tts_service.dart';
-import '../utils/localization.dart';
 import '../widgets/error_widget.dart';
 import '../widgets/loading_widget.dart';
 import '../widgets/voice_companion_bar.dart';
@@ -17,17 +17,16 @@ class CropAdvisoryScreen extends ConsumerStatefulWidget {
 }
 
 class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
-  static const bool kEnableDLForecast = false;
   bool _isLoading = true;
   String? _errorMessage;
   Map<String, dynamic>? _recommendations;
   double _selectedAcreage = 1.0;
   String _selectedSoilType = 'RED_LOAMY';
   String _selectedWaterSource = 'BOREWELL';
-  String _plotName = 'Farmer Registered Plot #1';
+  String? _plotName;
   String _activeSpeakingCropId = '';
   bool _hasSpokenInitialSummary = false;
-  List<Map<String, dynamic>> _customCandidates = [];
+  final List<Map<String, dynamic>> _customCandidates = [];
 
   final List<Map<String, String>> _soilOptions = [
     {'value': 'RED_LOAMY', 'label': 'Red Loamy', 'label_ml': 'ചെമ്മണ്ണ്', 'label_hi': 'लाल दोमट', 'label_ta': 'செம்மண்'},
@@ -42,7 +41,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     {'value': 'CANAL', 'label': 'Canal', 'label_ml': 'കനാൽ ജലം', 'label_hi': 'नहर', 'label_ta': 'கால்வாய்'},
     {'value': 'OPEN_WELL', 'label': 'Open Well', 'label_ml': 'തുറന്ന കിണർ', 'label_hi': 'खुला कुआं', 'label_ta': 'திறந்த கிணறு'},
     {'value': 'DRIP', 'label': 'Drip Irrigation', 'label_ml': 'തുള്ളിനന', 'label_hi': 'ड्रिप सिंचाई', 'label_ta': 'சொட்டு நீர்'},
-    {'value': 'RAINFED', 'label': 'Rainfed', 'label_ml': 'മഴാശ്രയം', 'label_hi': 'वर्षा आधारित', 'label_ta': 'மானாவாரி'},
+    {'value': 'RAINFED', 'label': 'Rainfed', 'label_ml': 'മഴാശ്രയം', 'label_hi': 'वर्षा आधारित', 'label_ta': 'മാനാവാരി'},
   ];
 
   @override
@@ -53,12 +52,12 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
   }
 
   void _loadPlotDetails() {
-    // Read farmer's digital parcel specifications
     if (AppState.farmPayload.containsKey('plots')) {
       final plots = AppState.farmPayload['plots'] as List?;
       if (plots != null && plots.isNotEmpty) {
         final firstPlot = plots[0] as Map<String, dynamic>;
-        _plotName = firstPlot['plot_name']?.toString() ?? 'Farmer Registered Plot #1';
+        final rawName = firstPlot['plot_name']?.toString().trim();
+        _plotName = (rawName != null && rawName.isNotEmpty) ? rawName : null;
         _selectedAcreage = double.tryParse(firstPlot['acreage']?.toString() ?? '1.0') ?? 1.0;
         final rawSoil = firstPlot['soil_type']?.toString().toUpperCase().replaceAll(' ', '_') ?? 'RED_LOAMY';
         if (_soilOptions.any((s) => s['value'] == rawSoil)) {
@@ -79,7 +78,6 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     });
 
     try {
-      // Ensure real GPS/IP location is synchronized
       if (AppState.userDistrict.isEmpty || AppState.userLatitude == 0.0) {
         await LocationService.resolveRealLocation();
       }
@@ -87,12 +85,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       if (AppState.userDistrict.isEmpty) {
         setState(() {
           _isLoading = false;
-          _errorMessage = L10n.get(
-            "Please select your district to get tailored crop advisory.",
-            "കൃത്യമായ വിള നിർദ്ദേശങ്ങൾ ലഭിക്കുന്നതിന് ദയവായി നിങ്ങളുടെ ജില്ല തിരഞ്ഞെടുക്കുക.",
-            "सटीक फसल सलाह प्राप्त करने के लिए कृपया अपना जिला चुनें।",
-            "துல்லியமான பயிர் ஆலோசனையைப் பெற உங்கள் மாவட்டத்தைத் தேர்ந்தெடுக்கவும்.",
-          );
+          _errorMessage = context.l10n.plannerDistrictSelectError;
         });
         return;
       }
@@ -119,7 +112,6 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
           _isLoading = false;
         });
 
-        // Automatically speak friendly voice advice on initial load
         if (!_hasSpokenInitialSummary) {
           _speakInitialSummary(res);
         }
@@ -137,33 +129,37 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
   void _speakInitialSummary(Map<String, dynamic> res) {
     if (TTSService.isMuted) return;
 
+    final isMl = context.l10n.isMalayalam;
     final strategies = res['strategies'] as Map<String, dynamic>?;
-    if (strategies == null) return;
-    final bestStrategy = strategies['option_a_max_profit'] ?? strategies['option_b_low_risk'];
-    if (bestStrategy == null) return;
-    final crop = bestStrategy['crop'] as Map<String, dynamic>?;
-    if (crop == null) return;
+    final isUnavailable = res['status'] == 'unavailable' ||
+        strategies == null ||
+        strategies.isEmpty;
 
-    final lang = AppState.selectedLanguage;
-    final name = lang == 'Malayalam'
-        ? (crop['name_ml'] ?? crop['name_en'])
-        : (lang == 'Hindi'
-            ? (crop['name_hi'] ?? crop['name_en'])
-            : (lang == 'Tamil' ? (crop['name_ta'] ?? crop['name_en']) : crop['name_en']));
+    if (isUnavailable) {
+      final speech = isMl
+          ? "വിള വരുമാന പ്ലാനർ വിവരങ്ങൾ നിലവിൽ ലഭ്യമല്ല. തത്സമയ വിവരങ്ങൾ അല്ലെങ്കിൽ കർഷക വിവരങ്ങൾ ആവശ്യമാണ്."
+          : "Crop income planner data is currently unavailable. Live observations or farmer input required.";
+      _hasSpokenInitialSummary = true;
+      TTSService.speak(speech);
+      return;
+    }
+
+    final bestStrategy = strategies['option_a_max_profit'] ??
+        strategies['highest_net_profit'] ??
+        strategies['option_b_low_risk'];
+    if (bestStrategy == null) return;
+    final crop = (bestStrategy['crop'] as Map<String, dynamic>?) ?? bestStrategy;
+
+    final name = isMl
+        ? (crop['name_ml'] ?? crop['name_en'] ?? crop['name'])
+        : (crop['name_en'] ?? crop['name']);
 
     final netProfit = (crop['net_profit'] as num?)?.toInt() ?? 0;
-    final days = crop['duration_days'] ?? 75;
+    final days = crop['duration_days'] ?? 90;
 
-    String speech = "";
-    if (lang == 'Malayalam') {
-      speech = "നമസ്കാരം! നിങ്ങളുടെ രജിസ്റ്റർ ചെയ്ത കൃഷിഭൂമി വിവരങ്ങളും വിപണി വിലകളും വിശകലനം ചെയ്തതിൽ, ഏറ്റവും ഉയർന്ന വരുമാനം നൽകുന്ന വിള $name ആണ്. $days ദിവസത്തിനുള്ളിൽ ഏകദേശം $netProfit രൂപ അറ്റാദായം പ്രതീക്ഷിക്കാം.";
-    } else if (lang == 'Hindi') {
-      speech = "नमस्ते! आपके पंजीकृत खेत और मंडी भाव के आधार पर, सबसे अनुशंसित फसल $name है, जिससे $days दिनों में लगभग $netProfit रुपये का अनुमानित शुद्ध लाभ मिल सकता है।";
-    } else if (lang == 'Tamil') {
-      speech = "வணக்கம்! உங்கள் பண்ணை மற்றும் சந்தை விலைகளின் அடிப்படையில், மிகவும் பரிந்துரைக்கப்பட்ட பயிர் $name ஆகும், இது $days நாட்களில் சுமார் $netProfit ரூபாய் நிகர வருமானம் தரும்.";
-    } else {
-      speech = "Hello! Based on your registered plot details and mandi prices, your top recommended crop is $name, projected to earn an estimated net return of $netProfit rupees in $days days.";
-    }
+    final speech = isMl
+        ? "നമസ്കാരം! നിങ്ങളുടെ കൃഷിഭൂമി വിവരങ്ങളും വിപണി നിരക്കുകളും വിശകലനം ചെയ്തതിൽ, ഏറ്റവും ഉയർന്ന വരുമാനം നൽകുന്ന വിള $name ആണ്. $days ദിവസത്തിനുള്ളിൽ ഏകദേശം $netProfit രൂപ അറ്റാദായം പ്രതീക്ഷിക്കാം."
+        : "Hello! Based on your registered plot details and mandi prices, your top recommended crop is $name, projected to earn an estimated net return of $netProfit rupees in $days days.";
 
     _hasSpokenInitialSummary = true;
     TTSService.speak(speech);
@@ -179,27 +175,18 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
 
     setState(() => _activeSpeakingCropId = cropId);
 
-    final lang = AppState.selectedLanguage;
-    final name = lang == 'Malayalam'
-        ? (crop['name_ml'] ?? crop['name_en'])
-        : (lang == 'Hindi'
-            ? (crop['name_hi'] ?? crop['name_en'])
-            : (lang == 'Tamil' ? (crop['name_ta'] ?? crop['name_en']) : crop['name_en']));
+    final isMl = context.l10n.isMalayalam;
+    final name = isMl
+        ? (crop['name_ml'] ?? crop['name_en'] ?? crop['name'])
+        : (crop['name_en'] ?? crop['name']);
 
     final netProfit = (crop['net_profit'] as num?)?.toInt() ?? 0;
-    final days = crop['duration_days'] ?? 75;
+    final days = crop['duration_days'] ?? 90;
     final harvestPrice = crop['harvest_price_per_quintal'] ?? 0;
 
-    String speech = "";
-    if (lang == 'Malayalam') {
-      speech = "നിങ്ങൾക്കായി നിർദ്ദേശിക്കുന്ന വിള $name ആണ്. വിളവെടുപ്പ് കാലാവധി $days ദിവസമാണ്. പ്രതീക്ഷിക്കുന്ന വിപണി വില ക്വിന്റലിന് $harvestPrice രൂപയാണ്. വളവും ഗതാഗത ചെലവും കഴിഞ്ഞ് ഏകദേശം $netProfit രൂപ ലാഭം പ്രതീക്ഷിക്കാം.";
-    } else if (lang == 'Hindi') {
-      speech = "आपके लिए सुझाई गई फसल $name है। फसल चक्र $days दिनों का है। संभावित मंडी भाव $harvestPrice रुपये प्रति क्विंटल है। खाद और परिवहन खर्च के बाद अनुमानित शुद्ध लाभ $netProfit रुपये होगा।";
-    } else if (lang == 'Tamil') {
-      speech = "உங்களுக்கான பரிந்துரைக்கப்பட்ட பயிர் $name. அறுவடை காலம் $days நாட்கள். எதிர்பார்க்கப்படும் சந்தை விலை குவிண்டாலுக்கு $harvestPrice ரூபாய். உர மற்றும் போக்குவரத்து செலவு போக நிகர லாபம் $netProfit ரூபாய்.";
-    } else {
-      speech = "Recommended option is $name. Growth cycle is $days days. Forecasted harvest market price is $harvestPrice rupees per quintal. Estimated net profit after input and transportation costs is $netProfit rupees.";
-    }
+    final speech = isMl
+        ? "നിങ്ങൾക്കായി നിർദ്ദേശിക്കുന്ന വിള $name ആണ്. വിളവെടുപ്പ് കാലാവധി $days ദിവസമാണ്. പ്രതീക്ഷിക്കുന്ന വിപണി വില ക്വിന്റലിന് $harvestPrice രൂപയാണ്. വളവും ഗതാഗത ചെലവും കഴിഞ്ഞ് ഏകദേശം $netProfit രൂപ ലാഭം പ്രതീക്ഷിക്കാം."
+        : "Recommended option is $name. Growth cycle is $days days. Forecasted harvest market price is $harvestPrice rupees per quintal. Estimated net profit after input and transportation costs is $netProfit rupees.";
 
     TTSService.speak(speech);
   }
@@ -211,9 +198,17 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
   }
 
   Widget _buildPlotContextCard() {
+    final l10n = context.l10n;
     final profile = _recommendations?['farmer_profile'] as Map<String, dynamic>?;
     final district = profile?['district'] ?? AppState.userDistrict;
     final state = profile?['state'] ?? AppState.userState;
+    final soilPhObj = profile?['soil_ph'] as Map<String, dynamic>?;
+
+    final locText = "$district, $state";
+    final soilText = _selectedSoilType.replaceAll('_', ' ');
+    final waterText = _selectedWaterSource.replaceAll('_', ' ');
+    final acreageLabel = "$_selectedAcreage ${l10n.plannerAcres}";
+    final plotDisplayText = _plotName ?? l10n.plannerNoPlotRecord;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -232,7 +227,6 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Plot Header & Live Sync Badge
           Row(
             children: [
               Container(
@@ -248,21 +242,12 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Text(
-                          L10n.get(
-                            "Farmer Land Parcel",
-                            "അഗ്രിസ്റ്റാക്ക് കൃഷിഭൂമി വിവരങ്ങൾ",
-                            "एग्रीस्टैक डिजिटल भूमि विवरण",
-                            "அக்ரிஸ்டாக் நில விவரங்கள்",
-                          ),
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1B5E20)),
-                        ),
-                      ],
+                    Text(
+                      l10n.plannerPlotHeader,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1B5E20)),
                     ),
                     Text(
-                      _plotName,
+                      plotDisplayText,
                       style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontWeight: FontWeight.w500),
                     ),
                   ],
@@ -276,7 +261,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   border: Border.all(color: Colors.green.shade300),
                 ),
                 child: Text(
-                  L10n.get("LIVE GPS SYNC", "ജി.പി.എസ്", "लाइव जीपीएस", "நேரலை"),
+                  l10n.plannerLiveGps,
                   style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.bold,
@@ -287,29 +272,26 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             ],
           ),
           const SizedBox(height: 14),
-
-          // Location & Soil chips
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              _buildContextBadge(Icons.location_on, "$district, $state"),
-              _buildContextBadge(Icons.terrain, _selectedSoilType.replaceAll('_', ' ')),
-              _buildContextBadge(Icons.water_drop, _selectedWaterSource.replaceAll('_', ' ')),
-              _buildContextBadge(Icons.trending_up, L10n.get("Market Price Forecast Active", "വിപണി വില പ്രവചനം", "मंडी भाव पूर्वानुमान", "சந்தை விலை கணிப்பு")),
+              _buildContextBadge(Icons.location_on, locText),
+              _buildContextBadge(Icons.terrain, soilText),
+              _buildContextBadge(Icons.water_drop, waterText),
+              if (soilPhObj != null && soilPhObj['value'] != null)
+                _buildContextBadge(Icons.science_outlined, "pH: ${soilPhObj['value']} (${soilPhObj['source_label']})"),
+              _buildContextBadge(Icons.trending_up, l10n.plannerPriceForecastActive),
             ],
           ),
-
           const SizedBox(height: 16),
           const Divider(height: 1),
           const SizedBox(height: 12),
-
-          // Land Area (Acreage) Controller
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                L10n.get("Cultivation Area (Farmer Entered):", "കൃഷിഭൂമി വിസ്തീർണം:", "कृषि भूमि क्षेत्र:", "சாகுபடி நிலப்பரப்பு:"),
+                l10n.plannerCultivationArea,
                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.black87),
               ),
               Container(
@@ -319,7 +301,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  "$_selectedAcreage ${L10n.get('Acres', 'ഏക്കർ', 'एकड़', 'ஏக்கர்')}",
+                  acreageLabel,
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Color(0xFF1B5E20)),
                 ),
               ),
@@ -332,7 +314,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             divisions: 19,
             activeColor: Colors.green.shade700,
             inactiveColor: Colors.green.shade100,
-            label: "$_selectedAcreage Acres",
+            label: acreageLabel,
             onChanged: (val) {
               setState(() => _selectedAcreage = double.parse(val.toStringAsFixed(1)));
             },
@@ -340,10 +322,8 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               _fetchRecommendations();
             },
           ),
-
-          // Soil Type Selector
           Text(
-            L10n.get("Select Soil Type:", "മണ്ണ് തിരഞ്ഞെടുക്കുക:", "मिट्टी का प्रकार चुनें:", "மண் வகை:"),
+            l10n.plannerSelectSoilType,
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
           ),
           const SizedBox(height: 6),
@@ -352,11 +332,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             child: Row(
               children: _soilOptions.map((soil) {
                 final isSelected = _selectedSoilType == soil['value'];
-                final label = AppState.selectedLanguage == 'Malayalam'
-                    ? (soil['label_ml'] ?? soil['label']!)
-                    : (AppState.selectedLanguage == 'Hindi'
-                        ? (soil['label_hi'] ?? soil['label']!)
-                        : (AppState.selectedLanguage == 'Tamil' ? (soil['label_ta'] ?? soil['label']!) : soil['label']!));
+                final label = l10n.isMalayalam ? (soil['label_ml'] ?? soil['label']!) : soil['label']!;
                 return Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: FilterChip(
@@ -381,12 +357,9 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               }).toList(),
             ),
           ),
-
           const SizedBox(height: 10),
-
-          // Irrigation / Water Source Selector
           Text(
-            L10n.get("Water & Irrigation Source:", "ജലസ്രോതസ്സ്:", "जल और सिंचाई स्रोत:", "நீர் ஆதாரம்:"),
+            l10n.plannerWaterSource,
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.black87),
           ),
           const SizedBox(height: 6),
@@ -395,11 +368,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             child: Row(
               children: _waterOptions.map((water) {
                 final isSelected = _selectedWaterSource == water['value'];
-                final label = AppState.selectedLanguage == 'Malayalam'
-                    ? (water['label_ml'] ?? water['label']!)
-                    : (AppState.selectedLanguage == 'Hindi'
-                        ? (water['label_hi'] ?? water['label']!)
-                        : (AppState.selectedLanguage == 'Tamil' ? (water['label_ta'] ?? water['label']!) : water['label']!));
+                final label = l10n.isMalayalam ? (water['label_ml'] ?? water['label']!) : water['label']!;
                 return Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: FilterChip(
@@ -448,38 +417,71 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     );
   }
 
-  Widget _buildStrategyCard(Map<String, dynamic> strategyData, Color accentColor, {bool isHero = false}) {
-    final lang = AppState.selectedLanguage;
-    final badge = lang == 'Malayalam'
-        ? (strategyData['badge_ml'] ?? strategyData['badge'])
-        : (lang == 'Hindi'
-            ? (strategyData['badge_hi'] ?? strategyData['badge'])
-            : (lang == 'Tamil' ? (strategyData['badge_ta'] ?? strategyData['badge']) : strategyData['badge']));
+  List<Widget> _buildVerifiableMetricRows(Map<String, dynamic> crop, AppLocalizations l10n) {
+    final metrics = crop['metrics'] as Map<String, dynamic>?;
+    final rows = <Widget>[];
 
-    final crop = strategyData['crop'] as Map<String, dynamic>;
+    void addRowIfVerifiable(String metricKey, String label, {bool isBold = false}) {
+      if (metrics == null || !metrics.containsKey(metricKey)) return;
+      final m = metrics[metricKey] as Map<String, dynamic>?;
+      if (m == null) return;
+
+      final val = m['value'];
+      final unit = m['unit']?.toString() ?? '';
+      final source = m['source_label']?.toString();
+      final enteredByFarmer = m['entered_by_farmer'] == true;
+
+      if (val == null) return;
+      if (!enteredByFarmer && (source == null || source.isEmpty)) return;
+
+      final provenance = enteredByFarmer ? 'Farmer Input' : source!;
+      final displayVal = unit == '₹'
+          ? '₹$val ($provenance)'
+          : (unit == '₹/Quintal' ? '₹$val / Q ($provenance)' : '$val $unit ($provenance)');
+
+      if (rows.isNotEmpty) {
+        rows.add(const SizedBox(height: 6));
+      }
+      rows.add(_buildMetricRow(label, displayVal, isBold: isBold));
+    }
+
+    addRowIfVerifiable('expected_yield', l10n.plannerMetricExpectedYield);
+    addRowIfVerifiable('harvest_price', l10n.plannerMetricHarvestPrice);
+    addRowIfVerifiable('gross_revenue', l10n.plannerMetricGrossRevenue);
+    addRowIfVerifiable('seed_cost', l10n.plannerMetricSeedCost);
+    addRowIfVerifiable('fertilizer_cost', l10n.plannerMetricFertilizerCost);
+    addRowIfVerifiable('labor_cost', l10n.plannerMetricLaborCost);
+    addRowIfVerifiable('transport_cost', l10n.plannerMetricTransportCost);
+    addRowIfVerifiable('total_investment', l10n.plannerMetricTotalInvestment, isBold: true);
+
+    return rows;
+  }
+
+  Widget _buildStrategyCard(Map<String, dynamic> strategyData, Color accentColor, {bool isHero = false}) {
+    final l10n = context.l10n;
+    final badge = l10n.isMalayalam
+        ? (strategyData['badge_ml'] ?? strategyData['badge'] ?? 'Recommended')
+        : (strategyData['badge'] ?? 'Recommended');
+
+    final crop = (strategyData['crop'] as Map<String, dynamic>?) ?? strategyData;
     final cropId = crop['crop_id']?.toString() ?? '';
     final isSpeaking = _activeSpeakingCropId == cropId;
 
-    final cropName = lang == 'Malayalam'
-        ? "${crop['name_ml']} (${crop['name_en']})"
-        : (lang == 'Hindi'
-            ? "${crop['name_hi']} (${crop['name_en']})"
-            : (lang == 'Tamil' ? "${crop['name_ta']} (${crop['name_en']})" : crop['name_en']));
+    final cropName = l10n.isMalayalam
+        ? "${crop['name_ml'] ?? crop['name']} (${crop['name_en'] ?? crop['name']})"
+        : (crop['name_en'] ?? crop['name'] ?? 'Crop');
 
     final netProfit = (crop['net_profit'] as num?)?.toInt() ?? 0;
-    final grossRevenue = (crop['gross_revenue'] as num?)?.toInt() ?? 0;
-    final totalInvestment = (crop['total_investment'] as num?)?.toInt() ?? 0;
     final roi = crop['roi_percentage'] ?? 0;
-    final days = crop['duration_days'] ?? 75;
-    final yieldQ = crop['expected_yield_quintals'] ?? 0;
-    final harvestPrice = crop['harvest_price_per_quintal'] ?? 0;
-    final currentPrice = crop['current_price_per_quintal'] ?? 0;
-    final transportCost = (crop['total_transport_cost'] as num?)?.toInt() ?? 0;
-    final transportKm = crop['transport_mandi_distance_km'] ?? 30;
-    final fertilizerCost = (crop['total_fertilizer_cost'] as num?)?.toInt() ?? 0;
-    final seedCost = (crop['total_seed_cost'] as num?)?.toInt() ?? 0;
-    final laborCost = (crop['total_labor_cost'] as num?)?.toInt() ?? 0;
+    final days = crop['duration_days'] ?? 90;
     final why = crop['why_recommended'] ?? '';
+
+    final daysLabel = "$days ${l10n.plannerDays}";
+    final profitLabel = "₹$netProfit";
+    final roiLabel = "$roi% ${l10n.plannerMetricRoi}";
+    final listenActionLabel = isSpeaking ? l10n.plannerStop : l10n.plannerListen;
+
+    final verifiableRows = _buildVerifiableMetricRows(crop, l10n);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 20),
@@ -498,7 +500,6 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header Badge Row
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
@@ -542,7 +543,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                       const Icon(Icons.timer_outlined, size: 13, color: Colors.black87),
                       const SizedBox(width: 4),
                       Text(
-                        "$days ${L10n.get('Days', 'ദിവസം', 'दिन', 'நாட்கள்')}",
+                        daysLabel,
                         style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.black87),
                       ),
                     ],
@@ -551,13 +552,11 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               ],
             ),
           ),
-
           Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Crop Name & Dedicated Voice Speaker Button
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -581,17 +580,14 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                       ),
                       icon: Icon(isSpeaking ? Icons.stop : Icons.volume_up, size: 16),
                       label: Text(
-                        isSpeaking ? L10n.get("Stop", "നിർത്തൂ", "रोकें", "நிறுத்து") : L10n.get("Listen", "കേൾക്കൂ", "सुनें", "கேட்க"),
+                        listenActionLabel,
                         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                       ),
                       onPressed: () => _playSpokenStrategy(crop, badge.toString()),
                     ),
                   ],
                 ),
-
                 const SizedBox(height: 12),
-
-                // Net Profit Banner Highlight
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -606,12 +602,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            L10n.get(
-                              "PROJECTED NET PROFIT",
-                              "പ്രതീക്ഷിക്കുന്ന അറ്റാദായം",
-                              "अनुमानित शुद्ध लाभ",
-                              "எதிர்பார்க்கப்படும் நிகர லாபம்",
-                            ),
+                            l10n.plannerProjectedNetProfit,
                             style: TextStyle(
                               fontSize: 10,
                               fontWeight: FontWeight.bold,
@@ -621,7 +612,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            "₹$netProfit",
+                            profitLabel,
                             style: TextStyle(
                               fontSize: 25,
                               fontWeight: FontWeight.bold,
@@ -637,7 +628,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          "$roi% ROI",
+                          roiLabel,
                           style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.bold,
@@ -648,84 +639,124 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                     ],
                   ),
                 ),
-
-                const SizedBox(height: 14),
-
-                // Financial & Future Market Prediction Breakdown Grid
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF9FBF9),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.grey.shade300),
+                if (verifiableRows.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF9FBF9),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                    child: Column(
+                      children: [
+                        ...verifiableRows,
+                        const SizedBox(height: 8),
+                        Text(
+                          l10n.plannerScenarioDisclaimer,
+                          style: TextStyle(fontSize: 10, fontStyle: FontStyle.italic, color: Colors.grey.shade600),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: Column(
+                ],
+                if (why.toString().isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _buildMetricRow(
-                        L10n.get("Expected Yield:", "പ്രതീക്ഷിക്കുന്ന വിളവ്:", "संभावित उपज:", "எதிர்பார்க்கப்படும் மகசூல்:"),
-                        "$yieldQ Quintals",
-                      ),
-                      const SizedBox(height: 6),
-                      _buildMetricRow(
-                        L10n.get("Forecasted Mandi Price at Harvest:", "വിളവെടുപ്പ് വിപണി പ്രവചനം:", "कटाई पर संभावित मंडी भाव:", "அறுவடை சந்தை கணிப்பு:"),
-                        "₹$harvestPrice / Q (Current: ₹$currentPrice)",
-                      ),
-                      const SizedBox(height: 6),
-                      _buildMetricRow(
-                        L10n.get("Gross Harvest Revenue:", "മൊത്തം വരുമാനം:", "सकल राजस्व:", "மொத்த வருமானம்:"),
-                        "₹$grossRevenue",
-                      ),
-                      const Divider(height: 14),
-                      _buildMetricRow(
-                        L10n.get("Seed & Nursery Cost:", "വിത്ത് ചെലവ്:", "बीज लागत:", "விதை செலவு:"),
-                        "₹$seedCost",
-                      ),
-                      const SizedBox(height: 6),
-                      _buildMetricRow(
-                        L10n.get("Subsidized Fertilizer:", "സബ്‌സിഡി വളം ചെലവ്:", "उर्वरक लागत:", "உர செலவு:"),
-                        "₹$fertilizerCost",
-                      ),
-                      const SizedBox(height: 6),
-                      _buildMetricRow(
-                        L10n.get("Labor & Irrigation:", "കൂലി, ജലസേചനം:", "मजदूरी, सिंचाई:", "கூலி, பாசனம்:"),
-                        "₹$laborCost",
-                      ),
-                      const SizedBox(height: 6),
-                      _buildMetricRow(
-                        L10n.get("APMC Mandi Transport Logistics:", "മണ്ടി ചരക്കുകൂലി:", "मंडी परिवहन:", "மண்டி போக்குவரத்து:"),
-                        "₹$transportCost ($transportKm km)",
-                      ),
-                      const Divider(height: 14),
-                      _buildMetricRow(
-                        L10n.get("Total Required Investment:", "ആകെ മുടക്കുമുതൽ:", "कुल निवेश:", "மொத்த முதலீடு:"),
-                        "₹$totalInvestment",
-                        isBold: true,
+                      const Icon(Icons.lightbulb_outline, size: 16, color: Colors.orange),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          why.toString(),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey.shade800,
+                            height: 1.35,
+                          ),
+                        ),
                       ),
                     ],
                   ),
-                ),
-
-                const SizedBox(height: 12),
-
-                // Agronomic Rationale
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(Icons.lightbulb_outline, size: 16, color: Colors.orange),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        why.toString(),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey.shade800,
-                          height: 1.35,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                ],
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUnavailableCard() {
+    final l10n = context.l10n;
+    final reasonText = _recommendations?['reason'] ?? l10n.plannerUnavailableReasonDefault;
+    final disclaimerText = _recommendations?['disclaimer'] ?? l10n.plannerScenarioDisclaimer;
+
+    return Container(
+      margin: const EdgeInsets.only(top: 8, bottom: 20),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.amber.shade300, width: 1.5),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.amber.withOpacity(0.08),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.amber.shade50,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(Icons.info_outline, color: Colors.amber.shade900, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  l10n.plannerUnavailableTitle,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.amber.shade900,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            reasonText,
+            style: TextStyle(
+              fontSize: 13,
+              color: Colors.grey.shade800,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.grey.shade100,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              disclaimerText,
+              style: TextStyle(
+                fontSize: 11,
+                fontStyle: FontStyle.italic,
+                color: Colors.grey.shade700,
+              ),
             ),
           ),
         ],
@@ -760,7 +791,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
   @override
   Widget build(BuildContext context) {
     AppState.watchAll(ref);
-
+    final l10n = context.l10n;
     final strategies = _recommendations?['strategies'] as Map<String, dynamic>?;
 
     return Scaffold(
@@ -768,18 +799,13 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       appBar: AppBar(
         backgroundColor: const Color(0xFF1B5E20),
         title: Text(
-          L10n.get(
-            "Crop Income Planner",
-            "വിള വരുമാന പ്ലാനർ",
-            "AI फसल लाभ सलाहकार",
-            "AI பயிர் லாப ஆலோசகர்",
-          ),
+          l10n.cropPlannerTitle,
           style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.white),
-            tooltip: 'Refresh Predictions',
+            tooltip: l10n.actionRefresh,
             onPressed: () {
               _hasSpokenInitialSummary = false;
               _fetchRecommendations();
@@ -788,8 +814,8 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
         ],
       ),
       body: _isLoading
-          ? const LoadingWidget(
-              message: 'Calculating crop income estimates from acreage, soil type, and mandi prices...',
+          ? LoadingWidget(
+              message: l10n.plannerLoadingMessage,
             )
           : _errorMessage != null && strategies == null
               ? AppErrorWidget(
@@ -810,12 +836,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                         _buildPlotContextCard(),
                         const SizedBox(height: 20),
                         Text(
-                          L10n.get(
-                            "Ranked Crop Alternatives for Maximum Return",
-                            "കൂടുതൽ ലാഭം തരുന്ന ഇതര വിളകൾ",
-                            "अधिकतम लाभ के लिए अनुशंसित फसलें",
-                            "அதிகபட்ச லாபத்திற்கான மாற்றுப் பயிர்கள்",
-                          ),
+                          l10n.plannerRankedAlternativesTitle,
                           style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
@@ -824,18 +845,19 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          L10n.get(
-                            "Calculated from farmer-entered acreage, soil type, and market prices.",
-                            "രേഖപ്പെടുത്തിയ പ്ലോട്ടും വിപണി വിലകളും അടിസ്ഥാനമാക്കി കണക്കാക്കിയത്.",
-                            "खेत और मंडी भाव के आधार पर तैयार।",
-                            "நிலம் மற்றும் சந்தை விலை கணிப்புகளிலிருந்து பெறப்பட்டது.",
-                          ),
+                          l10n.plannerRankedAlternativesSubtitle,
                           style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
                         ),
                         const SizedBox(height: 16),
-                        if (strategies != null) ...[
+                        if (_recommendations?['status'] == 'unavailable' ||
+                            strategies == null ||
+                            (strategies.isEmpty && (_recommendations?['all_ranked_crops'] as List?)?.isEmpty != false)) ...[
+                          _buildUnavailableCard(),
+                        ] else ...[
                           if (strategies.containsKey('option_a_max_profit'))
                             _buildStrategyCard(strategies['option_a_max_profit'], Colors.green.shade800, isHero: true),
+                          if (strategies.containsKey('highest_net_profit'))
+                            _buildStrategyCard(strategies['highest_net_profit'], Colors.green.shade800, isHero: true),
                           if (strategies.containsKey('option_b_low_risk'))
                             _buildStrategyCard(strategies['option_b_low_risk'], Colors.blue.shade800),
                           if (strategies.containsKey('option_c_quick_cash'))
@@ -845,9 +867,9 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                     ),
                   ),
                 ),
-      bottomNavigationBar: const SafeArea(
+      bottomNavigationBar: SafeArea(
         child: VoiceCompanionBar(
-          customHint: "Tap mic to ask questions about these crops",
+          customHint: l10n.plannerVoiceHint,
         ),
       ),
     );

@@ -1,10 +1,41 @@
 """Historical 20-year climate baselines and immutable AI suggestion audit logs."""
 
-from datetime import datetime, timezone
-from sqlalchemy import DateTime, Float, Integer, String, Text
+from datetime import date, datetime, timezone
+from sqlalchemy import Date, DateTime, Float, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
+
+
+class WeatherObservation(Base):
+    """Daily historical and operational weather observations from Open-Meteo APIs."""
+    __tablename__ = "weather_observations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    state: Mapped[str] = mapped_column(String(60), index=True, nullable=False)
+    district: Mapped[str] = mapped_column(String(60), index=True, nullable=False)
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    spatial_precision: Mapped[str] = mapped_column(String(32), default="DISTRICT_CENTROID")
+    observation_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
+    observation_type: Mapped[str] = mapped_column(String(32), default="HISTORICAL_DAILY", index=True)
+    rainfall_mm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    temp_max_c: Mapped[float | None] = mapped_column(Float, nullable=True)
+    temp_min_c: Mapped[float | None] = mapped_column(Float, nullable=True)
+    temp_mean_c: Mapped[float | None] = mapped_column(Float, nullable=True)
+    relative_humidity_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    wind_speed_max_kmh: Mapped[float | None] = mapped_column(Float, nullable=True)
+    solar_radiation_mj_m2: Mapped[float | None] = mapped_column(Float, nullable=True)
+    et0_evapotranspiration_mm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    soil_moisture_0_to_7cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_name: Mapped[str] = mapped_column(String(120), default="Open-Meteo")
+    data_quality: Mapped[str] = mapped_column(String(24), default="HISTORICAL", index=True)
+    validation_status: Mapped[str] = mapped_column(String(20), default="VALID", index=True)
+    validation_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dedupe_key: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
 
 
 class HistoricalClimateData(Base):

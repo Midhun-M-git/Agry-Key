@@ -43,6 +43,17 @@ import logging
 logger = logging.getLogger("auth")
 
 router = APIRouter(prefix="/auth", tags=["Authentication & Accounts"])
+
+
+def _get_test_login_numbers() -> set[str]:
+    raw = getattr(settings, "TEST_LOGIN_NUMBERS", "") or ""
+    return {n.strip() for n in raw.split(",") if n.strip()}
+
+
+def _mask_phone(phone: str) -> str:
+    if len(phone) >= 8:
+        return f"{phone[:3]}****{phone[-4:]}"
+    return "****"
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 _OTP_EXPIRY_MINUTES = 5
@@ -258,8 +269,49 @@ async def request_otp(
     now = datetime.now(timezone.utc)
     _enforce_otp_rate_limit(normalized_phone, now)
 
-    otp_code = generate_otp_code()
-    otp_hash_val = hash_otp(normalized_phone, otp_code, settings.SECRET_KEY)
+    env = str(getattr(settings, "ENVIRONMENT", "")).lower()
+    is_staging = env == "staging"
+    is_prod = env == "production"
+    test_numbers = _get_test_login_numbers()
+    test_code = getattr(settings, "TEST_LOGIN_CODE", "") or ""
+
+    # Staging mode: accepted ONLY for listed test numbers. Every other number gets HTTP 503.
+    if is_staging:
+        if normalized_phone in test_numbers and test_code:
+            otp_code = test_code
+            otp_hash_val = hash_otp(normalized_phone, otp_code, settings.SECRET_KEY)
+            expires_at = now + timedelta(minutes=_OTP_EXPIRY_MINUTES)
+            db.query(OTPRecord).filter(
+                OTPRecord.phone_number == normalized_phone,
+                OTPRecord.is_verified.is_(False),
+            ).update({"is_verified": True})
+            otp_entry = OTPRecord(
+                phone_number=normalized_phone,
+                otp_code=otp_hash_val,
+                expires_at=expires_at,
+                attempts=0,
+            )
+            db.add(otp_entry)
+            db.commit()
+            return OTPResponse(
+                status="success",
+                message="Verification code sent to tester number.",
+                expires_in_seconds=_OTP_EXPIRY_MINUTES * 60,
+            )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="SMS login not available yet.",
+            )
+
+    # In development/test mode: if number is in test allowlist and test_code is set, use test code
+    if not is_prod and normalized_phone in test_numbers and test_code:
+        otp_code = test_code
+        otp_hash_val = hash_otp(normalized_phone, otp_code, settings.SECRET_KEY)
+    else:
+        otp_code = generate_otp_code()
+        otp_hash_val = hash_otp(normalized_phone, otp_code, settings.SECRET_KEY)
+
     expires_at = now + timedelta(minutes=_OTP_EXPIRY_MINUTES)
 
     # Invalidate prior unverified OTP records for this phone number
@@ -292,13 +344,9 @@ async def request_otp(
             detail="Failed to send verification SMS to your mobile number. Please try again.",
         )
 
-    msg = "Verification code sent to your mobile number."
-    if getattr(settings, "ENVIRONMENT", "").lower() == "development":
-        msg = "Verification code sent (Dev test code: 123456)."
-
     return OTPResponse(
         status="success",
-        message=msg,
+        message="Verification code sent to your mobile number.",
         expires_in_seconds=_OTP_EXPIRY_MINUTES * 60,
     )
 
@@ -363,8 +411,20 @@ async def verify_otp(req: OTPVerifyRequest, db: Session = Depends(get_db)):
     # Cryptographic hash verification against stored DB entry
     is_valid = verify_otp_hash(normalized_phone, code, settings.SECRET_KEY, otp_entry.otp_code)
 
-    # In development mode only (not in test or deployed), accept test code 123456
-    if not is_valid and getattr(settings, "ENVIRONMENT", "").lower() == "development" and code == "123456":
+    env = str(getattr(settings, "ENVIRONMENT", "")).lower()
+    is_staging = env == "staging"
+    is_prod = env == "production"
+    test_numbers = _get_test_login_numbers()
+    test_code = getattr(settings, "TEST_LOGIN_CODE", "") or ""
+
+    if is_staging and test_code and normalized_phone in test_numbers and code == test_code:
+        logger.info(f"Test login successful for {_mask_phone(normalized_phone)}")
+        is_valid = True
+    elif is_prod:
+        # Test code is strictly rejected in production
+        pass
+    elif not is_prod and not is_staging and test_code and normalized_phone in test_numbers and code == test_code:
+        logger.info(f"Test login successful for {_mask_phone(normalized_phone)}")
         is_valid = True
 
     # Or verify via Twilio Verify API if configured
