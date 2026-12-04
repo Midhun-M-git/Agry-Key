@@ -46,9 +46,9 @@ class FarmOnboardingRequest(BaseModel):
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     plots: List[PlotInputSchema] = []
-    livestock: List[LivestockInputSchema] = []
-    poultry: List[PoultryInputSchema] = []
-    aquaculture: List[AquacultureInputSchema] = []
+    livestock: Optional[List[LivestockInputSchema]] = None
+    poultry: Optional[List[PoultryInputSchema]] = None
+    aquaculture: Optional[List[AquacultureInputSchema]] = None
 
 
 class FarmOnboardingResponse(BaseModel):
@@ -86,6 +86,35 @@ class SavedSoilHealthSummary(BaseModel):
     issue_date: Optional[datetime] = None
 
 
+class SavedLivestockUnitResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    animal_type: str
+    breed: Optional[str] = None
+    head_count: int
+    purpose: str = "DAIRY"
+
+
+class SavedPoultryUnitResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    bird_type: str
+    bird_count: int
+    purpose: str = "EGGS"
+
+
+class SavedAquacultureUnitResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    pond_name: str
+    pond_size_acres: float
+    fish_species: str
+    water_type: str = "FRESHWATER"
+
+
 class SavedFarmProfileResponse(BaseModel):
     farmer_profile_id: int
     state: Optional[str] = None
@@ -96,6 +125,9 @@ class SavedFarmProfileResponse(BaseModel):
     longitude: Optional[float] = None
     voice_preference: Optional[Union[bool, str]] = None
     plots: List[SavedPlotResponse]
+    livestock: List[SavedLivestockUnitResponse] = Field(default_factory=list)
+    poultry: List[SavedPoultryUnitResponse] = Field(default_factory=list)
+    aquaculture: List[SavedAquacultureUnitResponse] = Field(default_factory=list)
     total_acreage: Optional[float] = None
     total_area_ha: Optional[float] = None
     farm_area_complete: bool = True

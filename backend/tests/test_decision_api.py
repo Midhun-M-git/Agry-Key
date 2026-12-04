@@ -1122,3 +1122,117 @@ def test_onboarding_post_authorization_aligned_with_farmer_and_admin_roles():
     assert g_admin.status_code == 200
     assert g_admin.json()["farmer_profile_id"] == r_admin.json()["farmer_profile_id"]
 
+
+def test_non_plot_units_survive_plot_only_reonboarding_no_duplicates_explicit_delete_and_rollback():
+    from app.models.activity import LivestockRecord
+
+    _, token = _register_and_token(
+        phone_number="+919876543030",
+        role=UserRole.FARMER,
+        full_name="Multi-Sector Farmer",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Initial onboarding with plot + livestock + poultry + aquaculture
+    r1 = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [{"plot_name": "Plot A", "acreage": 2.0, "soil_type": "ALLUVIAL", "water_source": "Canal"}],
+            "livestock": [{"animal_type": "Cow", "breed": "Vechur", "head_count": 3}],
+            "poultry": [{"bird_type": "Hen", "bird_count": 20}],
+            "aquaculture": [{"pond_name": "Pond 1", "pond_size_acres": 0.5, "fish_species": "Karimeen"}],
+        },
+    )
+    assert r1.status_code == 200, r1.text
+
+    g1 = client.get("/api/v1/onboarding/farm", headers=headers).json()
+    assert len(g1["livestock"]) == 1
+    assert g1["livestock"][0]["animal_type"] == "Cow"
+    assert len(g1["poultry"]) == 1
+    assert g1["poultry"][0]["bird_count"] == 20
+    assert len(g1["aquaculture"]) == 1
+    assert g1["aquaculture"][0]["fish_species"] == "Karimeen"
+    livestock_id = g1["livestock"][0]["id"]
+
+    # 2. Plot-only re-onboarding (omitting livestock/poultry/aquaculture) -> all non-plot units survive!
+    r2 = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [{"plot_name": "Plot A", "acreage": 3.0, "soil_type": "ALLUVIAL", "water_source": "Canal"}],
+        },
+    )
+    assert r2.status_code == 200, r2.text
+    g2 = client.get("/api/v1/onboarding/farm", headers=headers).json()
+    assert g2["total_acreage"] == pytest.approx(3.0)
+    assert len(g2["livestock"]) == 1 and g2["livestock"][0]["id"] == livestock_id
+    assert len(g2["poultry"]) == 1
+    assert len(g2["aquaculture"]) == 1
+
+    # 3. Re-submitting same units does not create duplicate rows
+    r3 = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [{"plot_name": "Plot A", "acreage": 3.0, "soil_type": "ALLUVIAL", "water_source": "Canal"}],
+            "livestock": [{"animal_type": "Cow", "breed": "Vechur", "head_count": 4}],
+            "poultry": [{"bird_type": "Hen", "bird_count": 20}],
+            "aquaculture": [{"pond_name": "Pond 1", "pond_size_acres": 0.5, "fish_species": "Karimeen"}],
+        },
+    )
+    assert r3.status_code == 200
+    g3 = client.get("/api/v1/onboarding/farm", headers=headers).json()
+    assert len(g3["livestock"]) == 1 and g3["livestock"][0]["head_count"] == 4
+    assert len(g3["poultry"]) == 1
+    assert len(g3["aquaculture"]) == 1
+
+    # 4. Explicit empty list deletes unreferenced poultry/aquaculture cleanly
+    r4 = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [{"plot_name": "Plot A", "acreage": 3.0, "soil_type": "ALLUVIAL", "water_source": "Canal"}],
+            "poultry": [],
+        },
+    )
+    assert r4.status_code == 200
+    g4 = client.get("/api/v1/onboarding/farm", headers=headers).json()
+    assert len(g4["poultry"]) == 0
+    assert len(g4["livestock"]) == 1
+    assert len(g4["aquaculture"]) == 1
+
+    # 5. Historical LivestockRecord blocks deleting livestock -> 409 & atomic rollback keeps aquaculture intact!
+    db, gen = _db_session()
+    try:
+        db.add(LivestockRecord(unit_id=livestock_id, product_name="Milk", daily_yield_liters=8.0))
+        db.commit()
+    finally:
+        _close_db_gen(gen)
+
+    r_fail = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [{"plot_name": "Plot A", "acreage": 9.0, "soil_type": "ALLUVIAL", "water_source": "Canal"}],
+            "aquaculture": [],
+            "livestock": [],
+        },
+    )
+    assert r_fail.status_code == 409
+    g_after = client.get("/api/v1/onboarding/farm", headers=headers).json()
+    assert g_after["total_acreage"] == pytest.approx(3.0)
+    assert len(g_after["livestock"]) == 1
+    assert len(g_after["aquaculture"]) == 1
+
+

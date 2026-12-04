@@ -17,8 +17,11 @@ from app.routers.auth import get_current_user
 from app.schemas.onboarding import (
     FarmOnboardingRequest,
     FarmOnboardingResponse,
+    SavedAquacultureUnitResponse,
     SavedFarmProfileResponse,
+    SavedLivestockUnitResponse,
     SavedPlotResponse,
+    SavedPoultryUnitResponse,
     SavedSoilHealthSummary,
 )
 from app.services.decision_orchestration_service import (
@@ -73,6 +76,18 @@ async def get_saved_farm_profile(
         longitude=profile.longitude,
         voice_preference=profile.voice_preference,
         plots=[SavedPlotResponse(**item) for item in plot_summary["plots"]],
+        livestock=[
+            SavedLivestockUnitResponse.model_validate(u)
+            for u in (profile.livestock or [])
+        ],
+        poultry=[
+            SavedPoultryUnitResponse.model_validate(u)
+            for u in (profile.poultry or [])
+        ],
+        aquaculture=[
+            SavedAquacultureUnitResponse.model_validate(u)
+            for u in (profile.aquaculture or [])
+        ],
         total_acreage=plot_summary["total_acreage"],
         total_area_ha=plot_summary["total_area_ha"],
         farm_area_complete=plot_summary["farm_area_complete"],
@@ -251,58 +266,61 @@ def setup_farm_portfolio(
 
         configured: list[str] = []
         configured.extend(_sync_plots_for_profile(db, profile=profile, req=req))
-        configured.extend(
-            _sync_units_for_profile(
-                db,
-                profile_id=profile.id,
-                model_cls=LivestockUnit,
-                record_cls=LivestockRecord,
-                incoming_items=req.livestock,
-                key_fn=lambda x: ((x.animal_type or "").strip().lower(), (x.breed or "").strip().lower()),
-                apply_fn=lambda row, x: (
-                    setattr(row, "animal_type", x.animal_type),
-                    setattr(row, "breed", x.breed),
-                    setattr(row, "head_count", x.head_count),
-                    setattr(row, "purpose", x.purpose),
-                ),
-                summary_fn=lambda x: f"Livestock: {x.head_count} {x.animal_type}s",
-                unit_label="livestock",
+        if req.livestock is not None:
+            configured.extend(
+                _sync_units_for_profile(
+                    db,
+                    profile_id=profile.id,
+                    model_cls=LivestockUnit,
+                    record_cls=LivestockRecord,
+                    incoming_items=req.livestock,
+                    key_fn=lambda x: ((x.animal_type or "").strip().lower(), (x.breed or "").strip().lower()),
+                    apply_fn=lambda row, x: (
+                        setattr(row, "animal_type", x.animal_type),
+                        setattr(row, "breed", x.breed),
+                        setattr(row, "head_count", x.head_count),
+                        setattr(row, "purpose", x.purpose),
+                    ),
+                    summary_fn=lambda x: f"Livestock: {x.head_count} {x.animal_type}s",
+                    unit_label="livestock",
+                )
             )
-        )
-        configured.extend(
-            _sync_units_for_profile(
-                db,
-                profile_id=profile.id,
-                model_cls=PoultryUnit,
-                record_cls=PoultryRecord,
-                incoming_items=req.poultry,
-                key_fn=lambda x: ((x.bird_type or "").strip().lower(), (x.purpose or "").strip().lower()),
-                apply_fn=lambda row, x: (
-                    setattr(row, "bird_type", x.bird_type),
-                    setattr(row, "bird_count", x.bird_count),
-                    setattr(row, "purpose", x.purpose),
-                ),
-                summary_fn=lambda x: f"Poultry: {x.bird_count} {x.bird_type}s",
-                unit_label="poultry",
+        if req.poultry is not None:
+            configured.extend(
+                _sync_units_for_profile(
+                    db,
+                    profile_id=profile.id,
+                    model_cls=PoultryUnit,
+                    record_cls=PoultryRecord,
+                    incoming_items=req.poultry,
+                    key_fn=lambda x: ((x.bird_type or "").strip().lower(), (x.purpose or "").strip().lower()),
+                    apply_fn=lambda row, x: (
+                        setattr(row, "bird_type", x.bird_type),
+                        setattr(row, "bird_count", x.bird_count),
+                        setattr(row, "purpose", x.purpose),
+                    ),
+                    summary_fn=lambda x: f"Poultry: {x.bird_count} {x.bird_type}s",
+                    unit_label="poultry",
+                )
             )
-        )
-        configured.extend(
-            _sync_units_for_profile(
-                db,
-                profile_id=profile.id,
-                model_cls=AquacultureUnit,
-                record_cls=AquacultureRecord,
-                incoming_items=req.aquaculture,
-                key_fn=lambda x: (x.pond_name or "").strip().lower(),
-                apply_fn=lambda row, x: (
-                    setattr(row, "pond_name", x.pond_name),
-                    setattr(row, "pond_size_acres", x.pond_size_acres),
-                    setattr(row, "fish_species", x.fish_species),
-                ),
-                summary_fn=lambda x: f"Aquaculture: {x.pond_size_acres} acre pond ({x.fish_species})",
-                unit_label="aquaculture",
+        if req.aquaculture is not None:
+            configured.extend(
+                _sync_units_for_profile(
+                    db,
+                    profile_id=profile.id,
+                    model_cls=AquacultureUnit,
+                    record_cls=AquacultureRecord,
+                    incoming_items=req.aquaculture,
+                    key_fn=lambda x: (x.pond_name or "").strip().lower(),
+                    apply_fn=lambda row, x: (
+                        setattr(row, "pond_name", x.pond_name),
+                        setattr(row, "pond_size_acres", x.pond_size_acres),
+                        setattr(row, "fish_species", x.fish_species),
+                    ),
+                    summary_fn=lambda x: f"Aquaculture: {x.pond_size_acres} acre pond ({x.fish_species})",
+                    unit_label="aquaculture",
+                )
             )
-        )
 
         db.commit()
     except HTTPException:
