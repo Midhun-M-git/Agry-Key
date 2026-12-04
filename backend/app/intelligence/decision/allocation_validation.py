@@ -5,7 +5,7 @@ land, budget, water, per-crop min/max bounds, binary selection integrity,
 feasibility eligibility, and objective return directly from decision variables x_i.
 """
 
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Union
 
 from app.intelligence.decision.allocation_models import (
     AREA_SOLVER_TOLERANCE,
@@ -14,8 +14,21 @@ from app.intelligence.decision.allocation_models import (
     ExcludedAllocationCrop,
     IndependentConstraintCheck,
     IndependentValidationReport,
+    ResourceLimitSpec,
 )
 from app.intelligence.decision.models import FeasibilityStatus
+
+
+def _coerce_limit(
+    limit: Optional[Union[float, ResourceLimitSpec]],
+    *,
+    unit: str,
+) -> Optional[ResourceLimitSpec]:
+    if limit is None:
+        return None
+    if isinstance(limit, ResourceLimitSpec):
+        return limit
+    return ResourceLimitSpec(scope="total_farm", value=float(limit), unit=unit)
 
 
 def validate_allocation_solution(
@@ -24,8 +37,8 @@ def validate_allocation_solution(
     excluded_crops: Sequence[ExcludedAllocationCrop],
     conditional_crops_separated: Sequence[ExcludedAllocationCrop],
     farm_area_ha: float,
-    available_budget_inr: Optional[float],
-    available_water_m3: Optional[float],
+    available_budget_inr: Optional[Union[float, ResourceLimitSpec]],
+    available_water_m3: Optional[Union[float, ResourceLimitSpec]],
     solver_reported_objective_inr: Optional[float],
     allow_conditional: bool = False,
     area_tol: float = AREA_SOLVER_TOLERANCE,
@@ -45,6 +58,8 @@ def validate_allocation_solution(
         float(item.allocated_area_ha) * float(item.expected_net_return_per_ha_inr)
         for item in crop_allocations
     )
+    budget_spec = _coerce_limit(available_budget_inr, unit="INR")
+    water_spec = _coerce_limit(available_water_m3, unit="m3")
 
     recomputed_water: Optional[float] = None
     if all(item.net_irrigation_requirement_m3_per_ha is not None for item in crop_allocations) and crop_allocations:
@@ -52,7 +67,7 @@ def validate_allocation_solution(
             float(item.allocated_area_ha) * float(item.net_irrigation_requirement_m3_per_ha or 0.0)
             for item in crop_allocations
         )
-    elif available_water_m3 is not None and not crop_allocations:
+    elif water_spec is not None and not crop_allocations:
         recomputed_water = 0.0
 
     # 1. Non-negativity and per-crop bounds / MILP indicator consistency
@@ -67,6 +82,20 @@ def validate_allocation_solution(
                 enforced=True,
                 recomputed_lhs=x_i,
                 limit_rhs=0.0,
+                unit="ha",
+                tolerance=area_tol,
+                detail=msg,
+            ))
+
+        if item.must_plant and item.selected_binary_y == 0:
+            msg = f"Crop '{item.crop_id}' has must_plant=True but selected_binary_y == 0."
+            violations.append(msg)
+            checks.append(IndependentConstraintCheck(
+                check_name=f"must_plant_{item.crop_id}",
+                passed=False,
+                enforced=True,
+                recomputed_lhs=x_i,
+                limit_rhs=item.applied_min_area_ha,
                 unit="ha",
                 tolerance=area_tol,
                 detail=msg,
@@ -135,13 +164,23 @@ def validate_allocation_solution(
     ))
 
     # 3. Budget constraint check
-    if available_budget_inr is not None:
-        budget_tol = max(resource_tol, 1e-4 * max(1.0, available_budget_inr))
-        budget_ok = recomputed_cost <= available_budget_inr + budget_tol
+    if budget_spec is not None:
+        effective_budget_limit = (
+            budget_spec.value * recomputed_area
+            if budget_spec.scope == "per_cultivated_ha"
+            else budget_spec.value
+        )
+        budget_tol = max(resource_tol, 1e-4 * max(1.0, effective_budget_limit))
+        budget_ok = recomputed_cost <= effective_budget_limit + budget_tol
+        scope_desc = (
+            f"per-cultivated-ha allowance ₹{budget_spec.value:,.2f}/ha × {recomputed_area:.4f} ha = ₹{effective_budget_limit:,.2f}"
+            if budget_spec.scope == "per_cultivated_ha"
+            else f"total farm budget ₹{effective_budget_limit:,.2f}"
+        )
         b_detail = (
-            f"Recomputed total cost ₹{recomputed_cost:,.2f} <= budget ₹{available_budget_inr:,.2f}."
+            f"Recomputed total cost ₹{recomputed_cost:,.2f} <= {scope_desc}."
             if budget_ok
-            else f"Budget constraint violated: ₹{recomputed_cost:,.2f} exceeds verified budget ₹{available_budget_inr:,.2f}."
+            else f"Budget constraint violated: ₹{recomputed_cost:,.2f} exceeds {scope_desc}."
         )
         if not budget_ok:
             violations.append(b_detail)
@@ -150,7 +189,7 @@ def validate_allocation_solution(
             passed=budget_ok,
             enforced=True,
             recomputed_lhs=round(recomputed_cost, 2),
-            limit_rhs=round(available_budget_inr, 2),
+            limit_rhs=round(effective_budget_limit, 2),
             unit="INR",
             tolerance=budget_tol,
             detail=b_detail,
@@ -168,19 +207,29 @@ def validate_allocation_solution(
         ))
 
     # 4. Water constraint check
-    if available_water_m3 is not None:
+    if water_spec is not None:
+        effective_water_limit = (
+            water_spec.value * recomputed_area
+            if water_spec.scope == "per_cultivated_ha"
+            else water_spec.value
+        )
+        water_tol = max(resource_tol, 1e-4 * max(1.0, effective_water_limit))
         if recomputed_water is None and crop_allocations:
             w_ok = False
             w_lhs = 0.0
             w_detail = "Water constraint marked enforced, but one or more allocated crops lack verified net irrigation m3/ha."
         else:
             w_lhs = recomputed_water or 0.0
-            water_tol = max(resource_tol, 1e-4 * max(1.0, available_water_m3))
-            w_ok = w_lhs <= available_water_m3 + water_tol
+            w_ok = w_lhs <= effective_water_limit + water_tol
+            w_scope_desc = (
+                f"per-cultivated-ha allowance {water_spec.value:,.2f} m3/ha × {recomputed_area:.4f} ha = {effective_water_limit:,.2f} m3"
+                if water_spec.scope == "per_cultivated_ha"
+                else f"verified total farm water {effective_water_limit:,.2f} m3"
+            )
             w_detail = (
-                f"Recomputed total net irrigation {w_lhs:,.2f} m3 <= verified farm water {available_water_m3:,.2f} m3."
+                f"Recomputed total net irrigation {w_lhs:,.2f} m3 <= {w_scope_desc}."
                 if w_ok
-                else f"Water constraint violated: {w_lhs:,.2f} m3 exceeds available {available_water_m3:,.2f} m3."
+                else f"Water constraint violated: {w_lhs:,.2f} m3 exceeds {w_scope_desc}."
             )
         if not w_ok:
             violations.append(w_detail)
@@ -189,9 +238,9 @@ def validate_allocation_solution(
             passed=w_ok,
             enforced=True,
             recomputed_lhs=round(w_lhs, 2),
-            limit_rhs=round(available_water_m3, 2),
+            limit_rhs=round(effective_water_limit, 2),
             unit="m3",
-            tolerance=max(resource_tol, 1e-4 * max(1.0, available_water_m3)),
+            tolerance=water_tol,
             detail=w_detail,
         ))
     else:
@@ -203,7 +252,7 @@ def validate_allocation_solution(
             limit_rhs=None,
             unit="m3",
             tolerance=resource_tol,
-            detail="Water constraint omitted (verified volumetric balance unavailable or unconfigured).",
+            detail="Water constraint omitted (verified volumetric balance or area denominator unavailable).",
         ))
 
     # 5. Crop eligibility verification (infeasible/insufficient always 0; conditional separated unless enabled)

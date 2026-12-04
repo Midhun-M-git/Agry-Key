@@ -9,6 +9,8 @@ from enum import Enum
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.intelligence.decision.models import ObservationAreaScope
+
 ALLOCATION_ENGINE_VERSION = "allocation-v1.0"
 AREA_SOLVER_TOLERANCE = 1e-5
 CONSTRAINT_SOLVER_TOLERANCE = 1e-3
@@ -28,6 +30,18 @@ class SolverMethod(str, Enum):
     HIGHS_LP = "scipy.optimize.linprog(highs)"
     HIGHS_MILP = "scipy.optimize.milp(highs)"
     NOT_INVOKED = "not_invoked"
+
+
+class ResourceLimitSpec(BaseModel):
+    """Normalized resource limit distinguishing total-farm pools vs per-cultivated-hectare allowances."""
+
+    model_config = ConfigDict(frozen=True)
+
+    scope: Literal["total_farm", "per_cultivated_ha"]
+    value: float = Field(ge=0.0)
+    unit: str
+    area_scope_source: ObservationAreaScope = ObservationAreaScope.TOTAL_FARM
+    basis_note: str = ""
 
 
 class CropAreaBound(BaseModel):
@@ -67,9 +81,10 @@ class CropAllocationItem(BaseModel):
     mcda_evidence_quality: Optional[str] = None
 
     allocated_area_ha: float = Field(ge=0.0)
-    allocated_pct_of_farm: float = Field(ge=0.0, le=100.0)
+    allocated_pct_of_farm: float = Field(ge=0.0)
     area_unit: str = "ha"
     selected_binary_y: Optional[int] = Field(default=None, ge=0, le=1)
+    must_plant: bool = False
     applied_min_area_ha: float = Field(default=0.0, ge=0.0)
     applied_max_area_ha: float = Field(ge=0.0)
     min_area_basis: Optional[str] = None
@@ -126,6 +141,7 @@ class AllocationConstraintSummary(BaseModel):
     constraint_name: str
     enforced: bool
     unit: str
+    area_scope: Optional[str] = None
     limit_value: Optional[float] = None
     used_value: Optional[float] = None
     slack_value: Optional[float] = None

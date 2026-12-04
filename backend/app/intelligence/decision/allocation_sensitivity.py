@@ -4,21 +4,28 @@ Re-solves the LP/MILP allocation engine across verified resource variations and 
 financial scenarios without inventing probability distributions or omitting uncertainty warnings.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from app.intelligence.decision.allocation_models import (
     AllocationSensitivityReport,
     AllocationSensitivityResult,
+    ResourceLimitSpec,
     SolverStatus,
 )
+
+
+def _scale_limit(limit: Union[float, ResourceLimitSpec], factor: float) -> Union[float, ResourceLimitSpec]:
+    if isinstance(limit, ResourceLimitSpec):
+        return limit.model_copy(update={"value": round(limit.value * factor, 4)})
+    return round(float(limit) * factor, 4)
 
 
 def run_allocation_sensitivity(
     *,
     candidates: Sequence[Any],
     farm_area_ha: float,
-    budget_limit_inr: Optional[float],
-    water_limit_m3: Optional[float],
+    budget_limit_inr: Optional[Union[float, ResourceLimitSpec]],
+    water_limit_m3: Optional[Union[float, ResourceLimitSpec]],
     baseline_status: SolverStatus,
     baseline_allocations_ha: Dict[str, float],
     baseline_objective_inr: Optional[float],
@@ -67,11 +74,12 @@ def run_allocation_sensitivity(
         )
 
     # 2. Budget variations (strictly gated on configured & enforced budget)
-    if budget_limit_inr is not None and budget_limit_inr > 0:
+    b_val = budget_limit_inr.value if isinstance(budget_limit_inr, ResourceLimitSpec) else budget_limit_inr
+    if budget_limit_inr is not None and b_val is not None and b_val > 0:
         scenarios_to_run.append({
             "name": "budget_minus_15pct",
             "description": "Verified capital budget reduced by 15%.",
-            "budget": round(budget_limit_inr * 0.85, 2),
+            "budget": _scale_limit(budget_limit_inr, 0.85),
             "water": water_limit_m3,
             "return_overrides": None,
             "warnings": [],
@@ -79,7 +87,7 @@ def run_allocation_sensitivity(
         scenarios_to_run.append({
             "name": "budget_plus_15pct",
             "description": "Verified capital budget expanded by 15%.",
-            "budget": round(budget_limit_inr * 1.15, 2),
+            "budget": _scale_limit(budget_limit_inr, 1.15),
             "water": water_limit_m3,
             "return_overrides": None,
             "warnings": [],
@@ -88,12 +96,13 @@ def run_allocation_sensitivity(
         omitted.append("budget_minus_15pct / budget_plus_15pct omitted: financial budget constraint not configured.")
 
     # 3. Water availability variations (strictly gated on verified water constraint)
-    if water_limit_m3 is not None and water_limit_m3 > 0:
+    w_val = water_limit_m3.value if isinstance(water_limit_m3, ResourceLimitSpec) else water_limit_m3
+    if water_limit_m3 is not None and w_val is not None and w_val > 0:
         scenarios_to_run.append({
             "name": "water_minus_15pct",
             "description": "Verified irrigation water supply reduced by 15%.",
             "budget": budget_limit_inr,
-            "water": round(water_limit_m3 * 0.85, 2),
+            "water": _scale_limit(water_limit_m3, 0.85),
             "return_overrides": None,
             "warnings": [],
         })
@@ -101,7 +110,7 @@ def run_allocation_sensitivity(
             "name": "water_plus_15pct",
             "description": "Verified irrigation water supply expanded by 15%.",
             "budget": budget_limit_inr,
-            "water": round(water_limit_m3 * 1.15, 2),
+            "water": _scale_limit(water_limit_m3, 1.15),
             "return_overrides": None,
             "warnings": [],
         })
@@ -173,8 +182,10 @@ def run_allocation_sensitivity(
             obj_delta = None
 
         sc_warnings = list(spec["warnings"])
-        if solved.status != SolverStatus.OPTIMAL:
+        if solved.status not in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE):
             sc_warnings.append(f"Scenario solver ended with status {solved.status.value}: {solved.message}")
+        elif solved.status == SolverStatus.FEASIBLE:
+            sc_warnings.append("Scenario solver reached time/iteration limit at suboptimal feasible incumbent.")
 
         results.append(AllocationSensitivityResult(
             scenario_name=spec["name"],

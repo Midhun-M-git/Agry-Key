@@ -26,8 +26,10 @@ from app.intelligence.decision import (
     LowLevelSolveResult,
     MCDAWeightConfig,
     MissingDataStatus,
+    ObservationAreaScope,
     ProvenanceObservation,
     RankedCropRecommendation,
+    ResourceLimitSpec,
     RiskAssessmentBreakdown,
     RiskPreferenceLevel,
     SolverMethod,
@@ -41,6 +43,7 @@ from app.intelligence.decision import (
     solve_linear_farm_allocation,
     validate_allocation_solution,
 )
+from app.intelligence.decision.allocation import _map_highs_status
 from app.models.economics import CultivationCostRecord, MarketPriceTrend
 
 
@@ -67,10 +70,12 @@ def _make_farm(
     irrigation_available: bool = True,
     available_water_val: float | None = None,
     available_water_unit: str = "m3",
+    water_area_scope: ObservationAreaScope = ObservationAreaScope.UNSPECIFIED,
     effective_rainfall_m3_per_ha: float | None = None,
     water_budget_enforced: bool = False,
     available_budget_val: float | None = None,
     available_budget_unit: str = "INR",
+    budget_area_scope: ObservationAreaScope = ObservationAreaScope.UNSPECIFIED,
     budget_enforced: bool = False,
     farmer_min_viable_area_ha: float | None = None,
     seasonal_temp_c: float = 27.0,
@@ -79,6 +84,7 @@ def _make_farm(
     water = WaterAvailability(
         irrigation_available=_avail(irrigation_available, "bool"),
         water_budget_enforced=water_budget_enforced,
+        water_area_scope=water_area_scope,
         available_water_m3=(
             _avail(available_water_val, available_water_unit)
             if available_water_val is not None
@@ -93,6 +99,7 @@ def _make_farm(
     budget = (
         BudgetConstraint(
             enforced=budget_enforced,
+            budget_area_scope=budget_area_scope,
             available_budget_inr=(
                 _avail(available_budget_val, available_budget_unit)
                 if available_budget_val is not None
@@ -260,8 +267,14 @@ def test_3_verified_budget_constraint_and_inr_per_ha_semantics():
     assert res.objective_value_inr == pytest.approx(180000.0, abs=1e-2)
     assert res.total_cultivation_cost_inr == pytest.approx(140000.0, abs=1e-2)
 
-    # Same budget expressed as 70,000 INR/ha on 2.0 ha -> 140,000 INR total -> exact same solution!
-    farm_per_ha = _make_farm(area_val=2.0, available_budget_val=70000.0, available_budget_unit="INR/ha", budget_enforced=True)
+    # Same budget expressed as 70,000 INR/ha with explicit scope=PER_TOTAL_FARM_HA on 2.0 ha -> 140,000 INR total!
+    farm_per_ha = _make_farm(
+        area_val=2.0,
+        available_budget_val=70000.0,
+        available_budget_unit="INR/ha",
+        budget_area_scope=ObservationAreaScope.PER_TOTAL_FARM_HA,
+        budget_enforced=True,
+    )
     res_per_ha = farm_allocation_engine.allocate_land(farm=farm_per_ha, ranking_response=ranking, run_sensitivity=False)
     assert res_per_ha.solver_status == SolverStatus.OPTIMAL
     assert res_per_ha.objective_value_inr == pytest.approx(180000.0, abs=1e-2)
@@ -297,8 +310,14 @@ def test_4_and_5_verified_water_constraint_and_mixed_water_units():
     assert res_m3.objective_value_inr == pytest.approx(330000.0, abs=1e-2)
     assert res_m3.total_irrigation_water_m3 == pytest.approx(6000.0, abs=1e-1)
 
-    # Supply same water per hectare: 2000 m3/ha * 3.0 ha = 6000 m3 ONCE (must yield identical 330,000 INR, not *9 ha!)
-    farm_ha = _make_farm(area_val=3.0, available_water_val=2000.0, available_water_unit="m3/ha", water_budget_enforced=True)
+    # Supply same water per hectare with explicit scope=PER_TOTAL_FARM_HA: 2000 m3/ha * 3.0 ha = 6000 m3 ONCE
+    farm_ha = _make_farm(
+        area_val=3.0,
+        available_water_val=2000.0,
+        available_water_unit="m3/ha",
+        water_area_scope=ObservationAreaScope.PER_TOTAL_FARM_HA,
+        water_budget_enforced=True,
+    )
     res_ha = farm_allocation_engine.allocate_land(farm=farm_ha, ranking_response=ranking_m3, run_sensitivity=False)
     assert res_ha.solver_status == SolverStatus.OPTIMAL
     assert res_ha.total_irrigation_water_m3 == pytest.approx(6000.0, abs=1e-1)
@@ -645,3 +664,333 @@ def test_21_and_22_financial_unit_consistency_and_objective_recomputation():
         assert res.independent_validation.objective_difference_inr <= 1.0
     finally:
         db.close()
+
+
+def test_audit1_solver_status_mappings_time_limits_and_unbounded():
+    # Direct HiGHS exit code mapping verification (linprog + milp share 0..4 codes)
+    assert _map_highs_status(0, has_primal=True) == SolverStatus.OPTIMAL
+    assert _map_highs_status(0, has_primal=False) == SolverStatus.SOLVER_ERROR
+    assert _map_highs_status(1, has_primal=True) == SolverStatus.FEASIBLE
+    assert _map_highs_status(1, has_primal=False) == SolverStatus.TIME_LIMIT
+    assert _map_highs_status(2, has_primal=False) == SolverStatus.INFEASIBLE
+    assert _map_highs_status(3, has_primal=False) == SolverStatus.UNBOUNDED
+    assert _map_highs_status(4, has_primal=False) == SolverStatus.SOLVER_ERROR
+
+    # Real SciPy unbounded LP check (max 100*x with no upper farm/box limit -> UNBOUNDED)
+    unbounded_cand = [
+        CandidateOptSpec(
+            crop_id="unb",
+            crop_name="UnboundedCrop",
+            expected_return_per_ha_inr=100.0,
+            cost_per_ha_inr=10.0,
+            net_irrigation_m3_per_ha=None,
+            min_area_ha=0.0,
+            max_area_ha=float("inf"),
+            must_plant=False,
+        )
+    ]
+    unb_res = solve_linear_farm_allocation(
+        candidates=unbounded_cand,
+        farm_area_ha=float("inf"),
+        budget_limit_inr=None,
+        water_limit_m3=None,
+    )
+    assert unb_res.status == SolverStatus.UNBOUNDED
+    assert unb_res.x_by_crop is None
+
+    # Real SciPy MILP time_limit=0.0 without incumbent -> TIME_LIMIT, zero fabricated allocation
+    milp_cands = [
+        CandidateOptSpec(
+            crop_id=f"c_{i}",
+            crop_name=f"Crop {i}",
+            expected_return_per_ha_inr=50000.0 + i * 1000.0,
+            cost_per_ha_inr=20000.0 + i * 500.0,
+            net_irrigation_m3_per_ha=1000.0,
+            min_area_ha=0.4,
+            max_area_ha=2.0,
+            must_plant=False,
+        )
+        for i in range(4)
+    ]
+    tl_res = solve_linear_farm_allocation(
+        candidates=milp_cands,
+        farm_area_ha=3.0,
+        budget_limit_inr=70000.0,
+        water_limit_m3=None,
+        solver_options={"time_limit": 0.0},
+    )
+    assert tl_res.status in (SolverStatus.TIME_LIMIT, SolverStatus.FEASIBLE)
+    if tl_res.status == SolverStatus.TIME_LIMIT:
+        assert tl_res.x_by_crop is None
+
+    # Time limit with VALID feasible incumbent -> validated and returned strictly as FEASIBLE (NEVER OPTIMAL)
+    farm = _make_farm(area_val=2.0, available_budget_val=150000.0, budget_enforced=True)
+    ranking = _synthetic_ranking(
+        farm=farm,
+        crops_spec=[
+            {"crop_id": "c1", "crop_name": "Paddy", "net_return_per_ha": 80000.0, "cost_per_ha": 50000.0},
+            {"crop_id": "c2", "crop_name": "Groundnut", "net_return_per_ha": 70000.0, "cost_per_ha": 40000.0},
+        ],
+    )
+
+    def _valid_time_limited_solver(**kwargs):
+        return LowLevelSolveResult(
+            status=SolverStatus.FEASIBLE,
+            method=SolverMethod.HIGHS_LP,
+            uses_binary=False,
+            message="Iteration or time limit reached with feasible incumbent",
+            runtime_ms=5.0,
+            objective_inr=150000.0,
+            x_by_crop={"c1": 1.0, "c2": 1.0},  # total cost 90k <= 150k, area 2.0 <= 2.0
+            y_by_crop={"c1": None, "c2": None},
+            raw_status_code=1,
+        )
+
+    feas_engine = FarmAllocationEngine(solver_fn=_valid_time_limited_solver)
+    res_feas = feas_engine.allocate_land(farm=farm, ranking_response=ranking, run_sensitivity=False)
+    assert res_feas.solver_status == SolverStatus.FEASIBLE
+    assert res_feas.solver_status != SolverStatus.OPTIMAL
+    assert res_feas.independent_validation is not None and res_feas.independent_validation.is_valid is True
+    assert res_feas.allocated_area_ha == pytest.approx(2.0, abs=1e-5)
+
+    # Time limit WITHOUT usable / valid incumbent -> discarded, zero allocations returned!
+    def _invalid_time_limited_solver(**kwargs):
+        return LowLevelSolveResult(
+            status=SolverStatus.FEASIBLE,
+            method=SolverMethod.HIGHS_LP,
+            uses_binary=False,
+            message="Time limit with bad incumbent",
+            runtime_ms=5.0,
+            objective_inr=400000.0,
+            x_by_crop={"c1": 5.0, "c2": 0.0},  # Violates 2.0 ha & 150k budget!
+            y_by_crop={"c1": None, "c2": None},
+            raw_status_code=1,
+        )
+
+    bad_inc_engine = FarmAllocationEngine(solver_fn=_invalid_time_limited_solver)
+    res_bad_inc = bad_inc_engine.allocate_land(farm=farm, ranking_response=ranking, run_sensitivity=False)
+    assert res_bad_inc.solver_status == SolverStatus.TIME_LIMIT
+    assert res_bad_inc.crop_allocations == []
+    assert res_bad_inc.objective_value_inr is None
+    assert res_bad_inc.independent_validation is not None and res_bad_inc.independent_validation.is_valid is False
+
+    def _no_incumbent_time_limit_solver(**kwargs):
+        return LowLevelSolveResult(
+            status=SolverStatus.TIME_LIMIT,
+            method=SolverMethod.HIGHS_MILP,
+            uses_binary=True,
+            message="Time limit reached before any incumbent was found",
+            runtime_ms=5.0,
+            objective_inr=None,
+            x_by_crop=None,
+            y_by_crop=None,
+            raw_status_code=1,
+        )
+
+    no_inc_res = FarmAllocationEngine(solver_fn=_no_incumbent_time_limit_solver).allocate_land(
+        farm=farm, ranking_response=ranking, run_sensitivity=False
+    )
+    assert no_inc_res.solver_status == SolverStatus.TIME_LIMIT
+    assert no_inc_res.crop_allocations == []
+
+
+def test_audit2_budget_semantics_scopes_zero_negative_and_partial_area():
+    # Setup: 3.0 ha farm, water cap limits planting to at most 1.5 ha (so farm_area=3.0 != allocated_area=1.5!).
+    # Crop A: return 200k/ha, cost 150k/ha, water 2000 m3/ha (capped by max 1.0 ha) -> costly crop
+    # Crop B: return 80k/ha, cost 50k/ha, water 2000 m3/ha -> low-cost blending crop
+    # Farm has water = 3000 m3 -> total allocated area <= 1.5 ha!
+    # Now budget = 100,000 INR/ha:
+    # - Under PER_TOTAL_FARM_HA: 100k * 3.0 = 300,000 INR pool -> can plant 1.0 A (150k) + 0.5 B (25k) = 175k <= 300k!
+    # - Under PER_CULTIVATED_HA: 100k * sum(x_i) = 100k * 1.5 = 150k -> MUST shift to 0.75 A (112.5k) + 0.75 B (37.5k) = 150k!
+    farm_base_kwargs = dict(
+        area_val=3.0,
+        available_water_val=3000.0,
+        available_water_unit="m3",
+        water_budget_enforced=True,
+        available_budget_val=100000.0,
+        available_budget_unit="INR/ha",
+        budget_enforced=True,
+    )
+    farm_total_ha = _make_farm(**farm_base_kwargs, budget_area_scope=ObservationAreaScope.PER_TOTAL_FARM_HA)
+    ranking = _synthetic_ranking(
+        farm=farm_total_ha,
+        crops_spec=[
+            {"crop_id": "costly_a", "crop_name": "Banana", "net_return_per_ha": 200000.0, "cost_per_ha": 150000.0, "net_irrig_m3_per_ha": 2000.0},
+            {"crop_id": "cheap_b", "crop_name": "Groundnut", "net_return_per_ha": 80000.0, "cost_per_ha": 50000.0, "net_irrig_m3_per_ha": 2000.0},
+        ],
+    )
+    bounds = {"costly_a": CropAreaBound(max_area_ha=1.0, source="Crop A plot cap")}
+
+    res_tot_basis = farm_allocation_engine.allocate_land(
+        farm=farm_total_ha, ranking_response=ranking, crop_bounds=bounds, run_sensitivity=True
+    )
+    assert res_tot_basis.solver_status == SolverStatus.OPTIMAL
+    assert res_tot_basis.allocated_area_ha == pytest.approx(1.5, abs=1e-5)  # farm_area=3.0 != allocated=1.5
+    assert res_tot_basis.total_cultivation_cost_inr == pytest.approx(175000.0, abs=1.0)
+    assert res_tot_basis.total_cultivation_cost_inr <= 300000.0
+
+    farm_cult_basis = _make_farm(**farm_base_kwargs, budget_area_scope=ObservationAreaScope.PER_CULTIVATED_HA)
+    res_cult_basis = farm_allocation_engine.allocate_land(
+        farm=farm_cult_basis, ranking_response=ranking, crop_bounds=bounds, run_sensitivity=True
+    )
+    assert res_cult_basis.solver_status == SolverStatus.OPTIMAL
+    assert res_cult_basis.allocated_area_ha == pytest.approx(1.5, abs=1e-5)
+    by_id_cult = {c.crop_id: c for c in res_cult_basis.crop_allocations}
+    assert by_id_cult["costly_a"].allocated_area_ha == pytest.approx(0.75, abs=1e-5)
+    assert by_id_cult["cheap_b"].allocated_area_ha == pytest.approx(0.75, abs=1e-5)
+    assert res_cult_basis.total_cultivation_cost_inr == pytest.approx(150000.0, abs=1.0)
+    assert res_cult_basis.total_cultivation_cost_inr <= 100000.0 * res_cult_basis.allocated_area_ha + 1e-2
+    assert res_cult_basis.independent_validation is not None and res_cult_basis.independent_validation.is_valid is True
+
+    # Unknown area scope on INR/ha MUST NOT assume farm_area_ha!
+    farm_ambig_b = _make_farm(**farm_base_kwargs, budget_area_scope=ObservationAreaScope.UNSPECIFIED)
+    res_ambig_b = farm_allocation_engine.allocate_land(farm=farm_ambig_b, ranking_response=ranking, run_sensitivity=False)
+    assert res_ambig_b.solver_status == SolverStatus.INSUFFICIENT_DATA
+    assert "budget_area_scope" in res_ambig_b.missing_inputs
+
+    # Zero budget -> 0.0 ha planted (cost 0.0 <= 0.0) when optional, INFEASIBLE when must_plant=True
+    farm_zero_b = _make_farm(area_val=2.0, available_budget_val=0.0, available_budget_unit="INR", budget_enforced=True)
+    res_zero_b = farm_allocation_engine.allocate_land(farm=farm_zero_b, ranking_response=ranking, run_sensitivity=False)
+    assert res_zero_b.solver_status == SolverStatus.OPTIMAL
+    assert res_zero_b.allocated_area_ha == pytest.approx(0.0, abs=1e-6)
+    assert res_zero_b.total_cultivation_cost_inr == 0.0
+
+    # Negative budget rejected by BudgetConstraint validator AND if constructed via model_construct
+    with pytest.raises(ValueError):
+        BudgetConstraint(enforced=True, available_budget_inr=_avail(-1000.0, "INR"))
+    neg_b_obj = BudgetConstraint.model_construct(enforced=True, available_budget_inr=_avail(-1000.0, "INR"))
+    farm_neg_b = farm_zero_b.model_copy(update={"budget": neg_b_obj})
+    res_neg_b = farm_allocation_engine.allocate_land(farm=farm_neg_b, ranking_response=ranking, run_sensitivity=False)
+    assert res_neg_b.solver_status == SolverStatus.INSUFFICIENT_DATA
+
+
+def test_audit3_water_observation_scopes_cultivated_vs_farm_and_unknown_basis():
+    # Setup: 3.0 ha farm, water supply = 2000 m3/ha
+    # Crop 1: return 150k/ha, net irrig 4000 m3/ha (high water)
+    # Crop 2: return 90k/ha, net irrig 1000 m3/ha, max_area = 1.0 ha!
+    # Under PER_TOTAL_FARM_HA: total cap = 2000 * 3.0 = 6000 m3 -> Crop 2 = 1.0 ha (1000 m3), remaining 5000 m3 allows Crop 1 = 1.25 ha -> Total alloc = 2.25 ha, water = 6000 m3!
+    # Under PER_CULTIVATED_HA: sum(x_i * req_i) <= 2000 * (x1 + x2) => 2000*x1 <= 1000*x2 => x1 <= 0.5*x2 = 0.5 ha -> Crop 2 = 1.0 ha, Crop 1 = 0.5 ha -> Total alloc = 1.5 ha, water = 3000 m3!
+    common_water = dict(
+        area_val=3.0,
+        available_water_val=2000.0,
+        available_water_unit="m3/ha",
+    )
+    farm_tot_w = _make_farm(**common_water, water_area_scope=ObservationAreaScope.PER_TOTAL_FARM_HA, water_budget_enforced=True)
+    ranking_w = _synthetic_ranking(
+        farm=farm_tot_w,
+        crops_spec=[
+            {"crop_id": "w_high", "crop_name": "Banana", "net_return_per_ha": 150000.0, "cost_per_ha": 40000.0, "net_irrig_m3_per_ha": 4000.0},
+            {"crop_id": "w_low", "crop_name": "Groundnut", "net_return_per_ha": 90000.0, "cost_per_ha": 20000.0, "net_irrig_m3_per_ha": 1000.0},
+        ],
+    )
+    bounds_w = {"w_low": CropAreaBound(max_area_ha=1.0, source="Market cap")}
+
+    res_tot_w = farm_allocation_engine.allocate_land(farm=farm_tot_w, ranking_response=ranking_w, crop_bounds=bounds_w, run_sensitivity=True)
+    assert res_tot_w.solver_status == SolverStatus.OPTIMAL
+    by_tot = {c.crop_id: c for c in res_tot_w.crop_allocations}
+    assert by_tot["w_low"].allocated_area_ha == pytest.approx(1.0, abs=1e-5)
+    assert by_tot["w_high"].allocated_area_ha == pytest.approx(1.25, abs=1e-5)
+    assert res_tot_w.total_irrigation_water_m3 == pytest.approx(6000.0, abs=1e-1)
+
+    farm_cult_w = _make_farm(**common_water, water_area_scope=ObservationAreaScope.PER_CULTIVATED_HA, water_budget_enforced=True)
+    res_cult_w = farm_allocation_engine.allocate_land(farm=farm_cult_w, ranking_response=ranking_w, crop_bounds=bounds_w, run_sensitivity=True)
+    assert res_cult_w.solver_status == SolverStatus.OPTIMAL
+    by_cult = {c.crop_id: c for c in res_cult_w.crop_allocations}
+    assert by_cult["w_low"].allocated_area_ha == pytest.approx(1.0, abs=1e-5)
+    assert by_cult["w_high"].allocated_area_ha == pytest.approx(0.5, abs=1e-5)
+    assert res_cult_w.total_irrigation_water_m3 == pytest.approx(3000.0, abs=1e-1)
+    assert res_cult_w.independent_validation is not None and res_cult_w.independent_validation.is_valid is True
+
+    # Unknown area basis (`UNSPECIFIED`) with non-enforced water -> marks water constraint unavailable rather than assuming farm_area_ha!
+    farm_unk_opt = _make_farm(**common_water, water_area_scope=ObservationAreaScope.UNSPECIFIED, water_budget_enforced=False)
+    res_unk_opt = farm_allocation_engine.allocate_land(farm=farm_unk_opt, ranking_response=ranking_w, crop_bounds=bounds_w, run_sensitivity=False)
+    assert res_unk_opt.solver_status == SolverStatus.OPTIMAL
+    assert res_unk_opt.water_optimization_available is False
+    assert "water_area_scope" in res_unk_opt.missing_inputs
+    assert any(c.constraint_name == "irrigation_water" and not c.enforced for c in res_unk_opt.omitted_constraints)
+
+    # Unknown area basis with water_budget_enforced=True -> INSUFFICIENT_DATA cleanly!
+    farm_unk_enf = _make_farm(**common_water, water_area_scope=ObservationAreaScope.UNSPECIFIED, water_budget_enforced=True)
+    res_unk_enf = farm_allocation_engine.allocate_land(farm=farm_unk_enf, ranking_response=ranking_w, run_sensitivity=False)
+    assert res_unk_enf.solver_status == SolverStatus.INSUFFICIENT_DATA
+
+
+def test_audit4_milp_binary_necessity_must_plant_and_contradictory_bounds():
+    farm = _make_farm(area_val=2.0)
+    ranking = _synthetic_ranking(
+        farm=farm,
+        crops_spec=[
+            {"crop_id": "crop_a", "crop_name": "Banana", "net_return_per_ha": 100000.0, "cost_per_ha": 30000.0},
+            {"crop_id": "crop_b", "crop_name": "Paddy", "net_return_per_ha": 60000.0, "cost_per_ha": 20000.0},
+        ],
+    )
+
+    # 1) must_plant=True uses continuous box LP (NEVER creates unnecessary binary y_i variables!)
+    res_must = farm_allocation_engine.allocate_land(
+        farm=farm,
+        ranking_response=ranking,
+        crop_bounds={"crop_b": CropAreaBound(min_area_ha=0.6, max_area_ha=1.5, must_plant=True, source="Mandatory food crop")},
+        run_sensitivity=False,
+    )
+    assert res_must.solver_method == SolverMethod.HIGHS_LP
+    assert res_must.uses_binary_variables is False
+    assert res_must.solver_status == SolverStatus.OPTIMAL
+    by_must = {c.crop_id: c for c in res_must.crop_allocations}
+    assert by_must["crop_b"].allocated_area_ha == pytest.approx(0.6, abs=1e-5)
+    assert by_must["crop_a"].allocated_area_ha == pytest.approx(1.4, abs=1e-5)
+    assert by_must["crop_b"].selected_binary_y is None
+
+    # 2) Contradictory explicit CropAreaBound (min > max) rejected in schema AND min > farm_area rejected cleanly
+    with pytest.raises(ValueError):
+        CropAreaBound(min_area_ha=1.5, max_area_ha=1.0, source="Broken")
+
+    res_contra = farm_allocation_engine.allocate_land(
+        farm=farm,
+        ranking_response=ranking,
+        crop_bounds={"crop_a": CropAreaBound(min_area_ha=2.5, must_plant=False, source="Exceeds 2.0 ha farm")},
+        run_sensitivity=False,
+    )
+    assert res_contra.solver_status == SolverStatus.INFEASIBLE
+    assert res_contra.crop_allocations == []
+
+    # 3) Direct solver rejects contradictory candidate spec cleanly instead of widening ub
+    direct_bad = solve_linear_farm_allocation(
+        candidates=[
+            CandidateOptSpec(
+                crop_id="bad",
+                crop_name="BadCrop",
+                expected_return_per_ha_inr=50000.0,
+                cost_per_ha_inr=10000.0,
+                net_irrigation_m3_per_ha=None,
+                min_area_ha=1.5,
+                max_area_ha=1.0,
+                must_plant=True,
+            )
+        ],
+        farm_area_ha=2.0,
+        budget_limit_inr=None,
+        water_limit_m3=None,
+    )
+    assert direct_bad.status == SolverStatus.INFEASIBLE
+
+    # 4) Independent validator catches binary linking violation (y=1 with x < min_area, and y=0 with must_plant=True)
+    bad_item = res_must.crop_allocations[0].model_copy(
+        update={
+            "allocated_area_ha": 0.2,
+            "applied_min_area_ha": 0.6,
+            "applied_max_area_ha": 1.5,
+            "selected_binary_y": 1,
+            "must_plant": True,
+        }
+    )
+    val_report = validate_allocation_solution(
+        crop_allocations=[bad_item],
+        excluded_crops=[],
+        conditional_crops_separated=[],
+        farm_area_ha=2.0,
+        available_budget_inr=None,
+        available_water_m3=None,
+        solver_reported_objective_inr=bad_item.allocated_area_ha * bad_item.expected_net_return_per_ha_inr,
+    )
+    assert val_report.is_valid is False
+    assert val_report.violations

@@ -63,6 +63,15 @@ class ClimateObservationScope(str, Enum):
     UNSPECIFIED = "UNSPECIFIED"
 
 
+class ObservationAreaScope(str, Enum):
+    """Explicit area denominator semantics for per-hectare or total-farm water and budget inputs."""
+
+    TOTAL_FARM = "total_farm"
+    PER_TOTAL_FARM_HA = "per_total_farm_ha"
+    PER_CULTIVATED_HA = "per_cultivated_ha"
+    UNSPECIFIED = "unspecified"
+
+
 class ReferenceVerificationStatus(str, Enum):
     """Indicates whether bibliographic section/page details were directly verified."""
 
@@ -380,6 +389,7 @@ class WaterAvailability(BaseModel):
     irrigation_available: ProvenanceObservation[bool]
     water_source: Optional[str] = None
     water_budget_enforced: bool = False
+    water_area_scope: ObservationAreaScope = ObservationAreaScope.UNSPECIFIED
     available_water_m3: ProvenanceObservation[float] = Field(
         default_factory=lambda: missing_observation(
             unit=CanonicalUnit.CUBIC_METRE,
@@ -413,6 +423,7 @@ class BudgetConstraint(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     enforced: bool = False
+    budget_area_scope: ObservationAreaScope = ObservationAreaScope.UNSPECIFIED
     available_budget_inr: ProvenanceObservation[float] = Field(
         default_factory=lambda: missing_observation(
             unit=CanonicalUnit.INR,

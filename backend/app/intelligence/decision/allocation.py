@@ -9,7 +9,7 @@ and MCDA rankings with independent post-solve mathematical validation.
 from dataclasses import dataclass, replace
 import math
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, linprog, milp
 from sqlalchemy.orm import Session
@@ -23,13 +23,14 @@ from app.intelligence.decision.allocation_models import (
     CropAreaBound,
     ExcludedAllocationCrop,
     FarmAllocationResponse,
+    ResourceLimitSpec,
     SolverMethod,
     SolverStatus,
 )
 from app.intelligence.decision.allocation_sensitivity import run_allocation_sensitivity
 from app.intelligence.decision.allocation_validation import validate_allocation_solution
 from app.intelligence.decision.catalog_adapter import CropCatalogAdapter, crop_catalog_adapter
-from app.intelligence.decision.models import FarmProfileSpec, FeasibilityStatus
+from app.intelligence.decision.models import FarmProfileSpec, FeasibilityStatus, ObservationAreaScope
 from app.intelligence.decision.ranking import MCDACropRankingEngine, mcda_crop_ranking_engine
 from app.intelligence.decision.ranking_models import (
     CriterionEvidenceStatus,
@@ -88,14 +89,28 @@ class LowLevelSolveResult:
     objective_inr: Optional[float]
     x_by_crop: Optional[Dict[str, float]]
     y_by_crop: Optional[Dict[str, Optional[int]]]
+    raw_status_code: Optional[int] = None
+
+
+def _coerce_resource_limit(
+    limit: Optional[Union[float, ResourceLimitSpec]],
+    *,
+    unit: str,
+) -> Optional[ResourceLimitSpec]:
+    if limit is None:
+        return None
+    if isinstance(limit, ResourceLimitSpec):
+        return limit
+    return ResourceLimitSpec(scope="total_farm", value=float(limit), unit=unit)
 
 
 def solve_linear_farm_allocation(
     *,
     candidates: Sequence[CandidateOptSpec],
     farm_area_ha: float,
-    budget_limit_inr: Optional[float],
-    water_limit_m3: Optional[float],
+    budget_limit_inr: Optional[Union[float, ResourceLimitSpec]],
+    water_limit_m3: Optional[Union[float, ResourceLimitSpec]],
+    solver_options: Optional[Dict[str, Any]] = None,
 ) -> LowLevelSolveResult:
     """Solves the deterministic farm allocation LP or MILP via SciPy HiGHS."""
     start_ts = time.perf_counter()
@@ -116,22 +131,49 @@ def solve_linear_farm_allocation(
     binary_indices = [i for i, c in enumerate(ordered) if c.min_area_ha > 0.0 and not c.must_plant]
     uses_binary = len(binary_indices) > 0
 
+    for c in ordered:
+        if c.min_area_ha > c.max_area_ha + AREA_SOLVER_TOLERANCE:
+            return LowLevelSolveResult(
+                status=SolverStatus.INFEASIBLE,
+                method=SolverMethod.NOT_INVOKED,
+                uses_binary=uses_binary,
+                message=f"Contradictory area bounds for '{c.crop_id}': min_area_ha ({c.min_area_ha}) > max_area_ha ({c.max_area_ha}).",
+                runtime_ms=round((time.perf_counter() - start_ts) * 1000.0, 3),
+                objective_inr=None,
+                x_by_crop=None,
+                y_by_crop=None,
+            )
+
+    budget_spec = _coerce_resource_limit(budget_limit_inr, unit="INR")
+    water_spec = _coerce_resource_limit(water_limit_m3, unit="m3")
+
     try:
         if not uses_binary:
             c_vec = np.array([-float(c.expected_return_per_ha_inr) for c in ordered], dtype=float)
-            A_rows: List[List[float]] = [[1.0] * n]
-            b_vals: List[float] = [float(farm_area_ha)]
+            A_rows: List[List[float]] = []
+            b_vals: List[float] = []
+            if math.isfinite(float(farm_area_ha)):
+                A_rows.append([1.0] * n)
+                b_vals.append(float(farm_area_ha))
 
-            if budget_limit_inr is not None:
-                A_rows.append([float(c.cost_per_ha_inr) for c in ordered])
-                b_vals.append(float(budget_limit_inr))
-            if water_limit_m3 is not None:
-                A_rows.append([float(c.net_irrigation_m3_per_ha or 0.0) for c in ordered])
-                b_vals.append(float(water_limit_m3))
+            if budget_spec is not None:
+                if budget_spec.scope == "per_cultivated_ha":
+                    A_rows.append([float(c.cost_per_ha_inr) - float(budget_spec.value) for c in ordered])
+                    b_vals.append(0.0)
+                else:
+                    A_rows.append([float(c.cost_per_ha_inr) for c in ordered])
+                    b_vals.append(float(budget_spec.value))
+            if water_spec is not None:
+                if water_spec.scope == "per_cultivated_ha":
+                    A_rows.append([float(c.net_irrigation_m3_per_ha or 0.0) - float(water_spec.value) for c in ordered])
+                    b_vals.append(0.0)
+                else:
+                    A_rows.append([float(c.net_irrigation_m3_per_ha or 0.0) for c in ordered])
+                    b_vals.append(float(water_spec.value))
 
             bounds = [
                 (
-                    float(c.min_area_ha) if c.must_plant else 0.0,
+                    min(float(c.min_area_ha), float(c.max_area_ha)) if c.must_plant else 0.0,
                     float(c.max_area_ha),
                 )
                 for c in ordered
@@ -139,20 +181,23 @@ def solve_linear_farm_allocation(
 
             res = linprog(
                 c=c_vec,
-                A_ub=np.array(A_rows, dtype=float),
-                b_ub=np.array(b_vals, dtype=float),
+                A_ub=np.array(A_rows, dtype=float) if A_rows else None,
+                b_ub=np.array(b_vals, dtype=float) if b_vals else None,
                 bounds=bounds,
                 method="highs",
+                options=solver_options,
             )
             elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 3)
-            status = _map_highs_status(int(getattr(res, "status", 4)), has_primal=res.x is not None)
-            if status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE) and res.x is not None:
+            raw_code = int(getattr(res, "status", 4))
+            has_finite_primal = res.x is not None and bool(np.all(np.isfinite(res.x)))
+            status = _map_highs_status(raw_code, has_primal=has_finite_primal)
+            if status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE) and has_finite_primal:
                 x_map = {
                     ordered[i].crop_id: _clean_float(float(res.x[i]))
                     for i in range(n)
                 }
                 y_map = {ordered[i].crop_id: None for i in range(n)}
-                obj = round(-float(res.fun), 4) if res.fun is not None else round(
+                obj = round(-float(res.fun), 4) if res.fun is not None and math.isfinite(float(res.fun)) else round(
                     sum(x_map[c.crop_id] * c.expected_return_per_ha_inr for c in ordered), 4
                 )
                 return LowLevelSolveResult(
@@ -164,6 +209,7 @@ def solve_linear_farm_allocation(
                     objective_inr=obj,
                     x_by_crop=x_map,
                     y_by_crop=y_map,
+                    raw_status_code=raw_code,
                 )
             return LowLevelSolveResult(
                 status=status,
@@ -174,6 +220,7 @@ def solve_linear_farm_allocation(
                 objective_inr=None,
                 x_by_crop=None,
                 y_by_crop=None,
+                raw_status_code=raw_code,
             )
 
         # Semi-continuous MILP: variables [x_0..x_{n-1}, y_0..y_{m-1}]
@@ -186,8 +233,8 @@ def solve_linear_farm_allocation(
 
         for i, c in enumerate(ordered):
             c_vec[i] = -float(c.expected_return_per_ha_inr)
-            lb[i] = float(c.min_area_ha) if c.must_plant else 0.0
-            ub[i] = max(lb[i], float(c.max_area_ha))
+            lb[i] = min(float(c.min_area_ha), float(c.max_area_ha)) if c.must_plant else 0.0
+            ub[i] = float(c.max_area_ha)
 
         for k in range(m):
             integrality[n + k] = 1
@@ -204,15 +251,25 @@ def solve_linear_farm_allocation(
         lb_c.append(-np.inf)
         ub_c.append(float(farm_area_ha))
 
-        if budget_limit_inr is not None:
-            A_rows.append([float(c.cost_per_ha_inr) for c in ordered] + [0.0] * m)
-            lb_c.append(-np.inf)
-            ub_c.append(float(budget_limit_inr))
+        if budget_spec is not None:
+            if budget_spec.scope == "per_cultivated_ha":
+                A_rows.append([float(c.cost_per_ha_inr) - float(budget_spec.value) for c in ordered] + [0.0] * m)
+                lb_c.append(-np.inf)
+                ub_c.append(0.0)
+            else:
+                A_rows.append([float(c.cost_per_ha_inr) for c in ordered] + [0.0] * m)
+                lb_c.append(-np.inf)
+                ub_c.append(float(budget_spec.value))
 
-        if water_limit_m3 is not None:
-            A_rows.append([float(c.net_irrigation_m3_per_ha or 0.0) for c in ordered] + [0.0] * m)
-            lb_c.append(-np.inf)
-            ub_c.append(float(water_limit_m3))
+        if water_spec is not None:
+            if water_spec.scope == "per_cultivated_ha":
+                A_rows.append([float(c.net_irrigation_m3_per_ha or 0.0) - float(water_spec.value) for c in ordered] + [0.0] * m)
+                lb_c.append(-np.inf)
+                ub_c.append(0.0)
+            else:
+                A_rows.append([float(c.net_irrigation_m3_per_ha or 0.0) for c in ordered] + [0.0] * m)
+                lb_c.append(-np.inf)
+                ub_c.append(float(water_spec.value))
 
         # Linking constraints for semi-continuous variables: m_i * y_i <= x_i <= M_i * y_i
         for k, idx in enumerate(binary_indices):
@@ -238,10 +295,13 @@ def solve_linear_farm_allocation(
             integrality=integrality,
             bounds=Bounds(lb, ub),
             constraints=LinearConstraint(np.array(A_rows, dtype=float), np.array(lb_c, dtype=float), np.array(ub_c, dtype=float)),
+            options=solver_options,
         )
         elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 3)
-        status = _map_highs_status(int(getattr(res, "status", 4)), has_primal=res.x is not None)
-        if status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE) and res.x is not None:
+        raw_code = int(getattr(res, "status", 4))
+        has_finite_primal = res.x is not None and bool(np.all(np.isfinite(res.x)))
+        status = _map_highs_status(raw_code, has_primal=has_finite_primal)
+        if status in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE) and has_finite_primal:
             x_map: Dict[str, float] = {}
             y_map: Dict[str, Optional[int]] = {}
             bin_lookup = {idx: k for k, idx in enumerate(binary_indices)}
@@ -249,14 +309,28 @@ def solve_linear_farm_allocation(
                 x_val = _clean_float(float(res.x[i]))
                 if i in bin_lookup:
                     k = bin_lookup[i]
-                    y_int = int(round(float(res.x[n + k])))
+                    y_raw = float(res.x[n + k])
+                    if abs(y_raw - round(y_raw)) > 1e-4:
+                        non_int_status = SolverStatus.TIME_LIMIT if raw_code == 1 else SolverStatus.SOLVER_ERROR
+                        return LowLevelSolveResult(
+                            status=non_int_status,
+                            method=SolverMethod.HIGHS_MILP,
+                            uses_binary=True,
+                            message=f"MILP binary variable y for '{c.crop_id}' is non-integer ({y_raw:.6f}); rejecting fractional incumbent.",
+                            runtime_ms=elapsed_ms,
+                            objective_inr=None,
+                            x_by_crop=None,
+                            y_by_crop=None,
+                            raw_status_code=raw_code,
+                        )
+                    y_int = int(round(y_raw))
                     if y_int == 0:
                         x_val = 0.0
                     y_map[c.crop_id] = y_int
                 else:
                     y_map[c.crop_id] = None
                 x_map[c.crop_id] = x_val
-            obj = round(-float(res.fun), 4) if res.fun is not None else round(
+            obj = round(-float(res.fun), 4) if res.fun is not None and math.isfinite(float(res.fun)) else round(
                 sum(x_map[c.crop_id] * c.expected_return_per_ha_inr for c in ordered), 4
             )
             return LowLevelSolveResult(
@@ -268,6 +342,7 @@ def solve_linear_farm_allocation(
                 objective_inr=obj,
                 x_by_crop=x_map,
                 y_by_crop=y_map,
+                raw_status_code=raw_code,
             )
         return LowLevelSolveResult(
             status=status,
@@ -278,6 +353,7 @@ def solve_linear_farm_allocation(
             objective_inr=None,
             x_by_crop=None,
             y_by_crop=None,
+            raw_status_code=raw_code,
         )
     except Exception as exc:
         elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 3)
@@ -300,16 +376,15 @@ def _clean_float(val: float) -> float:
 
 
 def _map_highs_status(code: int, *, has_primal: bool) -> SolverStatus:
+    """Maps SciPy linprog/milp integer exit codes strictly without promoting non-optimal incumbents."""
     if code == 0:
-        return SolverStatus.OPTIMAL
+        return SolverStatus.OPTIMAL if has_primal else SolverStatus.SOLVER_ERROR
     if code == 1:
-        return SolverStatus.TIME_LIMIT
+        return SolverStatus.FEASIBLE if has_primal else SolverStatus.TIME_LIMIT
     if code == 2:
         return SolverStatus.INFEASIBLE
     if code == 3:
         return SolverStatus.UNBOUNDED
-    if has_primal and code == 0:
-        return SolverStatus.FEASIBLE
     return SolverStatus.SOLVER_ERROR
 
 
@@ -372,8 +447,8 @@ class FarmAllocationEngine:
                 warnings=[str(exc)],
             )
 
-        # 2. Validate budget configuration & units (strict: never drop configured invalid budget)
-        budget_limit_inr: Optional[float] = None
+        # 2. Validate budget configuration & explicit denominator semantics
+        budget_spec: Optional[ResourceLimitSpec] = None
         budget_notes: Optional[str] = None
         if farm.budget is not None and farm.budget.is_configured:
             b_obs = farm.budget.available_budget_inr
@@ -385,15 +460,62 @@ class FarmAllocationEngine:
                     warnings=["Configured budget constraint cannot be silently ignored; supply a valid non-negative INR budget or unconfigure budget."],
                 )
             b_unit = (b_obs.unit or "INR").strip().lower().replace("₹", "inr").replace("rs", "inr")
+            b_scope = farm.budget.budget_area_scope
+            b_val = float(b_obs.value)
             if b_unit in ("inr", "total", "inr/total"):
-                budget_limit_inr = round(float(b_obs.value), 2)
-                budget_notes = "Verified farm working-capital budget in INR vs total cultivation cost (INR/ha)."
-            elif b_unit in ("inr/ha", "inr/hectare"):
-                budget_limit_inr = round(float(b_obs.value) * farm_area_ha, 2)
-                budget_notes = (
-                    f"Converted per-hectare budget ({float(b_obs.value):,.2f} INR/ha) once by "
-                    f"available land area ({farm_area_ha:.4f} ha) to ₹{budget_limit_inr:,.2f}."
+                if b_scope in (ObservationAreaScope.PER_TOTAL_FARM_HA, ObservationAreaScope.PER_CULTIVATED_HA):
+                    return self._insufficient_response(
+                        farm_area_ha=farm_area_ha,
+                        message=f"Budget unit '{b_obs.unit}' (total farm INR) conflicts with declared budget_area_scope '{b_scope.value}'.",
+                        missing_inputs=["budget_area_scope"],
+                        warnings=["Total farm INR budget cannot carry a per-hectare area scope."],
+                    )
+                b_tot = round(b_val, 2)
+                budget_notes = f"Total farm working-capital budget limit ₹{b_tot:,.2f} (INR)."
+                budget_spec = ResourceLimitSpec(
+                    scope="total_farm",
+                    value=b_tot,
+                    unit="INR",
+                    area_scope_source=ObservationAreaScope.TOTAL_FARM,
+                    basis_note=budget_notes,
                 )
+            elif b_unit in ("inr/ha", "inr/hectare"):
+                if b_scope == ObservationAreaScope.PER_TOTAL_FARM_HA:
+                    b_tot = round(b_val * farm_area_ha, 2)
+                    budget_notes = (
+                        f"Per-total-farm-hectare budget ({b_val:,.2f} INR/ha, explicit scope=per_total_farm_ha) "
+                        f"converted once using total farm area ({farm_area_ha:.4f} ha) to ₹{b_tot:,.2f} total INR."
+                    )
+                    budget_spec = ResourceLimitSpec(
+                        scope="total_farm",
+                        value=b_tot,
+                        unit="INR",
+                        area_scope_source=ObservationAreaScope.PER_TOTAL_FARM_HA,
+                        basis_note=budget_notes,
+                    )
+                elif b_scope == ObservationAreaScope.PER_CULTIVATED_HA:
+                    b_per_cult = round(b_val, 2)
+                    budget_notes = (
+                        f"Per-cultivated-hectare budget allowance ({b_per_cult:,.2f} INR/ha, explicit scope=per_cultivated_ha): "
+                        "enforces sum(x_i * cost_per_ha_i) <= allowance * sum(x_i)."
+                    )
+                    budget_spec = ResourceLimitSpec(
+                        scope="per_cultivated_ha",
+                        value=b_per_cult,
+                        unit="INR/cultivated_ha",
+                        area_scope_source=ObservationAreaScope.PER_CULTIVATED_HA,
+                        basis_note=budget_notes,
+                    )
+                else:
+                    return self._insufficient_response(
+                        farm_area_ha=farm_area_ha,
+                        message=(
+                            f"Per-hectare budget unit '{b_obs.unit}' lacks explicit area denominator scope "
+                            "(expected PER_TOTAL_FARM_HA or PER_CULTIVATED_HA); refusing to assume farm area."
+                        ),
+                        missing_inputs=["budget_area_scope"],
+                        warnings=["Specify budget_area_scope explicitly when providing an INR/ha budget observation."],
+                    )
             else:
                 return self._insufficient_response(
                     farm_area_ha=farm_area_ha,
@@ -402,9 +524,10 @@ class FarmAllocationEngine:
                     warnings=[f"Configured budget unit '{b_obs.unit}' cannot be reconciled with cultivation costs."],
                 )
 
-        # 3. Validate farm water availability & units cleanly
-        farm_water_total_m3: Optional[float] = None
+        # 3. Validate farm water availability & explicit observation denominator scope
+        candidate_water_spec: Optional[ResourceLimitSpec] = None
         water_supply_notes: Optional[str] = None
+        water_scope_omission_reason: Optional[str] = None
         water_obs = farm.water.available_water_m3
         if water_obs.is_available and water_obs.value is not None:
             try:
@@ -416,16 +539,65 @@ class FarmAllocationEngine:
                     missing_inputs=["available_water_m3_unit"],
                     warnings=[f"Farm water observation unit '{water_obs.unit}' rejected cleanly: {exc}"],
                 )
-            if w_mode == "per_ha":
-                # Convert m3/ha to farm total m3 strictly ONCE using available land area
-                farm_water_total_m3 = round(w_norm_val * farm_area_ha, 4)
-                water_supply_notes = (
-                    f"Converted farm irrigation water ({w_norm_val:,.2f} {w_canon_unit}) once using "
-                    f"farm area ({farm_area_ha:.4f} ha) to farm total {farm_water_total_m3:,.2f} m3."
+            w_scope = farm.water.water_area_scope
+            if w_mode == "total":
+                if w_scope in (ObservationAreaScope.PER_TOTAL_FARM_HA, ObservationAreaScope.PER_CULTIVATED_HA):
+                    return self._insufficient_response(
+                        farm_area_ha=farm_area_ha,
+                        message=f"Farm water volume unit '{water_obs.unit}' conflicts with declared water_area_scope '{w_scope.value}'.",
+                        missing_inputs=["water_area_scope"],
+                        warnings=["Volumetric m3/l/kl water supply cannot carry a per-hectare denominator scope."],
+                    )
+                w_tot = round(w_norm_val, 4)
+                water_supply_notes = f"Verified farm-total irrigation water pool: {w_tot:,.2f} m3 shared across all crops."
+                candidate_water_spec = ResourceLimitSpec(
+                    scope="total_farm",
+                    value=w_tot,
+                    unit="m3",
+                    area_scope_source=ObservationAreaScope.TOTAL_FARM,
+                    basis_note=water_supply_notes,
                 )
             else:
-                farm_water_total_m3 = round(w_norm_val, 4)
-                water_supply_notes = f"Verified farm total irrigation water: {farm_water_total_m3:,.2f} m3."
+                if w_scope == ObservationAreaScope.PER_TOTAL_FARM_HA:
+                    w_tot = round(w_norm_val * farm_area_ha, 4)
+                    water_supply_notes = (
+                        f"Per-total-farm-hectare water ({w_norm_val:,.2f} {w_canon_unit}, explicit scope=per_total_farm_ha) "
+                        f"converted once using total farm area ({farm_area_ha:.4f} ha) to {w_tot:,.2f} m3 total."
+                    )
+                    candidate_water_spec = ResourceLimitSpec(
+                        scope="total_farm",
+                        value=w_tot,
+                        unit="m3",
+                        area_scope_source=ObservationAreaScope.PER_TOTAL_FARM_HA,
+                        basis_note=water_supply_notes,
+                    )
+                elif w_scope == ObservationAreaScope.PER_CULTIVATED_HA:
+                    w_per_cult = round(w_norm_val, 4)
+                    water_supply_notes = (
+                        f"Per-cultivated-hectare water allowance ({w_per_cult:,.2f} m3/ha, explicit scope=per_cultivated_ha): "
+                        "enforces sum(x_i * net_irrig_i) <= allowance * sum(x_i)."
+                    )
+                    candidate_water_spec = ResourceLimitSpec(
+                        scope="per_cultivated_ha",
+                        value=w_per_cult,
+                        unit="m3/cultivated_ha",
+                        area_scope_source=ObservationAreaScope.PER_CULTIVATED_HA,
+                        basis_note=water_supply_notes,
+                    )
+                else:
+                    water_scope_omission_reason = (
+                        f"Water observation unit '{water_obs.unit}' lacks verified area denominator scope "
+                        "(per_total_farm_ha vs per_cultivated_ha); marking water constraint unavailable rather than assuming an area."
+                    )
+                    if farm.water.water_budget_enforced:
+                        return self._insufficient_response(
+                            farm_area_ha=farm_area_ha,
+                            message=water_scope_omission_reason,
+                            missing_inputs=["water_area_scope"],
+                            warnings=[water_scope_omission_reason],
+                        )
+                    warnings.append(water_scope_omission_reason)
+                    missing_inputs.append("water_area_scope")
         elif farm.water.water_budget_enforced:
             return self._insufficient_response(
                 farm_area_ha=farm_area_ha,
@@ -638,6 +810,20 @@ class FarmAllocationEngine:
                 max_candidates.append(float(caller_b.max_area_ha))
             applied_max = max(0.0, min(max_candidates))
 
+            if applied_min > applied_max + AREA_SOLVER_TOLERANCE:
+                return self._infeasible_bounds_response(
+                    farm_area_ha=farm_area_ha,
+                    budget_spec=budget_spec,
+                    water_spec=candidate_water_spec,
+                    crop_name=rec.crop_name,
+                    applied_min=applied_min,
+                    applied_max=applied_max,
+                    excluded_crops=excluded_out,
+                    conditional_crops_separated=conditional_sep_out,
+                    is_conditional_scenario=is_conditional_run,
+                    warnings=warnings,
+                )
+
             cons_per_ha = (
                 round(float(fin.conservative_return_inr) / farm_area_ha, 4)
                 if fin.conservative_return_inr is not None
@@ -665,9 +851,9 @@ class FarmAllocationEngine:
             ))
 
         # 6. Resolve whether irrigation water constraint is legally enforceable
-        enforced_water_limit_m3: Optional[float] = None
-        water_omission_reason: Optional[str] = None
-        if farm_water_total_m3 is not None:
+        enforced_water_spec: Optional[ResourceLimitSpec] = None
+        water_omission_reason: Optional[str] = water_scope_omission_reason
+        if candidate_water_spec is not None:
             if water_missing_crops:
                 if farm.water.water_budget_enforced:
                     # Drop crops missing verified net irrigation when hard volumetric water budget is enforced
@@ -700,7 +886,7 @@ class FarmAllocationEngine:
                             conditional_crops_separated=conditional_sep_out,
                             is_conditional_scenario=is_conditional_run,
                         )
-                    enforced_water_limit_m3 = farm_water_total_m3
+                    enforced_water_spec = candidate_water_spec
                 else:
                     # Non-enforced optional water supply + incomplete net irrigation (e.g. conditional effective rainfall unknown)
                     water_omission_reason = (
@@ -710,8 +896,8 @@ class FarmAllocationEngine:
                     warnings.append(water_omission_reason)
                     missing_inputs.append("actual_irrigation_requirement_m3_per_ha")
             else:
-                enforced_water_limit_m3 = farm_water_total_m3
-        else:
+                enforced_water_spec = candidate_water_spec
+        elif water_omission_reason is None:
             water_omission_reason = (
                 "Farm available irrigation water volume not configured; water constraint omitted (not treated as zero or unlimited verified water)."
             )
@@ -731,8 +917,8 @@ class FarmAllocationEngine:
         solve_res = self.solver_fn(
             candidates=opt_specs,
             farm_area_ha=farm_area_ha,
-            budget_limit_inr=budget_limit_inr,
-            water_limit_m3=enforced_water_limit_m3,
+            budget_limit_inr=budget_spec,
+            water_limit_m3=enforced_water_spec,
         )
 
         enforced_summaries: List[AllocationConstraintSummary] = []
@@ -740,12 +926,13 @@ class FarmAllocationEngine:
         crop_items: List[CropAllocationItem] = []
 
         if solve_res.status not in (SolverStatus.OPTIMAL, SolverStatus.FEASIBLE) or solve_res.x_by_crop is None:
-            if budget_limit_inr is not None:
+            if budget_spec is not None:
                 enforced_summaries.append(AllocationConstraintSummary(
                     constraint_name="financial_budget",
                     enforced=True,
-                    unit="INR",
-                    limit_value=budget_limit_inr,
+                    unit=budget_spec.unit,
+                    area_scope=budget_spec.area_scope_source.value,
+                    limit_value=budget_spec.value,
                     notes=budget_notes,
                 ))
             else:
@@ -755,12 +942,13 @@ class FarmAllocationEngine:
                     unit="INR",
                     omission_reason="Farmer capital budget not configured; constraint omitted.",
                 ))
-            if enforced_water_limit_m3 is not None:
+            if enforced_water_spec is not None:
                 enforced_summaries.append(AllocationConstraintSummary(
                     constraint_name="irrigation_water",
                     enforced=True,
-                    unit="m3",
-                    limit_value=enforced_water_limit_m3,
+                    unit=enforced_water_spec.unit,
+                    area_scope=enforced_water_spec.area_scope_source.value,
+                    limit_value=enforced_water_spec.value,
                     notes=water_supply_notes,
                 ))
             else:
@@ -786,9 +974,9 @@ class FarmAllocationEngine:
                 allocated_area_ha=0.0,
                 unused_area_ha=round(farm_area_ha, 6),
                 total_cultivation_cost_inr=0.0,
-                total_irrigation_water_m3=0.0 if enforced_water_limit_m3 is not None else None,
-                water_optimization_available=(enforced_water_limit_m3 is not None),
-                budget_optimization_enforced=(budget_limit_inr is not None),
+                total_irrigation_water_m3=0.0 if enforced_water_spec is not None else None,
+                water_optimization_available=(enforced_water_spec is not None),
+                budget_optimization_enforced=(budget_spec is not None),
                 crop_allocations=[],
                 excluded_crops=excluded_out,
                 conditional_crops_separated=conditional_sep_out,
@@ -848,8 +1036,8 @@ class FarmAllocationEngine:
                 x_i=x_i,
                 y_i=y_i,
                 pct_farm=pct_farm,
-                budget_limit_inr=budget_limit_inr,
-                water_limit_m3=enforced_water_limit_m3,
+                budget_limit_inr=budget_spec,
+                water_limit_m3=enforced_water_spec,
             )
             crop_items.append(CropAllocationItem(
                 crop_id=sp.crop_id,
@@ -862,6 +1050,7 @@ class FarmAllocationEngine:
                 allocated_area_ha=round(x_i, 6),
                 allocated_pct_of_farm=pct_farm,
                 selected_binary_y=y_i,
+                must_plant=sp.must_plant,
                 applied_min_area_ha=round(sp.min_area_ha, 6),
                 applied_max_area_ha=round(sp.max_area_ha, 6),
                 min_area_basis=sp.min_area_basis,
@@ -892,6 +1081,7 @@ class FarmAllocationEngine:
             constraint_name="total_available_land",
             enforced=True,
             unit="ha",
+            area_scope="total_farm",
             limit_value=round(farm_area_ha, 6),
             used_value=round(total_alloc, 6),
             slack_value=unused_ha,
@@ -899,16 +1089,24 @@ class FarmAllocationEngine:
             notes="Verified available farm area limit (allows partial/unused land).",
         ))
 
-        if budget_limit_inr is not None:
-            b_slack = round(max(0.0, budget_limit_inr - total_cost), 2)
+        if budget_spec is not None:
+            if budget_spec.scope == "per_cultivated_ha":
+                used_b = round(total_cost / total_alloc, 2) if total_alloc > AREA_SOLVER_TOLERANCE else 0.0
+                b_slack = round(max(0.0, budget_spec.value - used_b), 2)
+                b_util = round((used_b / budget_spec.value) * 100.0, 2) if budget_spec.value > 0 else 0.0
+            else:
+                used_b = round(total_cost, 2)
+                b_slack = round(max(0.0, budget_spec.value - total_cost), 2)
+                b_util = round((total_cost / budget_spec.value) * 100.0, 2) if budget_spec.value > 0 else 0.0
             enforced_summaries.append(AllocationConstraintSummary(
                 constraint_name="financial_budget",
                 enforced=True,
-                unit="INR",
-                limit_value=budget_limit_inr,
-                used_value=round(total_cost, 2),
+                unit=budget_spec.unit,
+                area_scope=budget_spec.area_scope_source.value,
+                limit_value=budget_spec.value,
+                used_value=used_b,
                 slack_value=b_slack,
-                utilization_pct=round((total_cost / budget_limit_inr) * 100.0, 2) if budget_limit_inr > 0 else 0.0,
+                utilization_pct=b_util,
                 notes=budget_notes,
             ))
         else:
@@ -920,16 +1118,24 @@ class FarmAllocationEngine:
                 omission_reason="Farmer capital budget not configured; omitted (not treated as zero or unlimited verified funds).",
             ))
 
-        if enforced_water_limit_m3 is not None and total_water is not None:
-            w_slack = round(max(0.0, enforced_water_limit_m3 - total_water), 2)
+        if enforced_water_spec is not None and total_water is not None:
+            if enforced_water_spec.scope == "per_cultivated_ha":
+                used_w = round(total_water / total_alloc, 2) if total_alloc > AREA_SOLVER_TOLERANCE else 0.0
+                w_slack = round(max(0.0, enforced_water_spec.value - used_w), 2)
+                w_util = round((used_w / enforced_water_spec.value) * 100.0, 2) if enforced_water_spec.value > 0 else 0.0
+            else:
+                used_w = round(total_water, 2)
+                w_slack = round(max(0.0, enforced_water_spec.value - total_water), 2)
+                w_util = round((total_water / enforced_water_spec.value) * 100.0, 2) if enforced_water_spec.value > 0 else 0.0
             enforced_summaries.append(AllocationConstraintSummary(
                 constraint_name="irrigation_water",
                 enforced=True,
-                unit="m3",
-                limit_value=enforced_water_limit_m3,
-                used_value=round(total_water, 2),
+                unit=enforced_water_spec.unit,
+                area_scope=enforced_water_spec.area_scope_source.value,
+                limit_value=enforced_water_spec.value,
+                used_value=used_w,
                 slack_value=w_slack,
-                utilization_pct=round((total_water / enforced_water_limit_m3) * 100.0, 2) if enforced_water_limit_m3 > 0 else 0.0,
+                utilization_pct=w_util,
                 notes=water_supply_notes,
             ))
         else:
@@ -947,15 +1153,53 @@ class FarmAllocationEngine:
             excluded_crops=excluded_out,
             conditional_crops_separated=conditional_sep_out,
             farm_area_ha=farm_area_ha,
-            available_budget_inr=budget_limit_inr,
-            available_water_m3=enforced_water_limit_m3,
+            available_budget_inr=budget_spec,
+            available_water_m3=enforced_water_spec,
             solver_reported_objective_inr=solve_res.objective_inr,
             allow_conditional=is_conditional_run,
         )
         final_status = solve_res.status
         if not validation.is_valid:
+            if solve_res.status == SolverStatus.FEASIBLE:
+                # Time-limited incumbent failed independent validation -> reject without returning broken allocation!
+                fail_warnings = list(warnings)
+                fail_warnings.append("Time-limited primal incumbent failed independent constraint validation and was discarded.")
+                fail_warnings.extend(f"Independent validation failed: {v}" for v in validation.violations)
+                return FarmAllocationResponse(
+                    allocation_engine_version=self.ENGINE_VERSION,
+                    solver_method=solve_res.method,
+                    solver_status=SolverStatus.TIME_LIMIT,
+                    solver_message=f"Time limit reached without a valid feasible incumbent ({solve_res.message}).",
+                    solver_runtime_ms=solve_res.runtime_ms,
+                    uses_binary_variables=solve_res.uses_binary,
+                    is_conditional_scenario=is_conditional_run,
+                    objective_value_inr=None,
+                    farm_area_ha=round(farm_area_ha, 6),
+                    allocated_area_ha=0.0,
+                    unused_area_ha=round(farm_area_ha, 6),
+                    total_cultivation_cost_inr=0.0,
+                    total_irrigation_water_m3=0.0 if enforced_water_spec is not None else None,
+                    water_optimization_available=(enforced_water_spec is not None),
+                    budget_optimization_enforced=(budget_spec is not None),
+                    crop_allocations=[],
+                    excluded_crops=excluded_out,
+                    conditional_crops_separated=conditional_sep_out,
+                    enforced_constraints=enforced_summaries,
+                    omitted_constraints=omitted_summaries,
+                    independent_validation=validation,
+                    scenario_return_summary=None,
+                    sensitivity_analysis=None,
+                    missing_inputs=list(dict.fromkeys(missing_inputs)),
+                    warnings=list(dict.fromkeys(fail_warnings)),
+                    allocation_summary="Time limit reached before a constraint-valid allocation incumbent was found; no allocation returned.",
+                    data_provenance={"ranking_engine_version": ranking.ranking_engine_version},
+                )
             final_status = SolverStatus.SOLVER_ERROR
             warnings.extend(f"Independent validation failed: {v}" for v in validation.violations)
+        elif solve_res.status == SolverStatus.FEASIBLE:
+            warnings.append(
+                "Solver reached iteration/time limit and stopped at an independently validated FEASIBLE incumbent (not proven OPTIMAL)."
+            )
 
         # 10. Scenario summary over allocated crops (without invented probabilities)
         scen_avail = (n_with_scen > 0 and n_without_scen == 0)
@@ -975,8 +1219,8 @@ class FarmAllocationEngine:
             sensitivity = run_allocation_sensitivity(
                 candidates=opt_specs,
                 farm_area_ha=farm_area_ha,
-                budget_limit_inr=budget_limit_inr,
-                water_limit_m3=enforced_water_limit_m3,
+                budget_limit_inr=budget_spec,
+                water_limit_m3=enforced_water_spec,
                 baseline_status=final_status,
                 baseline_allocations_ha=baseline_map,
                 baseline_objective_inr=solve_res.objective_inr,
@@ -1010,8 +1254,8 @@ class FarmAllocationEngine:
             unused_area_ha=unused_ha,
             total_cultivation_cost_inr=round(total_cost, 2),
             total_irrigation_water_m3=round(total_water, 2) if total_water is not None else None,
-            water_optimization_available=(enforced_water_limit_m3 is not None),
-            budget_optimization_enforced=(budget_limit_inr is not None),
+            water_optimization_available=(enforced_water_spec is not None),
+            budget_optimization_enforced=(budget_spec is not None),
             crop_allocations=crop_items,
             excluded_crops=excluded_out,
             conditional_crops_separated=conditional_sep_out,
@@ -1037,8 +1281,8 @@ class FarmAllocationEngine:
         x_i: float,
         y_i: Optional[int],
         pct_farm: float,
-        budget_limit_inr: Optional[float],
-        water_limit_m3: Optional[float],
+        budget_limit_inr: Optional[Union[float, ResourceLimitSpec]],
+        water_limit_m3: Optional[Union[float, ResourceLimitSpec]],
     ) -> str:
         if x_i <= AREA_SOLVER_TOLERANCE:
             if spec.expected_return_per_ha_inr <= 0:
@@ -1061,6 +1305,54 @@ class FarmAllocationEngine:
             f"(outlay ₹{spec.cost_per_ha_inr:,.2f}/ha"
             + (f", net irrigation {spec.net_irrigation_m3_per_ha:.1f} m3/ha" if spec.net_irrigation_m3_per_ha is not None else "")
             + ")."
+        )
+
+    def _infeasible_bounds_response(
+        self,
+        *,
+        farm_area_ha: float,
+        budget_spec: Optional[ResourceLimitSpec],
+        water_spec: Optional[ResourceLimitSpec],
+        crop_name: str,
+        applied_min: float,
+        applied_max: float,
+        excluded_crops: List[ExcludedAllocationCrop],
+        conditional_crops_separated: List[ExcludedAllocationCrop],
+        is_conditional_scenario: bool,
+        warnings: List[str],
+    ) -> FarmAllocationResponse:
+        msg = (
+            f"Contradictory crop area bounds for {crop_name}: minimum area ({applied_min:.4f} ha) "
+            f"exceeds maximum feasible/farm area ({applied_max:.4f} ha)."
+        )
+        return FarmAllocationResponse(
+            allocation_engine_version=self.ENGINE_VERSION,
+            solver_method=SolverMethod.NOT_INVOKED,
+            solver_status=SolverStatus.INFEASIBLE,
+            solver_message=msg,
+            solver_runtime_ms=0.0,
+            uses_binary_variables=False,
+            is_conditional_scenario=is_conditional_scenario,
+            objective_value_inr=None,
+            farm_area_ha=round(farm_area_ha, 6),
+            allocated_area_ha=0.0,
+            unused_area_ha=round(farm_area_ha, 6),
+            total_cultivation_cost_inr=0.0,
+            total_irrigation_water_m3=None,
+            water_optimization_available=(water_spec is not None),
+            budget_optimization_enforced=(budget_spec is not None),
+            crop_allocations=[],
+            excluded_crops=excluded_crops,
+            conditional_crops_separated=conditional_crops_separated,
+            enforced_constraints=[],
+            omitted_constraints=[],
+            independent_validation=None,
+            scenario_return_summary=None,
+            sensitivity_analysis=None,
+            missing_inputs=[],
+            warnings=list(dict.fromkeys(warnings + [msg])),
+            allocation_summary=f"Allocation rejected ({SolverStatus.INFEASIBLE.value}): {msg}",
+            data_provenance={},
         )
 
     def _insufficient_response(
