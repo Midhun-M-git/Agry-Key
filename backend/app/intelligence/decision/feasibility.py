@@ -1,24 +1,40 @@
-"""Deterministic Crop Feasibility Engine (Milestone 2).
+"""Deterministic Crop Feasibility Engine (Milestone 2 — Reviewed & Corrected).
 
-Evaluates hard agronomic/resource constraints separately from soft suitability
-preferences and missing data, reusing AgriculturalDataService, CropSuitabilityService,
-and CultivationCostService without duplicating their logic.
+Evaluates hard agronomic/resource constraints separately from soft preferences,
+material uncertainties, and missing evidence.
+
+Key scientific safeguards:
+- Separates total crop water demand, effective rainfall, soil moisture contribution,
+  actual irrigation requirement, and available farm irrigation water.
+- Never assumes total crop water demand equals irrigation requirement when effective
+  rainfall is unknown, and never treats missing water as zero.
+- Separates current weather snapshots from seasonal climate normals and crop-cycle forecasts;
+  a single current weather reading never rejects an entire season.
+- Separates recommended plot size from verified minimum viable area; recommendations do not
+  trigger biological infeasibility.
+- Requires verified evidence across material constraints before returning FEASIBLE.
 """
 
-from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
+from app.intelligence.constants import DataQuality
 from app.intelligence.decision.catalog_adapter import CropCatalogAdapter, crop_catalog_adapter
 from app.intelligence.decision.models import (
+    ClimateObservationScope,
+    ClimateWindowInput,
     ConstraintCategory,
     ConstraintEvaluation,
     Crop,
     CropFeasibilityResult,
     FarmProfileSpec,
     FeasibilityStatus,
+    MissingDataStatus,
+    ProvenanceObservation,
+    WaterBalanceBreakdown,
+    missing_observation,
 )
-from app.intelligence.decision.units import CanonicalUnit
+from app.intelligence.decision.units import CanonicalUnit, millimetres_to_m3_per_ha
 from app.services.agricultural_data_service import AgriculturalDataService, agricultural_data_service
 from app.services.crop_suitability_service import CropSuitabilityService, crop_suitability_service
 from app.services.cultivation_cost_service import CultivationCostService, cultivation_cost_service
@@ -27,7 +43,7 @@ from app.services.cultivation_cost_service import CultivationCostService, cultiv
 class CropFeasibilityEngine:
     """Deterministic constraint evaluator returning FEASIBLE / CONDITIONALLY_FEASIBLE / INFEASIBLE / INSUFFICIENT_DATA."""
 
-    ENGINE_VERSION = "feasibility-v1.0"
+    ENGINE_VERSION = "feasibility-v1.1"
     MIN_REQUIRED_AGRONOMIC_CHECKS = 2
 
     def __init__(
@@ -43,17 +59,69 @@ class CropFeasibilityEngine:
         self.suitability_service = suitability_service or crop_suitability_service
         self.cost_service = cost_service or cultivation_cost_service
 
+    @staticmethod
+    def _resolve_climate_sources(
+        farm: FarmProfileSpec,
+        context: Dict[str, Any],
+    ) -> Tuple[Optional[ClimateWindowInput], Optional[ClimateWindowInput]]:
+        """Separates growing-period climate evidence (normal/forecast) from snapshot weather."""
+        seasonal_window = farm.crop_cycle_forecast or farm.seasonal_climate_normal
+        current_window = farm.current_weather
+
+        # Check legacy unscoped fields with explicit scope if provided
+        if seasonal_window is None and farm.climate_observation_scope in (
+            ClimateObservationScope.HISTORICAL_SEASONAL_NORMAL,
+            ClimateObservationScope.CROP_CYCLE_FORECAST,
+        ):
+            if farm.temperature_c is not None or farm.rainfall_mm is not None:
+                seasonal_window = ClimateWindowInput(
+                    scope=farm.climate_observation_scope,
+                    temperature_c=farm.temperature_c,
+                    rainfall_mm=farm.rainfall_mm,
+                    humidity_pct=farm.humidity_pct,
+                    source="Farmer / Caller Seasonal Climate Input",
+                )
+
+        if current_window is None and farm.climate_observation_scope in (
+            None,
+            ClimateObservationScope.CURRENT_WEATHER,
+            ClimateObservationScope.UNSPECIFIED,
+        ):
+            if farm.temperature_c is not None or farm.rainfall_mm is not None:
+                current_window = ClimateWindowInput(
+                    scope=farm.climate_observation_scope or ClimateObservationScope.CURRENT_WEATHER,
+                    temperature_c=farm.temperature_c,
+                    rainfall_mm=farm.rainfall_mm,
+                    humidity_pct=farm.humidity_pct,
+                    source="Unscoped / Current Weather Input",
+                )
+
+        # If DB historical weather observations filled context (and farm did not supply seasonal normal), treat as historical sample, NOT full-season normal
+        if current_window is None and seasonal_window is None:
+            ctx_temp = context.get("temperature_c")
+            ctx_rain = context.get("rainfall_mm")
+            if ctx_temp is not None or ctx_rain is not None:
+                current_window = ClimateWindowInput(
+                    scope=ClimateObservationScope.UNSPECIFIED,
+                    temperature_c=ctx_temp,
+                    rainfall_mm=ctx_rain,
+                    humidity_pct=context.get("humidity_pct"),
+                    source="DB Historical Weather Sample (partial period)",
+                )
+
+        return seasonal_window, current_window
+
     def evaluate_crop(
         self,
         *,
         crop_name: str,
         farm: FarmProfileSpec,
         cost_per_ha_inr: Optional[float] = None,
-        min_area_override_ha: Optional[float] = None,
+        min_viable_area_override_ha: Optional[float] = None,
         allow_scale_of_finance_estimates: bool = False,
         db: Optional[Session] = None,
     ) -> CropFeasibilityResult:
-        """Evaluates hard constraints, conditional preferences, resource bounds, and evidence gaps for one crop."""
+        """Evaluates hard constraints, conditional preferences, water balance, and material gaps."""
         crop: Optional[Crop] = self.catalog_adapter.to_canonical_crop(
             crop_name,
             state=farm.state,
@@ -73,8 +141,20 @@ class CropFeasibilityEngine:
 
         area_ha = farm.land.total_available_ha.value
         irrig_avail = farm.water.irrigation_available.value
-        avail_water_m3 = farm.water.available_water_m3.value
+        avail_irrig_water_m3 = farm.water.available_water_m3.value
         avail_budget_inr = farm.budget.available_budget_inr.value
+
+        seasonal_climate, snapshot_climate = self._resolve_climate_sources(farm, {})
+        primary_temp_for_suit = (
+            seasonal_climate.temperature_c
+            if seasonal_climate and seasonal_climate.temperature_c is not None
+            else (snapshot_climate.temperature_c if snapshot_climate else farm.temperature_c)
+        )
+        primary_rain_for_suit = (
+            seasonal_climate.rainfall_mm
+            if seasonal_climate and seasonal_climate.rainfall_mm is not None
+            else (snapshot_climate.rainfall_mm if snapshot_climate else farm.rainfall_mm)
+        )
 
         context = self.data_service.resolve_environmental_context(
             state=farm.state,
@@ -90,14 +170,16 @@ class CropFeasibilityEngine:
             drainage=farm.drainage,
             irrigation_available=irrig_avail,
             water_source=farm.water.water_source,
-            rainfall_mm=farm.rainfall_mm,
-            temperature_c=farm.temperature_c,
+            rainfall_mm=primary_rain_for_suit,
+            temperature_c=primary_temp_for_suit,
             humidity_pct=farm.humidity_pct,
             area_ha=area_ha,
             farmer_profile_id=farm.farmer_profile_id,
             use_regional_soil_estimate=farm.use_regional_soil_estimate,
             db=db,
         )
+        # Re-resolve climate after DB weather context lookup if needed
+        seasonal_climate, snapshot_climate = self._resolve_climate_sources(farm, context)
         suit_res = self.suitability_service.evaluate_crop(crop.crop_name, context=context, db=db)
 
         req = crop.agronomic_requirements
@@ -107,6 +189,7 @@ class CropFeasibilityEngine:
         hard_failures: List[ConstraintEvaluation] = []
         conditionals: List[ConstraintEvaluation] = []
         passed: List[ConstraintEvaluation] = []
+        unknowns: List[ConstraintEvaluation] = []
         missing_inputs: List[str] = list(suit_res.get("missing_inputs", []))
         core_checks_observed = 0
         feasible_max_area: Optional[float] = area_ha
@@ -118,6 +201,19 @@ class CropFeasibilityEngine:
                 conditionals.append(ev)
             elif ev.outcome == "PASS":
                 passed.append(ev)
+            else:
+                unknowns.append(ev)
+
+        def record_unknown(name: str, reason: str, unit: Optional[str] = None, source: Optional[str] = None) -> None:
+            missing_inputs.append(name)
+            record(ConstraintEvaluation(
+                constraint_name=name,
+                category=ConstraintCategory.MISSING_EVIDENCE,
+                outcome="UNKNOWN",
+                reason=reason,
+                unit=unit,
+                source=source,
+            ))
 
         # 1. Regional applicability
         db_bench = self.data_service.get_db_yield_and_suitability_benchmarks(
@@ -152,7 +248,13 @@ class CropFeasibilityEngine:
 
         # 2. Growing season & planting window
         season = context.get("season")
-        if season is not None:
+        if season is None:
+            record_unknown(
+                "growing_season",
+                f"Growing season not specified; cannot verify seasonal fit for {crop.crop_name}.",
+                source="KAU Package of Practices",
+            )
+        else:
             core_checks_observed += 1
             if season in req.suitable_seasons:
                 record(ConstraintEvaluation(
@@ -222,9 +324,11 @@ class CropFeasibilityEngine:
                         source="KAU Package of Practices",
                     ))
 
-        # 3. Soil type compatibility (hard outside preferred + tolerable; soft on tolerable)
+        # 3. Soil type compatibility
         soil_type = context.get("soil_type")
-        if soil_type is not None:
+        if soil_type is None:
+            record_unknown("soil_type", "Soil type not provided; field soil verification required.")
+        else:
             core_checks_observed += 1
             if soil_type in soil_spec.preferred_soils:
                 record(ConstraintEvaluation(
@@ -260,9 +364,16 @@ class CropFeasibilityEngine:
                     source=soil_spec.source,
                 ))
 
-        # 4. Soil pH compatibility (missing pH must NEVER reject)
+        # 4. Soil pH compatibility (missing pH NEVER rejects)
         soil_ph = context.get("soil_ph")
-        if soil_ph is not None:
+        if soil_ph is None:
+            record_unknown(
+                "soil_ph",
+                f"Soil pH is unknown; {crop.crop_name} requires lab/SHC pH check ({soil_spec.ph_optimal[0]:.1f}-{soil_spec.ph_optimal[1]:.1f} optimal).",
+                unit=CanonicalUnit.PH.value,
+                source=soil_spec.source,
+            )
+        else:
             core_checks_observed += 1
             tol_lo, tol_hi = soil_spec.ph_tolerable
             opt_lo, opt_hi = soil_spec.ph_optimal
@@ -308,7 +419,9 @@ class CropFeasibilityEngine:
 
         # 5. Drainage compatibility
         drainage = context.get("drainage")
-        if drainage is not None:
+        if drainage is None:
+            record_unknown("drainage", f"Field drainage class unknown; {crop.crop_name} prefers {soil_spec.drainage_preference}.")
+        else:
             core_checks_observed += 1
             if soil_spec.drainage_preference == "WELL_DRAINED" and drainage in ("WATERLOGGED", "POOR"):
                 if crop.crop_id == "ginger" or drainage == "WATERLOGGED":
@@ -365,9 +478,84 @@ class CropFeasibilityEngine:
                     source=soil_spec.source,
                 ))
 
-        # 6. Irrigation requirement & Volumetric water constraint (m3)
+        # 6. Minimum viable area vs Recommended area vs Farmer preference
+        verified_min_viable = (
+            min_viable_area_override_ha
+            if min_viable_area_override_ha is not None
+            else (
+                req.min_viable_area_ha.value
+                if req.min_viable_area_ha.is_available
+                else None
+            )
+        )
+        recommended_area = (
+            req.recommended_min_area_ha.value
+            if req.recommended_min_area_ha.is_available
+            else None
+        )
+        if area_ha is not None:
+            if verified_min_viable is not None and area_ha < verified_min_viable:
+                record(ConstraintEvaluation(
+                    constraint_name="min_viable_area_ha",
+                    category=ConstraintCategory.RESOURCE_LIMIT,
+                    outcome="FAIL",
+                    reason=(
+                        f"Available land ({area_ha:.3f} ha) is below verified minimum viable area "
+                        f"({verified_min_viable:.3f} ha) for {crop.crop_name}."
+                    ),
+                    observed_value=area_ha,
+                    threshold=verified_min_viable,
+                    unit=CanonicalUnit.HECTARE.value,
+                    source="Verified Operational / Agronomic Minimum",
+                ))
+            elif farm.land.farmer_min_viable_area_ha is not None and area_ha < farm.land.farmer_min_viable_area_ha:
+                record(ConstraintEvaluation(
+                    constraint_name="farmer_min_viable_area_ha",
+                    category=ConstraintCategory.RESOURCE_LIMIT,
+                    outcome="FAIL",
+                    reason=(
+                        f"Available land ({area_ha:.3f} ha) is below farmer minimum required plot size "
+                        f"({farm.land.farmer_min_viable_area_ha:.3f} ha)."
+                    ),
+                    observed_value=area_ha,
+                    threshold=farm.land.farmer_min_viable_area_ha,
+                    unit=CanonicalUnit.HECTARE.value,
+                    source="Farmer Land Preference",
+                ))
+            elif recommended_area is not None and area_ha < recommended_area:
+                record(ConstraintEvaluation(
+                    constraint_name="recommended_plot_area_ha",
+                    category=ConstraintCategory.SOFT_PREFERENCE,
+                    outcome="CONDITIONAL",
+                    reason=(
+                        f"Available land ({area_ha:.3f} ha) is smaller than typical commercial field-plot recommendation "
+                        f"({recommended_area:.3f} ha); feasible for homestead/micro-plot scale, not biologically infeasible."
+                    ),
+                    observed_value=area_ha,
+                    threshold=recommended_area,
+                    unit=CanonicalUnit.HECTARE.value,
+                    source=req.recommended_min_area_ha.source,
+                ))
+            else:
+                record(ConstraintEvaluation(
+                    constraint_name="land_availability_ha",
+                    category=ConstraintCategory.RESOURCE_LIMIT,
+                    outcome="PASS",
+                    reason=f"Available land ({area_ha:.3f} ha) satisfies plot scale guidelines.",
+                    observed_value=area_ha,
+                    threshold=verified_min_viable or recommended_area,
+                    unit=CanonicalUnit.HECTARE.value,
+                    source="LandAvailability",
+                ))
+
+        # 7. Irrigation capability & Separated Water Balance (Demand vs Effective Rainfall vs Net Irrigation Need vs Supply)
         resolved_irrig = context.get("irrigation_available")
-        if resolved_irrig is not None:
+        if resolved_irrig is None:
+            record_unknown(
+                "irrigation_available",
+                f"Farm irrigation capability is unknown (essential={water_spec.irrigation_essential} for {crop.crop_name}).",
+            )
+        else:
             if context.get("drainage") is None:
                 core_checks_observed += 1
             if water_spec.irrigation_essential and not resolved_irrig:
@@ -388,180 +576,339 @@ class CropFeasibilityEngine:
                     constraint_name="irrigation_essential",
                     category=ConstraintCategory.HARD_CONSTRAINT,
                     outcome="PASS",
-                    reason=(
-                        f"Irrigation availability ({resolved_irrig}) satisfies {crop.crop_name} requirement."
-                    ),
+                    reason=f"Irrigation capability ({resolved_irrig}) meets {crop.crop_name} baseline requirement.",
                     observed_value=resolved_irrig,
                     threshold=water_spec.irrigation_essential,
                     source="KAU Package of Practices",
                 ))
 
-        # Volumetric water check ONLY when crop volumetric requirement is verified AND farm water budget provided
-        min_area = min_area_override_ha if min_area_override_ha is not None else req.min_recommended_area_ha
-        crop_water_per_ha = (
-            water_spec.water_requirement_m3_per_ha.value
-            if water_spec.water_requirement_m3_per_ha.is_available
-            else water_spec.min_water_m3_per_ha
-        )
-        if crop_water_per_ha is None:
-            missing_inputs.append("crop_water_m3_per_ha")
-        if avail_water_m3 is None:
-            missing_inputs.append("available_water_m3")
-
-        if crop_water_per_ha is not None and avail_water_m3 is not None:
-            water_basis = (
-                "verified point demand"
-                if water_spec.water_requirement_m3_per_ha.is_available
-                else "minimum documented KAU lower bound"
+        # Construct transparent WaterBalanceBreakdown
+        if water_spec.total_crop_water_demand_m3_per_ha.is_available:
+            demand_obs = water_spec.total_crop_water_demand_m3_per_ha
+            demand_val: Optional[float] = demand_obs.value
+            demand_basis = "verified crop water demand"
+        elif water_spec.min_total_water_m3_per_ha is not None:
+            demand_obs = water_spec.min_water_range_observation or missing_observation(
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA,
+                missing_status=MissingDataStatus.UNVERIFIED_IN_LITERATURE,
             )
-            min_required_water = min_area * crop_water_per_ha
-            max_water_area = round(avail_water_m3 / crop_water_per_ha, 4) if crop_water_per_ha > 0 else None
-            if avail_water_m3 < min_required_water:
+            demand_val = water_spec.min_total_water_m3_per_ha
+            demand_basis = "documented KAU minimum crop water demand lower bound"
+        else:
+            demand_obs = water_spec.total_crop_water_demand_m3_per_ha
+            demand_val = None
+            demand_basis = "unverified"
+
+        eff_rain_obs = farm.water.effective_rainfall_m3_per_ha
+        # Derive effective rainfall ONLY when farmer/seasonal source provides it; never treat seasonal total as 100% effective or None as 0
+        soil_moist_obs = farm.water.soil_moisture_contribution_m3_per_ha
+
+        if demand_val is not None and eff_rain_obs.is_available and eff_rain_obs.value is not None:
+            sm_val = soil_moist_obs.value if (soil_moist_obs.is_available and soil_moist_obs.value is not None) else 0.0
+            net_irrig_val = round(max(0.0, demand_val - eff_rain_obs.value - sm_val), 2)
+            conv_note = (
+                f"net_irrigation = max(0, {demand_val:.1f} [{demand_basis}] - "
+                f"{eff_rain_obs.value:.1f} [effective rainfall]"
+                + (f" - {sm_val:.1f} [soil moisture]" if soil_moist_obs.is_available else " (soil moisture not provided/0 offset)")
+                + ")"
+            )
+            net_irrig_obs = ProvenanceObservation[float](
+                value=net_irrig_val,
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                source="Derived Water Balance (Crop Demand - Effective Rainfall - Soil Moisture)",
+                region=f"{context['district']}, {context['state']}",
+                applicable_season=season,
+                data_quality=DataQuality.ESTIMATED,
+                missing_status=MissingDataStatus.AVAILABLE,
+                conversion_method=conv_note,
+                notes=conv_note,
+            )
+        else:
+            gap_parts = []
+            if demand_val is None:
+                gap_parts.append("total_crop_water_demand_m3_per_ha")
+            if not eff_rain_obs.is_available:
+                gap_parts.append("effective_rainfall_m3_per_ha")
+            net_irrig_obs = missing_observation(
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA,
+                missing_status=MissingDataStatus.NOT_PROVIDED if demand_val is not None else MissingDataStatus.UNVERIFIED_IN_LITERATURE,
+                notes=(
+                    f"Cannot compute actual irrigation requirement because {' and '.join(gap_parts)} "
+                    "is unavailable. Total crop water demand is NOT assumed equal to irrigation requirement."
+                ),
+            )
+
+        water_balance = WaterBalanceBreakdown(
+            total_crop_water_demand_m3_per_ha=demand_obs,
+            effective_rainfall_m3_per_ha=eff_rain_obs,
+            soil_moisture_contribution_m3_per_ha=soil_moist_obs,
+            actual_irrigation_requirement_m3_per_ha=net_irrig_obs,
+            available_irrigation_water_m3=farm.water.available_water_m3,
+            gross_zero_rain_upper_bound_m3_per_ha=demand_val,
+            calculation_notes=net_irrig_obs.notes,
+        )
+
+        # Evaluate volumetric irrigation feasibility cleanly
+        if demand_val is None:
+            record_unknown(
+                "total_crop_water_demand_m3_per_ha",
+                f"Total volumetric crop water demand (m3/ha) is unverified for {crop.crop_name}; not assumed to be zero.",
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                source=water_spec.total_crop_water_demand_m3_per_ha.source,
+            )
+        if not eff_rain_obs.is_available:
+            record_unknown(
+                "effective_rainfall_m3_per_ha",
+                "Effective seasonal rainfall (m3/ha) is unavailable; actual irrigation requirement cannot be derived from total crop water demand.",
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+            )
+        if avail_irrig_water_m3 is None and (resolved_irrig is True or water_spec.irrigation_essential):
+            record_unknown(
+                "available_irrigation_water_m3",
+                "Farm available irrigation water volume (m3) not provided.",
+                unit=CanonicalUnit.CUBIC_METRE.value,
+            )
+
+        hard_min_area_for_res = verified_min_viable or farm.land.farmer_min_viable_area_ha
+        if net_irrig_obs.is_available and net_irrig_obs.value == 0.0:
+            record(ConstraintEvaluation(
+                constraint_name="actual_irrigation_water_balance",
+                category=ConstraintCategory.RESOURCE_LIMIT,
+                outcome="PASS",
+                reason="Effective rainfall and soil moisture fully satisfy crop water demand (0 m3/ha net irrigation required).",
+                observed_value=avail_irrig_water_m3 or 0.0,
+                threshold=0.0,
+                unit=CanonicalUnit.CUBIC_METRE.value,
+                source=net_irrig_obs.source,
+            ))
+        elif net_irrig_obs.is_available and net_irrig_obs.value is not None and avail_irrig_water_m3 is not None:
+            net_req = net_irrig_obs.value
+            max_irrig_area = round(avail_irrig_water_m3 / net_req, 4)
+            if avail_irrig_water_m3 <= 0 or (hard_min_area_for_res is not None and avail_irrig_water_m3 < hard_min_area_for_res * net_req):
+                min_water_req = (hard_min_area_for_res * net_req) if hard_min_area_for_res else net_req
                 record(ConstraintEvaluation(
-                    constraint_name="volumetric_water_budget",
+                    constraint_name="actual_irrigation_water_balance",
                     category=ConstraintCategory.RESOURCE_LIMIT,
                     outcome="FAIL",
                     reason=(
-                        f"Available water ({avail_water_m3:.1f} m3) is below minimum viable plot requirement "
-                        f"({min_required_water:.1f} m3 for {min_area:.2f} ha using {water_basis} "
-                        f"{crop_water_per_ha:.0f} m3/ha)."
+                        f"Available farm irrigation water ({avail_irrig_water_m3:.1f} m3) cannot meet minimum "
+                        f"net irrigation requirement ({net_req:.1f} m3/ha; min needed {min_water_req:.1f} m3)."
                     ),
-                    observed_value=avail_water_m3,
-                    threshold=round(min_required_water, 2),
+                    observed_value=avail_irrig_water_m3,
+                    threshold=round(min_water_req, 2),
                     unit=CanonicalUnit.CUBIC_METRE.value,
-                    source=water_spec.water_requirement_m3_per_ha.source or "KAU Package of Practices",
+                    source=net_irrig_obs.source,
                 ))
-            elif area_ha is not None and avail_water_m3 < area_ha * crop_water_per_ha:
-                if max_water_area is not None and feasible_max_area is not None:
-                    feasible_max_area = min(feasible_max_area, max_water_area)
+            elif area_ha is not None and avail_irrig_water_m3 < area_ha * net_req:
+                if feasible_max_area is not None:
+                    feasible_max_area = min(feasible_max_area, max_irrig_area)
                 record(ConstraintEvaluation(
-                    constraint_name="volumetric_water_budget",
+                    constraint_name="actual_irrigation_water_balance",
                     category=ConstraintCategory.RESOURCE_LIMIT,
                     outcome="CONDITIONAL",
                     reason=(
-                        f"Available water ({avail_water_m3:.1f} m3) covers up to {max_water_area:.2f} ha of "
-                        f"{crop.crop_name} (based on {water_basis} {crop_water_per_ha:.0f} m3/ha), below total "
-                        f"land {area_ha:.2f} ha."
+                        f"Available irrigation water ({avail_irrig_water_m3:.1f} m3) covers net irrigation for up to "
+                        f"{max_irrig_area:.2f} ha ({net_req:.1f} m3/ha after effective rainfall), below full {area_ha:.2f} ha."
                     ),
-                    observed_value=avail_water_m3,
-                    threshold=round(area_ha * crop_water_per_ha, 2),
+                    observed_value=avail_irrig_water_m3,
+                    threshold=round(area_ha * net_req, 2),
                     unit=CanonicalUnit.CUBIC_METRE.value,
-                    source=water_spec.water_requirement_m3_per_ha.source or "KAU Package of Practices",
+                    source=net_irrig_obs.source,
                 ))
             else:
                 record(ConstraintEvaluation(
-                    constraint_name="volumetric_water_budget",
+                    constraint_name="actual_irrigation_water_balance",
                     category=ConstraintCategory.RESOURCE_LIMIT,
                     outcome="PASS",
-                    reason=f"Available water ({avail_water_m3:.1f} m3) is sufficient using {water_basis}.",
-                    observed_value=avail_water_m3,
-                    threshold=round((area_ha or min_area) * crop_water_per_ha, 2),
+                    reason=(
+                        f"Available irrigation water ({avail_irrig_water_m3:.1f} m3) covers full net irrigation "
+                        f"requirement ({round((area_ha or 1.0) * net_req, 1)} m3)."
+                    ),
+                    observed_value=avail_irrig_water_m3,
+                    threshold=round((area_ha or 1.0) * net_req, 2),
                     unit=CanonicalUnit.CUBIC_METRE.value,
-                    source=water_spec.water_requirement_m3_per_ha.source or "KAU Package of Practices",
+                    source=net_irrig_obs.source,
                 ))
+        elif demand_val is not None and not eff_rain_obs.is_available and avail_irrig_water_m3 is not None:
+            # Never reject based on unadjusted gross crop demand when effective rainfall is unknown
+            max_zero_rain_area = round(avail_irrig_water_m3 / demand_val, 4) if demand_val > 0 else None
+            record(ConstraintEvaluation(
+                constraint_name="actual_irrigation_water_balance",
+                category=ConstraintCategory.MISSING_EVIDENCE,
+                outcome="CONDITIONAL",
+                reason=(
+                    f"Effective rainfall is unknown so net irrigation requirement is unverified; even under a zero-rain "
+                    f"gross upper bound ({demand_val:.0f} m3/ha), {avail_irrig_water_m3:.1f} m3 would supply {max_zero_rain_area:.2f} ha, "
+                    "and actual feasibility depends on seasonal rainfall."
+                ),
+                observed_value=avail_irrig_water_m3,
+                unit=CanonicalUnit.CUBIC_METRE.value,
+                source=demand_obs.source,
+            ))
 
-        # 7. Temperature & Rainfall climate checks
-        temp = context.get("temperature_c")
-        if temp is not None:
+        # 8. Climate feasibility — separate growing-period evidence vs snapshot current weather
+        has_seasonal_temp = seasonal_climate is not None and seasonal_climate.temperature_c is not None
+        has_seasonal_rain = seasonal_climate is not None and seasonal_climate.rainfall_mm is not None
+
+        if has_seasonal_temp:
             core_checks_observed += 1
+            t_val = seasonal_climate.temperature_c
             t_tol_lo, t_tol_hi = req.temp_tolerable_c
             t_opt_lo, t_opt_hi = req.temp_optimal_c
-            if temp < t_tol_lo or temp > t_tol_hi:
+            scope_lbl = seasonal_climate.scope.value
+            if t_val < t_tol_lo or t_val > t_tol_hi:
                 record(ConstraintEvaluation(
-                    constraint_name="temperature_c",
+                    constraint_name="seasonal_temperature_c",
                     category=ConstraintCategory.HARD_CONSTRAINT,
                     outcome="FAIL",
-                    reason=f"Temperature {temp:.1f}°C is outside tolerable range ({t_tol_lo:.0f}-{t_tol_hi:.0f}°C).",
-                    observed_value=temp,
+                    reason=(
+                        f"{scope_lbl} temperature {t_val:.1f}°C is outside crop tolerable growing-period range "
+                        f"({t_tol_lo:.0f}-{t_tol_hi:.0f}°C) for {crop.crop_name}."
+                    ),
+                    observed_value=t_val,
                     threshold=[t_tol_lo, t_tol_hi],
                     unit=CanonicalUnit.CELSIUS.value,
-                    source="KAU / IMD Normals",
+                    source=seasonal_climate.source or scope_lbl,
                 ))
-            elif t_opt_lo <= temp <= t_opt_hi:
+            elif t_opt_lo <= t_val <= t_opt_hi:
                 record(ConstraintEvaluation(
-                    constraint_name="temperature_c",
+                    constraint_name="seasonal_temperature_c",
                     category=ConstraintCategory.HARD_CONSTRAINT,
                     outcome="PASS",
-                    reason=f"Temperature {temp:.1f}°C fits optimal band ({t_opt_lo:.0f}-{t_opt_hi:.0f}°C).",
-                    observed_value=temp,
+                    reason=f"{scope_lbl} temperature {t_val:.1f}°C matches optimal band ({t_opt_lo:.0f}-{t_opt_hi:.0f}°C).",
+                    observed_value=t_val,
                     threshold=[t_opt_lo, t_opt_hi],
                     unit=CanonicalUnit.CELSIUS.value,
-                    source="KAU / IMD Normals",
+                    source=seasonal_climate.source or scope_lbl,
                 ))
             else:
                 record(ConstraintEvaluation(
-                    constraint_name="temperature_c",
+                    constraint_name="seasonal_temperature_c",
                     category=ConstraintCategory.SOFT_PREFERENCE,
                     outcome="CONDITIONAL",
                     reason=(
-                        f"Temperature {temp:.1f}°C is outside optimal ({t_opt_lo:.0f}-{t_opt_hi:.0f}°C) "
-                        f"but within tolerable limits ({t_tol_lo:.0f}-{t_tol_hi:.0f}°C); thermal/mulching care advised."
+                        f"{scope_lbl} temperature {t_val:.1f}°C is outside optimal ({t_opt_lo:.0f}-{t_opt_hi:.0f}°C) "
+                        f"but within tolerable limits ({t_tol_lo:.0f}-{t_tol_hi:.0f}°C)."
                     ),
-                    observed_value=temp,
+                    observed_value=t_val,
                     threshold=[t_opt_lo, t_opt_hi],
                     unit=CanonicalUnit.CELSIUS.value,
-                    source="KAU / IMD Normals",
+                    source=seasonal_climate.source or scope_lbl,
                 ))
+        else:
+            record_unknown(
+                "seasonal_climate_temperature_c",
+                "Seasonal climate normal or crop-cycle temperature forecast is unavailable.",
+                unit=CanonicalUnit.CELSIUS.value,
+            )
+            if snapshot_climate is not None and snapshot_climate.temperature_c is not None:
+                core_checks_observed += 1
+                s_temp = snapshot_climate.temperature_c
+                t_tol_lo, t_tol_hi = req.temp_tolerable_c
+                if s_temp < t_tol_lo or s_temp > t_tol_hi:
+                    record(ConstraintEvaluation(
+                        constraint_name="current_weather_temperature_c",
+                        category=ConstraintCategory.SOFT_PREFERENCE,
+                        outcome="CONDITIONAL",
+                        reason=(
+                            f"Current weather reading ({s_temp:.1f}°C) is outside crop tolerable limits ({t_tol_lo:.0f}-{t_tol_hi:.0f}°C), "
+                            "but a single snapshot reading does not reject a full growing season; check seasonal normals."
+                        ),
+                        observed_value=s_temp,
+                        threshold=[t_tol_lo, t_tol_hi],
+                        unit=CanonicalUnit.CELSIUS.value,
+                        source=snapshot_climate.source or snapshot_climate.scope.value,
+                    ))
 
-        rainfall = context.get("rainfall_mm")
-        if rainfall is not None:
+        if has_seasonal_rain:
             core_checks_observed += 1
+            r_val = seasonal_climate.rainfall_mm
             r_tol_lo, r_tol_hi = water_spec.rainfall_tolerable_mm
             r_opt_lo, r_opt_hi = water_spec.rainfall_optimal_mm
-            if rainfall < r_tol_lo and resolved_irrig is False:
+            scope_lbl = seasonal_climate.scope.value
+            if r_val < r_tol_lo and resolved_irrig is False:
                 record(ConstraintEvaluation(
-                    constraint_name="rainfall_mm",
+                    constraint_name="seasonal_rainfall_mm",
                     category=ConstraintCategory.HARD_CONSTRAINT,
                     outcome="FAIL",
                     reason=(
-                        f"Rainfed rainfall ({rainfall:.0f} mm) is below tolerable minimum ({r_tol_lo:.0f} mm) "
-                        f"without irrigation for {crop.crop_name}."
+                        f"Rainfed {scope_lbl} rainfall ({r_val:.0f} mm) is below tolerable crop minimum "
+                        f"({r_tol_lo:.0f} mm) without irrigation for {crop.crop_name}."
                     ),
-                    observed_value=rainfall,
+                    observed_value=r_val,
                     threshold=r_tol_lo,
                     unit=CanonicalUnit.MILLIMETRES.value,
-                    source="KAU / IMD",
+                    source=seasonal_climate.source or scope_lbl,
                 ))
-            elif rainfall > r_tol_hi and soil_spec.drainage_preference == "WELL_DRAINED":
+            elif r_val > r_tol_hi and soil_spec.drainage_preference == "WELL_DRAINED":
                 record(ConstraintEvaluation(
-                    constraint_name="rainfall_mm",
+                    constraint_name="seasonal_rainfall_mm",
                     category=ConstraintCategory.SOFT_PREFERENCE,
                     outcome="CONDITIONAL",
                     reason=(
-                        f"Heavy rainfall ({rainfall:.0f} mm) exceeds {crop.crop_name} tolerable upper limit "
-                        f"({r_tol_hi:.0f} mm); strict surface drainage required."
+                        f"Heavy {scope_lbl} rainfall ({r_val:.0f} mm) exceeds upper tolerable ({r_tol_hi:.0f} mm); "
+                        "strict surface drainage required."
                     ),
-                    observed_value=rainfall,
+                    observed_value=r_val,
                     threshold=[r_opt_lo, r_opt_hi],
                     unit=CanonicalUnit.MILLIMETRES.value,
-                    source="KAU / IMD",
+                    source=seasonal_climate.source or scope_lbl,
                 ))
-            elif rainfall < r_opt_lo or rainfall > r_opt_hi:
+            elif r_val < r_opt_lo or r_val > r_opt_hi:
                 record(ConstraintEvaluation(
-                    constraint_name="rainfall_mm",
+                    constraint_name="seasonal_rainfall_mm",
                     category=ConstraintCategory.SOFT_PREFERENCE,
                     outcome="CONDITIONAL",
-                    reason=f"Rainfall ({rainfall:.0f} mm) is outside optimal ({r_opt_lo:.0f}-{r_opt_hi:.0f} mm); moisture management advised.",
-                    observed_value=rainfall,
+                    reason=f"{scope_lbl} rainfall ({r_val:.0f} mm) is outside optimal ({r_opt_lo:.0f}-{r_opt_hi:.0f} mm); moisture management advised.",
+                    observed_value=r_val,
                     threshold=[r_opt_lo, r_opt_hi],
                     unit=CanonicalUnit.MILLIMETRES.value,
-                    source="KAU / IMD",
+                    source=seasonal_climate.source or scope_lbl,
                 ))
             else:
                 record(ConstraintEvaluation(
-                    constraint_name="rainfall_mm",
+                    constraint_name="seasonal_rainfall_mm",
                     category=ConstraintCategory.SOFT_PREFERENCE,
                     outcome="PASS",
-                    reason=f"Rainfall ({rainfall:.0f} mm) matches optimal band ({r_opt_lo:.0f}-{r_opt_hi:.0f} mm).",
-                    observed_value=rainfall,
+                    reason=f"{scope_lbl} rainfall ({r_val:.0f} mm) matches optimal band ({r_opt_lo:.0f}-{r_opt_hi:.0f} mm).",
+                    observed_value=r_val,
                     threshold=[r_opt_lo, r_opt_hi],
                     unit=CanonicalUnit.MILLIMETRES.value,
-                    source="KAU / IMD",
+                    source=seasonal_climate.source or scope_lbl,
                 ))
+        else:
+            record_unknown(
+                "seasonal_climate_rainfall_mm",
+                "Seasonal rainfall normal or crop-cycle rainfall forecast is unavailable.",
+                unit=CanonicalUnit.MILLIMETRES.value,
+            )
+            if snapshot_climate is not None and snapshot_climate.rainfall_mm is not None:
+                core_checks_observed += 1
+                s_rain = snapshot_climate.rainfall_mm
+                r_tol_lo, r_tol_hi = water_spec.rainfall_tolerable_mm
+                if s_rain < r_tol_lo or s_rain > r_tol_hi:
+                    record(ConstraintEvaluation(
+                        constraint_name="current_weather_rainfall_mm",
+                        category=ConstraintCategory.SOFT_PREFERENCE,
+                        outcome="CONDITIONAL",
+                        reason=(
+                            f"Current/short-period rainfall observation ({s_rain:.0f} mm) differs from full-cycle bounds "
+                            f"({r_tol_lo:.0f}-{r_tol_hi:.0f} mm); seasonal totals determine actual rainfed adequacy."
+                        ),
+                        observed_value=s_rain,
+                        threshold=[r_tol_lo, r_tol_hi],
+                        unit=CanonicalUnit.MILLIMETRES.value,
+                        source=snapshot_climate.source or snapshot_climate.scope.value,
+                    ))
 
-        # 8. Cultivation duration constraint (days)
+        # 9. Cultivation duration constraint (days)
         if not req.duration_days.is_available:
-            missing_inputs.append("crop_duration_days")
+            record_unknown(
+                "crop_duration_days",
+                f"Standardized crop duration (days) is unavailable for {crop.crop_name}.",
+                unit=CanonicalUnit.DAYS.value,
+                source=req.duration_days.source,
+            )
         if farm.max_duration_days is not None:
             if req.duration_days_min is None:
                 record(ConstraintEvaluation(
@@ -569,8 +916,8 @@ class CropFeasibilityEngine:
                     category=ConstraintCategory.MISSING_EVIDENCE,
                     outcome="CONDITIONAL",
                     reason=(
-                        f"Farmer time window ({farm.max_duration_days} days) cannot be strictly verified because "
-                        f"{crop.crop_name} lacks a single standardized cycle duration."
+                        f"Farmer time window ({farm.max_duration_days} days) cannot be verified because "
+                        f"{crop.crop_name} lacks a standardized cycle duration."
                     ),
                     observed_value=farm.max_duration_days,
                     unit=CanonicalUnit.DAYS.value,
@@ -619,35 +966,7 @@ class CropFeasibilityEngine:
                     source=req.duration_days.source,
                 ))
 
-        # 9. Land availability (hectares)
-        if area_ha is not None:
-            if area_ha < min_area:
-                record(ConstraintEvaluation(
-                    constraint_name="land_availability_ha",
-                    category=ConstraintCategory.RESOURCE_LIMIT,
-                    outcome="FAIL",
-                    reason=(
-                        f"Available land ({area_ha:.3f} ha) is below minimum recommended plot size "
-                        f"({min_area:.3f} ha) for {crop.crop_name}."
-                    ),
-                    observed_value=area_ha,
-                    threshold=min_area,
-                    unit=CanonicalUnit.HECTARE.value,
-                    source="KAU Agronomic Guidelines",
-                ))
-            else:
-                record(ConstraintEvaluation(
-                    constraint_name="land_availability_ha",
-                    category=ConstraintCategory.RESOURCE_LIMIT,
-                    outcome="PASS",
-                    reason=f"Available land ({area_ha:.3f} ha) meets minimum viable area ({min_area:.3f} ha).",
-                    observed_value=area_ha,
-                    threshold=min_area,
-                    unit=CanonicalUnit.HECTARE.value,
-                    source="KAU Agronomic Guidelines",
-                ))
-
-        # 10. Budget vs verified cultivation cost (INR) — NEVER fabricate or treat missing cost as 0
+        # 10. Budget vs verified cultivation cost (INR) — NEVER treat missing cost as 0
         resolved_cost_per_ha = cost_per_ha_inr
         cost_source_label = "Farmer / Caller Provided Cost" if cost_per_ha_inr is not None else None
         if resolved_cost_per_ha is None and db is not None:
@@ -671,24 +990,29 @@ class CropFeasibilityEngine:
                 cost_source_label = f"CultivationCostService ({cost_res.get('status')})"
 
         if avail_budget_inr is None:
-            missing_inputs.append("available_budget_inr")
+            record_unknown("available_budget_inr", "Available working-capital budget (INR) is unknown.", unit=CanonicalUnit.INR.value)
         if resolved_cost_per_ha is None:
-            missing_inputs.append("cultivation_cost_per_ha_inr")
+            record_unknown(
+                "cultivation_cost_per_ha_inr",
+                f"Verified per-hectare cultivation cost is unavailable for {crop.crop_name}; not assumed to be ₹0.",
+                unit=CanonicalUnit.INR_PER_HA.value,
+            )
 
         if avail_budget_inr is not None and resolved_cost_per_ha is not None and resolved_cost_per_ha > 0:
-            min_budget = min_area * resolved_cost_per_ha
             max_budget_area = round(avail_budget_inr / resolved_cost_per_ha, 4)
-            if avail_budget_inr < min_budget:
+            min_budget_req = (hard_min_area_for_res * resolved_cost_per_ha) if hard_min_area_for_res else None
+            if avail_budget_inr <= 0 or (min_budget_req is not None and avail_budget_inr < min_budget_req):
+                threshold_amt = min_budget_req if min_budget_req is not None else resolved_cost_per_ha
                 record(ConstraintEvaluation(
                     constraint_name="budget_inr",
                     category=ConstraintCategory.RESOURCE_LIMIT,
                     outcome="FAIL",
                     reason=(
-                        f"Available budget (₹{avail_budget_inr:,.2f}) is insufficient for minimum plot area "
-                        f"({min_area:.2f} ha × ₹{resolved_cost_per_ha:,.2f}/ha = ₹{min_budget:,.2f})."
+                        f"Available budget (₹{avail_budget_inr:,.2f}) cannot fund viable cultivation "
+                        f"(minimum required ₹{threshold_amt:,.2f} at ₹{resolved_cost_per_ha:,.2f}/ha)."
                     ),
                     observed_value=avail_budget_inr,
-                    threshold=round(min_budget, 2),
+                    threshold=round(threshold_amt, 2),
                     unit=CanonicalUnit.INR.value,
                     source=cost_source_label,
                 ))
@@ -715,12 +1039,36 @@ class CropFeasibilityEngine:
                     outcome="PASS",
                     reason=f"Budget (₹{avail_budget_inr:,.2f}) covers full cultivation cost.",
                     observed_value=avail_budget_inr,
-                    threshold=round((area_ha or min_area) * resolved_cost_per_ha, 2),
+                    threshold=round((area_ha or 1.0) * resolved_cost_per_ha, 2),
                     unit=CanonicalUnit.INR.value,
                     source=cost_source_label,
                 ))
 
-        # Determine final deterministic feasibility status
+        # 11. Determine final deterministic feasibility status
+        # Any missing material constraint (season, soil, pH, water balance, budget/cost, duration, seasonal climate)
+        # prevents returning an unqualified FEASIBLE verdict.
+        material_unknown_names = {
+            "growing_season",
+            "soil_type",
+            "soil_ph",
+            "drainage",
+            "irrigation_available",
+            "total_crop_water_demand_m3_per_ha",
+            "effective_rainfall_m3_per_ha",
+            "available_irrigation_water_m3",
+            "seasonal_climate_temperature_c",
+            "seasonal_climate_rainfall_mm",
+            "crop_duration_days",
+            "available_budget_inr",
+            "cultivation_cost_per_ha_inr",
+        }
+        # Note: if crop requires NO irrigation (e.g. rainfed groundnut/tapioca) and irrigation_available=False,
+        # missing available_irrigation_water_m3 alone is not an irrigation constraint blocker if seasonal rainfall covers it.
+        active_material_unknowns = [
+            u for u in unknowns if u.constraint_name in material_unknown_names
+        ]
+        # Exclude volumetric demand/eff_rain unknowns ONLY if neither irrigation nor rainfed water balance is relevant? No, water balance is always material.
+
         dedup_missing = list(dict.fromkeys(missing_inputs))
         if hard_failures:
             status = FeasibilityStatus.INFEASIBLE
@@ -730,23 +1078,25 @@ class CropFeasibilityEngine:
             status = FeasibilityStatus.INSUFFICIENT_DATA
             reasons = [
                 f"Insufficient agronomic evidence ({core_checks_observed}/{self.MIN_REQUIRED_AGRONOMIC_CHECKS} "
-                f"core field parameters observed). Provide soil, season, irrigation/drainage, or climate details."
+                "core field parameters observed). Provide soil, season, irrigation/drainage, or climate details."
             ]
-        elif conditionals:
+        elif conditionals or active_material_unknowns:
             status = FeasibilityStatus.CONDITIONALLY_FEASIBLE
-            reasons = [c.reason for c in conditionals]
+            reasons = [c.reason for c in conditionals] + [u.reason for u in active_material_unknowns]
         else:
             status = FeasibilityStatus.FEASIBLE
-            reasons = [p.reason for p in passed] or [f"{crop.crop_name} satisfies all evaluated agronomic constraints."]
+            reasons = [p.reason for p in passed] or [f"{crop.crop_name} satisfies all evaluated material constraints."]
 
         return CropFeasibilityResult(
             crop_id=crop.crop_id,
             crop_name=crop.crop_name,
             status=status,
             feasible_max_area_ha=round(feasible_max_area, 4) if feasible_max_area is not None else None,
+            water_balance=water_balance,
             hard_failures=hard_failures,
             conditional_requirements=conditionals,
             passed_constraints=passed,
+            unknown_constraints=unknowns,
             missing_inputs=dedup_missing,
             reasons=reasons,
             suitability_score=suit_res.get("suitability_score"),

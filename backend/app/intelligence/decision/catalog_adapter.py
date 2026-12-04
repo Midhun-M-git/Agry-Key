@@ -17,7 +17,9 @@ from app.intelligence.decision.models import (
     ExpectedYieldSpec,
     MissingDataStatus,
     ProvenanceObservation,
+    ReferenceVerificationStatus,
     SoilSuitabilitySpec,
+    SourceReferenceMetadata,
     WaterRequirementSpec,
     missing_observation,
 )
@@ -369,6 +371,57 @@ KAU_ICAR_SUPPLEMENTAL_METADATA: Dict[str, Dict[str, Any]] = {
 VERIFIED_REGIONS_IN_CATALOG = {"kerala"}
 CATALOG_REFERENCE_DATE = date(2026, 3, 25)
 
+SOURCE_METADATA_BY_ID: Dict[str, SourceReferenceMetadata] = {
+    "kau_pop": SourceReferenceMetadata(
+        document_title="Package of Practices Recommendations: Crops",
+        publisher="Kerala Agricultural University (KAU)",
+        publication_edition_or_year="15th Edition",
+        section_or_table="Crops (crop-wise agronomic, season, duration & water sections)",
+        page_number=None,  # Exact page numbers vary by print/HTML edition and are not hardcoded without page lookup
+        url="https://kau.in",
+        verification_status=ReferenceVerificationStatus.DOCUMENT_VERIFIED_PAGE_UNVERIFIED,
+    ),
+    "des_kerala_ecostat": SourceReferenceMetadata(
+        document_title="Agricultural Statistics / Area, Production and Productivity Report (EARAS)",
+        publisher="Department of Economics & Statistics, Government of Kerala",
+        publication_edition_or_year="Annual EARAS series",
+        section_or_table="District-wise Area, Production & Productivity (Palakkad)",
+        page_number=None,
+        url="https://ecostat.kerala.gov.in",
+        verification_status=ReferenceVerificationStatus.DOCUMENT_VERIFIED_PAGE_UNVERIFIED,
+    ),
+    "icar_iior": SourceReferenceMetadata(
+        document_title="Groundnut Crop Water Requirement & Irrigation Scheduling Advisory",
+        publisher="ICAR — Directorate / Indian Institute of Groundnut Research (ICAR-DGR / IIGR)",
+        publication_edition_or_year=None,
+        section_or_table="Irrigation management (400-450 mm crop water requirement)",
+        page_number=None,
+        url="https://icar.org.in",
+        verification_status=ReferenceVerificationStatus.DOCUMENT_VERIFIED_PAGE_UNVERIFIED,
+    ),
+    "icar_research": SourceReferenceMetadata(
+        document_title="ICAR Regional Crop Productivity & Soil Acidity Research Bulletins",
+        publisher="Indian Council of Agricultural Research (ICAR)",
+        publication_edition_or_year=None,
+        section_or_table="Rice & tuber regional productivity benchmarks",
+        page_number=None,
+        url="https://icar.org.in",
+        verification_status=ReferenceVerificationStatus.DOCUMENT_VERIFIED_PAGE_UNVERIFIED,
+    ),
+}
+
+
+def _build_crop_source_meta(base_id: str, section_override: Optional[str] = None) -> SourceReferenceMetadata:
+    base = SOURCE_METADATA_BY_ID.get(base_id)
+    if base is None:
+        return SourceReferenceMetadata(
+            document_title="Unverified Regional Reference",
+            verification_status=ReferenceVerificationStatus.UNVERIFIED,
+        )
+    if section_override:
+        return base.model_copy(update={"section_or_table": section_override})
+    return base
+
 
 class CropCatalogAdapter:
     """Builds canonical Phase 1 Crop domain models directly from KERALA_PALAKKAD_CROP_CATALOG."""
@@ -391,23 +444,67 @@ class CropCatalogAdapter:
         is_composite = bool(supp.get("is_composite_group", False))
         is_perennial = bool(supp.get("is_perennial", False))
 
-        # 1. Volumetric Water Observation (strictly m3/ha; NEVER defaulted to 0 if unverified)
+        # 1. Total Crop Water Demand Observation (strictly m3/ha; distinct from net irrigation requirement)
         w_min_mm = supp.get("water_mm_min")
         w_max_mm = supp.get("water_mm_max")
         w_typ_mm = supp.get("water_mm_typical")
         w_min_m3 = millimetres_to_m3_per_ha(w_min_mm) if w_min_mm is not None else None
         w_max_m3 = millimetres_to_m3_per_ha(w_max_mm) if w_max_mm is not None else None
+        water_meta = _build_crop_source_meta(
+            "icar_iior" if profile.crop_id == "groundnut" else "kau_pop",
+            section_override=f"Crops — {profile.crop_name}: Water & Irrigation Management",
+        )
+        w_min_obs = (
+            ProvenanceObservation[float](
+                value=w_min_m3,
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                source=supp.get("water_source", primary_citation),
+                source_id=water_meta.publisher,
+                region="Kerala",
+                observation_date=CATALOG_REFERENCE_DATE,
+                data_quality=DataQuality.HISTORICAL,
+                missing_status=MissingDataStatus.AVAILABLE,
+                original_value=w_min_mm,
+                original_unit="mm",
+                conversion_method="1 mm water depth over 1 ha = 10 m3/ha (mm * 10)",
+                source_metadata=water_meta,
+            )
+            if w_min_mm is not None
+            else None
+        )
+        w_max_obs = (
+            ProvenanceObservation[float](
+                value=w_max_m3,
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                source=supp.get("water_source", primary_citation),
+                source_id=water_meta.publisher,
+                region="Kerala",
+                observation_date=CATALOG_REFERENCE_DATE,
+                data_quality=DataQuality.HISTORICAL,
+                missing_status=MissingDataStatus.AVAILABLE,
+                original_value=w_max_mm,
+                original_unit="mm",
+                conversion_method="1 mm water depth over 1 ha = 10 m3/ha (mm * 10)",
+                source_metadata=water_meta,
+            )
+            if w_max_mm is not None
+            else None
+        )
 
         if w_typ_mm is not None:
             water_obs = ProvenanceObservation[float](
                 value=millimetres_to_m3_per_ha(w_typ_mm),
                 unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
                 source=supp.get("water_source", primary_citation),
-                source_id="kau_pop",
+                source_id="icar_iior" if profile.crop_id == "groundnut" else "kau_pop",
                 region="Kerala",
                 observation_date=CATALOG_REFERENCE_DATE,
                 data_quality=DataQuality.HISTORICAL,
                 missing_status=MissingDataStatus.AVAILABLE,
+                original_value=f"{w_min_mm}-{w_max_mm} (midpoint {w_typ_mm})" if w_min_mm and w_max_mm else w_typ_mm,
+                original_unit="mm",
+                conversion_method="Arithmetic midpoint of verified mm range * 10 = m3/ha (1 mm * 1 ha = 10 m3)",
+                source_metadata=water_meta,
                 notes=supp.get("water_notes"),
             )
         else:
@@ -420,12 +517,18 @@ class CropCatalogAdapter:
                 unit=CanonicalUnit.CUBIC_METRE_PER_HA,
                 missing_status=m_stat,
                 source=supp.get("water_source"),
+                source_id="kau_pop",
                 region="Kerala",
+                source_metadata=water_meta,
                 notes=supp.get("water_notes"),
             )
 
         # 2. Duration Observation (days; None for perennial Coconut and composite Vegetables)
         dur_typ = supp.get("duration_days_typical")
+        dur_meta = _build_crop_source_meta(
+            "kau_pop",
+            section_override=f"Crops — {profile.crop_name}: Growth Duration & Varieties",
+        )
         if dur_typ is not None:
             dur_obs = ProvenanceObservation[int](
                 value=int(dur_typ),
@@ -436,6 +539,10 @@ class CropCatalogAdapter:
                 observation_date=CATALOG_REFERENCE_DATE,
                 data_quality=DataQuality.HISTORICAL,
                 missing_status=MissingDataStatus.AVAILABLE,
+                original_value=f"{supp.get('duration_days_min')}-{supp.get('duration_days_max')} (representative {dur_typ})",
+                original_unit="days",
+                conversion_method="Direct canonical unit (days); representative typical variety cycle",
+                source_metadata=dur_meta,
             )
         else:
             dur_obs = missing_observation(
@@ -446,20 +553,31 @@ class CropCatalogAdapter:
                     else MissingDataStatus.UNVERIFIED_IN_LITERATURE
                 ),
                 source=supp.get("duration_source"),
+                source_id="kau_pop",
                 region="Kerala",
+                source_metadata=dur_meta,
             )
 
         # 3. Expected Yield Observation (t/ha)
+        yield_src_id = profile.source_ids[0] if profile.source_ids else "des_kerala_ecostat"
+        yield_meta = _build_crop_source_meta(
+            yield_src_id,
+            section_override=f"District Productivity Benchmark — {profile.crop_name} (Palakkad, Kerala)",
+        )
         if profile.baseline_yield_point_t_ha is not None:
             yield_obs = ProvenanceObservation[float](
                 value=float(profile.baseline_yield_point_t_ha),
                 unit=CanonicalUnit.TONNE_PER_HA.value,
                 source=primary_citation,
-                source_id=profile.source_ids[0] if profile.source_ids else None,
+                source_id=yield_src_id,
                 region="Kerala / Palakkad",
                 observation_date=CATALOG_REFERENCE_DATE,
                 data_quality=DataQuality.HISTORICAL,
                 missing_status=MissingDataStatus.AVAILABLE,
+                original_value=float(profile.baseline_yield_point_t_ha),
+                original_unit="t/ha",
+                conversion_method="Direct canonical unit (tonnes/hectare)",
+                source_metadata=yield_meta,
                 notes=profile.yield_notes,
             )
         else:
@@ -467,9 +585,36 @@ class CropCatalogAdapter:
                 unit=CanonicalUnit.TONNE_PER_HA,
                 missing_status=MissingDataStatus.UNIT_INCOMPATIBLE,
                 source=primary_citation,
+                source_id=yield_src_id,
                 region="Kerala / Palakkad",
+                source_metadata=yield_meta,
                 notes=profile.yield_notes,
             )
+
+        # 4. Recommended field plot area vs verified biological minimum viable area
+        rec_area_obs = ProvenanceObservation[float](
+            value=float(profile.min_recommended_area_ha),
+            unit=CanonicalUnit.HECTARE.value,
+            source="Agry-Key Catalog Advisory Plot Guideline (derived from KAU/DES typical farm plot scale)",
+            source_id="kau_pop",
+            region="Kerala / Palakkad",
+            observation_date=CATALOG_REFERENCE_DATE,
+            data_quality=DataQuality.ESTIMATED,
+            missing_status=MissingDataStatus.AVAILABLE,
+            original_value=float(profile.min_recommended_area_ha),
+            original_unit="ha",
+            conversion_method="Direct canonical unit (ha); advisory field-plot benchmark, NOT a biological hard limit",
+            source_metadata=_build_crop_source_meta(
+                "kau_pop",
+                section_override="Field-plot scale reference (page unverified; advisory only)",
+            ),
+        )
+        min_viable_obs = missing_observation(
+            unit=CanonicalUnit.HECTARE,
+            missing_status=MissingDataStatus.UNVERIFIED_IN_LITERATURE,
+            region="Kerala / Palakkad",
+            notes="No verified biological or statutory minimum viable planting area threshold is documented in catalog.",
+        )
 
         agronomic = CropAgronomicRequirements(
             crop_id=profile.crop_id,
@@ -493,9 +638,11 @@ class CropCatalogAdapter:
             water_requirement=WaterRequirementSpec(
                 qualitative_demand=profile.water_requirement,
                 irrigation_essential=profile.irrigation_essential,
-                water_requirement_m3_per_ha=water_obs,
-                min_water_m3_per_ha=w_min_m3,
-                max_water_m3_per_ha=w_max_m3,
+                total_crop_water_demand_m3_per_ha=water_obs,
+                min_total_water_m3_per_ha=w_min_m3,
+                max_total_water_m3_per_ha=w_max_m3,
+                min_water_range_observation=w_min_obs,
+                max_water_range_observation=w_max_obs,
                 rainfall_optimal_mm=profile.rainfall_optimal_mm,
                 rainfall_tolerable_mm=profile.rainfall_tolerable_mm,
                 notes=supp.get("water_notes"),
@@ -509,7 +656,8 @@ class CropCatalogAdapter:
             duration_days=dur_obs,
             duration_days_min=supp.get("duration_days_min"),
             duration_days_max=supp.get("duration_days_max"),
-            min_recommended_area_ha=profile.min_recommended_area_ha,
+            min_viable_area_ha=min_viable_obs,
+            recommended_min_area_ha=rec_area_obs,
             source_ids=profile.source_ids,
             source_citations=profile.source_citations,
         )

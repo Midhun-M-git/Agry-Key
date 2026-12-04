@@ -13,6 +13,7 @@ from app.intelligence.decision import (
     LandAvailability,
     MissingDataStatus,
     ProvenanceObservation,
+    ReferenceVerificationStatus,
     UnitConversionError,
     area_to_hectares,
     cost_to_inr_per_ha,
@@ -162,11 +163,21 @@ def test_catalog_adapter_reuses_catalog_and_keeps_unknowns_explicit():
     assert paddy.agronomic_requirements.water_requirement.min_water_m3_per_ha == 9000.0
     assert paddy.agronomic_requirements.water_requirement.max_water_m3_per_ha == 25000.0
     assert paddy.expected_yield.expected_yield_t_ha.value == 2.85
+    assert paddy.agronomic_requirements.min_viable_area_ha.is_available is False
+    assert paddy.agronomic_requirements.recommended_min_area_ha.value == 0.10
 
     # Groundnut has verified ICAR/KAU volumetric water range (400-450 mm -> 4250 m3/ha midpoint)
     groundnut = by_id["groundnut"]
-    assert groundnut.agronomic_requirements.water_requirement.water_requirement_m3_per_ha.value == 4250.0
-    assert groundnut.agronomic_requirements.water_requirement.water_requirement_m3_per_ha.unit == "m3/ha"
+    gn_water = groundnut.agronomic_requirements.water_requirement.total_crop_water_demand_m3_per_ha
+    assert gn_water.value == 4250.0
+    assert gn_water.unit == "m3/ha"
+    assert gn_water.original_unit == "mm"
+    assert "400" in str(gn_water.original_value)
+    assert "mm * 10" in (gn_water.conversion_method or "").lower() or "1 mm" in (gn_water.conversion_method or "").lower()
+    assert gn_water.source_metadata is not None
+    assert gn_water.source_metadata.document_title
+    assert gn_water.source_metadata.page_number is None  # Never fabricates unverified page numbers
+    assert gn_water.source_metadata.verification_status == ReferenceVerificationStatus.DOCUMENT_VERIFIED_PAGE_UNVERIFIED
 
     # Composite Vegetables & perennial Coconut must NOT have fabricated duration/water/tonnage
     veg = by_id["vegetables"]

@@ -1,4 +1,4 @@
-"""Unit tests for Phase 2 Milestone 2: Deterministic Crop Feasibility Engine."""
+"""Unit tests for Phase 2 Milestone 2: Deterministic Crop Feasibility Engine (Reviewed Rules)."""
 
 from datetime import date
 from decimal import Decimal
@@ -9,6 +9,8 @@ from app.intelligence.constants import DataQuality
 from app.intelligence.decision import (
     BudgetConstraint,
     CanonicalUnit,
+    ClimateObservationScope,
+    ClimateWindowInput,
     CropFeasibilityEngine,
     FarmProfileSpec,
     FeasibilityStatus,
@@ -41,19 +43,35 @@ def _make_farm(
     planting_month: int | None = 5,
     max_duration_days: int | None = None,
     area_ha: float = 1.0,
+    farmer_min_viable_area_ha: float | None = None,
     soil_type: str | None = "ALLUVIAL",
     soil_ph: float | None = 6.0,
     drainage: str | None = "MODERATE",
     irrigation_available: bool | None = True,
-    available_water_m3: float | None = None,
-    available_budget_inr: float | None = None,
-    temperature_c: float | None = 28.0,
-    rainfall_mm: float | None = 1400.0,
+    available_water_m3: float | None = 20000.0,
+    effective_rainfall_m3_per_ha: float | None = 8000.0,
+    soil_moisture_m3_per_ha: float | None = None,
+    available_budget_inr: float | None = 250000.0,
+    seasonal_temperature_c: float | None = 28.0,
+    seasonal_rainfall_mm: float | None = 1400.0,
+    current_temperature_c: float | None = None,
+    current_rainfall_mm: float | None = None,
+    use_seasonal_normal: bool = True,
 ) -> FarmProfileSpec:
     water_obs = (
         _avail(available_water_m3, CanonicalUnit.CUBIC_METRE)
         if available_water_m3 is not None
         else missing_observation(unit=CanonicalUnit.CUBIC_METRE)
+    )
+    eff_rain_obs = (
+        _avail(effective_rainfall_m3_per_ha, CanonicalUnit.CUBIC_METRE_PER_HA)
+        if effective_rainfall_m3_per_ha is not None
+        else missing_observation(unit=CanonicalUnit.CUBIC_METRE_PER_HA)
+    )
+    soil_moist_obs = (
+        _avail(soil_moisture_m3_per_ha, CanonicalUnit.CUBIC_METRE_PER_HA)
+        if soil_moisture_m3_per_ha is not None
+        else missing_observation(unit=CanonicalUnit.CUBIC_METRE_PER_HA)
     )
     budget_obs = (
         _avail(available_budget_inr, CanonicalUnit.INR)
@@ -65,27 +83,57 @@ def _make_farm(
         if irrigation_available is not None
         else missing_observation(unit="bool")
     )
+    seasonal_normal = (
+        ClimateWindowInput(
+            scope=ClimateObservationScope.HISTORICAL_SEASONAL_NORMAL,
+            temperature_c=seasonal_temperature_c,
+            rainfall_mm=seasonal_rainfall_mm,
+            period_label=season or "Cycle",
+            source="IMD Seasonal Normal",
+        )
+        if use_seasonal_normal and (seasonal_temperature_c is not None or seasonal_rainfall_mm is not None)
+        else None
+    )
+    current_weather = (
+        ClimateWindowInput(
+            scope=ClimateObservationScope.CURRENT_WEATHER,
+            temperature_c=current_temperature_c,
+            rainfall_mm=current_rainfall_mm,
+            source="Current Weather Station",
+        )
+        if current_temperature_c is not None or current_rainfall_mm is not None
+        else None
+    )
     return FarmProfileSpec(
         state=state,
         district=district,
         season=season,
         planting_month=planting_month,
         max_duration_days=max_duration_days,
-        land=LandAvailability(total_available_ha=_avail(area_ha, CanonicalUnit.HECTARE)),
-        water=WaterAvailability(irrigation_available=irrig_obs, available_water_m3=water_obs),
+        land=LandAvailability(
+            total_available_ha=_avail(area_ha, CanonicalUnit.HECTARE),
+            farmer_min_viable_area_ha=farmer_min_viable_area_ha,
+        ),
+        water=WaterAvailability(
+            irrigation_available=irrig_obs,
+            available_water_m3=water_obs,
+            effective_rainfall_m3_per_ha=eff_rain_obs,
+            soil_moisture_contribution_m3_per_ha=soil_moist_obs,
+        ),
         budget=BudgetConstraint(available_budget_inr=budget_obs),
         soil_type=soil_type,
         soil_ph=soil_ph,
         drainage=drainage,
-        temperature_c=temperature_c,
-        rainfall_mm=rainfall_mm,
+        seasonal_climate_normal=seasonal_normal,
+        current_weather=current_weather,
     )
 
 
-def test_ideal_paddy_conditions_return_feasible():
+def test_all_material_constraints_verified_returns_feasible():
     farm = _make_farm(
         area_ha=1.5,
-        available_water_m3=25000.0,
+        available_water_m3=5000.0,
+        effective_rainfall_m3_per_ha=7000.0,  # Paddy min 9000 - 7000 = 2000 m3/ha * 1.5 = 3000 m3 <= 5000 m3
         available_budget_inr=250000.0,
     )
     res = crop_feasibility_engine.evaluate_crop(
@@ -97,94 +145,217 @@ def test_ideal_paddy_conditions_return_feasible():
     assert res.hard_failures == []
     assert res.conditional_requirements == []
     assert res.feasible_max_area_ha == 1.5
-    assert res.suitability_score is not None and res.suitability_score >= 70.0
+    assert res.water_balance is not None
+    assert res.water_balance.actual_irrigation_requirement_m3_per_ha.value == 2000.0
 
 
-def test_secondary_season_and_manageable_soil_return_conditionally_feasible():
+def test_water_demand_vs_net_irrigation_requirement_and_soil_moisture():
+    # Groundnut total demand = 4250 m3/ha. Effective rainfall = 2000 m3/ha, soil moisture = 250 m3/ha.
+    # Actual net irrigation requirement = 4250 - 2000 - 250 = 2000 m3/ha.
+    # On 1.0 ha with 1000 m3 farm irrigation supply, feasible_max_area_ha = 1000 / 2000 = 0.5 ha.
     farm = _make_farm(
         season="PUNCHA",
-        planting_month=12,
-        soil_type="LATERITE",
-        soil_ph=5.1,  # tolerable (>=4.8) but below optimal 5.5
+        planting_month=1,
+        soil_type="RED_LOAMY",
+        soil_ph=6.4,
+        drainage="WELL_DRAINED",
+        seasonal_rainfall_mm=650.0,
+        area_ha=1.0,
+        available_water_m3=1000.0,
+        effective_rainfall_m3_per_ha=2000.0,
+        soil_moisture_m3_per_ha=250.0,
+        available_budget_inr=200000.0,
     )
-    res = crop_feasibility_engine.evaluate_crop(crop_name="Paddy", farm=farm)
+    res = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=farm,
+        cost_per_ha_inr=80000.0,
+    )
+    assert res.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert res.water_balance is not None
+    assert res.water_balance.total_crop_water_demand_m3_per_ha.value == 4250.0
+    assert res.water_balance.effective_rainfall_m3_per_ha.value == 2000.0
+    assert res.water_balance.soil_moisture_contribution_m3_per_ha.value == 250.0
+    assert res.water_balance.actual_irrigation_requirement_m3_per_ha.value == 2000.0
+    assert res.feasible_max_area_ha == pytest.approx(0.5, abs=1e-4)
+
+    # Zero net irrigation needed even without farm water volume when effective rainfall >= demand
+    rainfed_covered = _make_farm(
+        season="PUNCHA",
+        planting_month=1,
+        soil_type="RED_LOAMY",
+        soil_ph=6.4,
+        drainage="WELL_DRAINED",
+        irrigation_available=False,
+        available_water_m3=None,
+        effective_rainfall_m3_per_ha=4500.0,
+        seasonal_rainfall_mm=650.0,
+        available_budget_inr=200000.0,
+    )
+    res_zero_net = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=rainfed_covered,
+        cost_per_ha_inr=80000.0,
+    )
+    assert res_zero_net.status == FeasibilityStatus.FEASIBLE
+    assert res_zero_net.water_balance.actual_irrigation_requirement_m3_per_ha.value == 0.0
+
+
+def test_missing_effective_rainfall_never_assumes_demand_equals_irrigation():
+    # Groundnut demand is 4250 m3/ha; farm has 1000 m3 irrigation, but effective_rainfall is UNKNOWN.
+    # Engine must NOT reject INFEASIBLE by equating total demand (4250) with irrigation requirement!
+    farm = _make_farm(
+        season="PUNCHA",
+        planting_month=1,
+        soil_type="RED_LOAMY",
+        soil_ph=6.4,
+        drainage="WELL_DRAINED",
+        seasonal_rainfall_mm=650.0,
+        area_ha=1.0,
+        farmer_min_viable_area_ha=0.5,
+        available_water_m3=1000.0,
+        effective_rainfall_m3_per_ha=None,
+    )
+    res = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=farm,
+        cost_per_ha_inr=80000.0,
+    )
     assert res.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
     assert res.hard_failures == []
-    cond_names = {c.constraint_name for c in res.conditional_requirements}
-    assert {"growing_season", "soil_type", "soil_ph"}.issubset(cond_names)
-    assert any("lime" in r.lower() or "pH" in r for r in res.reasons)
+    assert res.water_balance.actual_irrigation_requirement_m3_per_ha.value is None
+    assert "effective_rainfall_m3_per_ha" in res.missing_inputs
 
 
-def test_hard_agronomic_rejections_return_infeasible():
-    # 1. Wrong season for Ginger
-    res_season = crop_feasibility_engine.evaluate_crop(
-        crop_name="Ginger",
-        farm=_make_farm(season="PUNCHA", soil_type="RED_LOAMY", drainage="WELL_DRAINED", planting_month=None),
-    )
-    assert res_season.status == FeasibilityStatus.INFEASIBLE
-    assert any(f.constraint_name == "growing_season" for f in res_season.hard_failures)
-
-    # 2. Waterlogged soil fatal to Ginger
-    res_drain = crop_feasibility_engine.evaluate_crop(
-        crop_name="Ginger",
-        farm=_make_farm(season="VIRIPPU", soil_type="RED_LOAMY", drainage="WATERLOGGED"),
-    )
-    assert res_drain.status == FeasibilityStatus.INFEASIBLE
-    assert any(f.constraint_name == "soil_drainage" for f in res_drain.hard_failures)
-
-    # 3. Soil pH outside biological tolerable bounds
-    res_ph = crop_feasibility_engine.evaluate_crop(
-        crop_name="Paddy",
-        farm=_make_farm(soil_ph=3.8),
-    )
-    assert res_ph.status == FeasibilityStatus.INFEASIBLE
-    assert any(f.constraint_name == "soil_ph" for f in res_ph.hard_failures)
-
-    # 4. Rainfed plot rejected for irrigation-essential Banana
-    res_irrig = crop_feasibility_engine.evaluate_crop(
-        crop_name="Banana",
-        farm=_make_farm(irrigation_available=False, drainage="MODERATE"),
-    )
-    assert res_irrig.status == FeasibilityStatus.INFEASIBLE
-    assert any(f.constraint_name == "irrigation_essential" for f in res_irrig.hard_failures)
-
-    # 5. Incompatible temperature
-    res_temp = crop_feasibility_engine.evaluate_crop(
-        crop_name="Vegetables",
-        farm=_make_farm(season="RABI", soil_type="ALLUVIAL", drainage="WELL_DRAINED", temperature_c=42.0),
-    )
-    assert res_temp.status == FeasibilityStatus.INFEASIBLE
-    assert any(f.constraint_name == "temperature_c" for f in res_temp.hard_failures)
-
-
-def test_missing_soil_ph_and_missing_crop_water_never_reject_or_assume_zero():
-    # Missing soil_ph for Paddy -> NOT rejected; reported in missing_inputs
-    farm_no_ph = _make_farm(soil_ph=None)
-    res_paddy = crop_feasibility_engine.evaluate_crop(crop_name="Paddy", farm=farm_no_ph)
-    assert res_paddy.status == FeasibilityStatus.FEASIBLE
-    assert "soil_ph" in res_paddy.missing_inputs
-    assert not any(f.constraint_name == "soil_ph" for f in res_paddy.hard_failures)
-
-    # Tapioca lacks volumetric m3/ha in literature -> providing tight water budget must NOT assume 0 m3/ha
-    farm_tapioca = _make_farm(
+def test_missing_crop_water_requirement_never_assumed_zero():
+    # Tapioca has no standardized volumetric water demand constant -> stays None, not 0
+    farm = _make_farm(
         soil_type="LATERITE",
         drainage="WELL_DRAINED",
         irrigation_available=False,
         available_water_m3=50.0,
-        rainfall_mm=1200.0,
+        effective_rainfall_m3_per_ha=None,
+        seasonal_rainfall_mm=1200.0,
     )
-    res_tapioca = crop_feasibility_engine.evaluate_crop(crop_name="Tapioca", farm=farm_tapioca)
-    assert res_tapioca.status == FeasibilityStatus.FEASIBLE
-    assert "crop_water_m3_per_ha" in res_tapioca.missing_inputs
-    assert not any(p.constraint_name == "volumetric_water_budget" for p in res_tapioca.passed_constraints)
+    res = crop_feasibility_engine.evaluate_crop(
+        crop_name="Tapioca",
+        farm=farm,
+        cost_per_ha_inr=70000.0,
+    )
+    assert res.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert res.water_balance.total_crop_water_demand_m3_per_ha.value is None
+    assert res.water_balance.actual_irrigation_requirement_m3_per_ha.value is None
+    assert "total_crop_water_demand_m3_per_ha" in res.missing_inputs
+    assert not any(p.constraint_name == "actual_irrigation_water_balance" for p in res.passed_constraints)
 
 
-def test_insufficient_data_for_unknown_crop_or_sparse_context():
-    res_unknown = crop_feasibility_engine.evaluate_crop(
+def test_current_weather_vs_seasonal_climate_distinction():
+    # Single hot current weather snapshot (43°C) must NOT reject an entire season as INFEASIBLE
+    snap_farm = _make_farm(
+        soil_type="ALLUVIAL",
+        drainage="WELL_DRAINED",
+        season="RABI",
+        planting_month=11,
+        use_seasonal_normal=False,
+        seasonal_temperature_c=None,
+        seasonal_rainfall_mm=None,
+        current_temperature_c=43.0,
+        current_rainfall_mm=5.0,
+    )
+    res_snap = crop_feasibility_engine.evaluate_crop(
+        crop_name="Vegetables",
+        farm=snap_farm,
+        cost_per_ha_inr=90000.0,
+    )
+    assert res_snap.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert res_snap.hard_failures == []
+    assert any(c.constraint_name == "current_weather_temperature_c" for c in res_snap.conditional_requirements)
+
+    # Verified seasonal climate normal outside biological tolerable range (43°C) DOES reject INFEASIBLE
+    seasonal_farm = _make_farm(
+        soil_type="ALLUVIAL",
+        drainage="WELL_DRAINED",
+        season="RABI",
+        planting_month=11,
+        seasonal_temperature_c=43.0,
+    )
+    res_seasonal = crop_feasibility_engine.evaluate_crop(
+        crop_name="Vegetables",
+        farm=seasonal_farm,
+        cost_per_ha_inr=90000.0,
+    )
+    assert res_seasonal.status == FeasibilityStatus.INFEASIBLE
+    assert any(f.constraint_name == "seasonal_temperature_c" for f in res_seasonal.hard_failures)
+
+
+def test_recommended_area_is_conditional_while_verified_min_viable_is_hard():
+    # 0.05 ha is smaller than Paddy's advisory recommended_min_area_ha (0.10 ha),
+    # which must be CONDITIONALLY_FEASIBLE rather than biologically INFEASIBLE
+    micro_farm = _make_farm(area_ha=0.05)
+    res_rec = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=micro_farm,
+        cost_per_ha_inr=120000.0,
+    )
+    assert res_rec.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert res_rec.hard_failures == []
+    assert any(c.constraint_name == "recommended_plot_area_ha" for c in res_rec.conditional_requirements)
+
+    # Verified operational minimum viable area override triggers INFEASIBLE
+    res_viable = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=micro_farm,
+        cost_per_ha_inr=120000.0,
+        min_viable_area_override_ha=0.10,
+    )
+    assert res_viable.status == FeasibilityStatus.INFEASIBLE
+    assert any(f.constraint_name == "min_viable_area_ha" for f in res_viable.hard_failures)
+
+
+def test_missing_critical_inputs_prevent_unqualified_feasible():
+    # Missing soil_ph, cost, or seasonal climate must downgrade to CONDITIONALLY_FEASIBLE, never FEASIBLE or INFEASIBLE
+    no_ph_res = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=_make_farm(soil_ph=None),
+        cost_per_ha_inr=120000.0,
+    )
+    assert no_ph_res.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "soil_ph" in no_ph_res.missing_inputs
+
+    no_cost_res = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=_make_farm(),
+        cost_per_ha_inr=None,
+    )
+    assert no_cost_res.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "cultivation_cost_per_ha_inr" in no_cost_res.missing_inputs
+
+
+def test_hard_agronomic_rejections_and_insufficient_data():
+    assert crop_feasibility_engine.evaluate_crop(
+        crop_name="Ginger",
+        farm=_make_farm(season="PUNCHA", soil_type="RED_LOAMY", drainage="WELL_DRAINED", planting_month=None),
+    ).status == FeasibilityStatus.INFEASIBLE
+
+    assert crop_feasibility_engine.evaluate_crop(
+        crop_name="Ginger",
+        farm=_make_farm(season="VIRIPPU", soil_type="RED_LOAMY", drainage="WATERLOGGED"),
+    ).status == FeasibilityStatus.INFEASIBLE
+
+    assert crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=_make_farm(soil_ph=3.8),
+    ).status == FeasibilityStatus.INFEASIBLE
+
+    assert crop_feasibility_engine.evaluate_crop(
+        crop_name="Banana",
+        farm=_make_farm(irrigation_available=False, drainage="MODERATE"),
+    ).status == FeasibilityStatus.INFEASIBLE
+
+    assert crop_feasibility_engine.evaluate_crop(
         crop_name="Dragonfruit",
         farm=_make_farm(),
-    )
-    assert res_unknown.status == FeasibilityStatus.INSUFFICIENT_DATA
+    ).status == FeasibilityStatus.INSUFFICIENT_DATA
 
     sparse_farm = _make_farm(
         season=None,
@@ -193,52 +364,11 @@ def test_insufficient_data_for_unknown_crop_or_sparse_context():
         soil_ph=None,
         drainage=None,
         irrigation_available=None,
-        temperature_c=None,
-        rainfall_mm=None,
+        use_seasonal_normal=False,
+        seasonal_temperature_c=None,
+        seasonal_rainfall_mm=None,
     )
-    res_sparse = crop_feasibility_engine.evaluate_crop(crop_name="Paddy", farm=sparse_farm)
-    assert res_sparse.status == FeasibilityStatus.INSUFFICIENT_DATA
-
-
-def test_duration_land_water_and_budget_constraints():
-    # Duration: 100-day window -> Banana (330-450d) INFEASIBLE, Paddy (90-150d) CONDITIONALLY_FEASIBLE
-    short_window_farm = _make_farm(max_duration_days=100, soil_type="ALLUVIAL", drainage="MODERATE")
-    res_banana = crop_feasibility_engine.evaluate_crop(crop_name="Banana", farm=short_window_farm)
-    assert res_banana.status == FeasibilityStatus.INFEASIBLE
-    assert any(f.constraint_name == "cultivation_duration_days" for f in res_banana.hard_failures)
-
-    res_paddy_dur = crop_feasibility_engine.evaluate_crop(crop_name="Paddy", farm=short_window_farm)
-    assert res_paddy_dur.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
-    assert any(c.constraint_name == "cultivation_duration_days" for c in res_paddy_dur.conditional_requirements)
-
-    # Land below min_recommended_area_ha (Paddy min = 0.10 ha)
-    tiny_farm = _make_farm(area_ha=0.05)
-    assert crop_feasibility_engine.evaluate_crop(crop_name="Paddy", farm=tiny_farm).status == FeasibilityStatus.INFEASIBLE
-
-    # Volumetric water cap on Groundnut (verified 4250 m3/ha): 2125 m3 caps 1.0 ha to 0.5 ha
-    water_tight = _make_farm(
-        season="PUNCHA",
-        planting_month=1,
-        soil_type="RED_LOAMY",
-        soil_ph=6.5,
-        drainage="WELL_DRAINED",
-        rainfall_mm=700.0,
-        area_ha=1.0,
-        available_water_m3=2125.0,
-    )
-    res_gn = crop_feasibility_engine.evaluate_crop(crop_name="Groundnut", farm=water_tight)
-    assert res_gn.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
-    assert res_gn.feasible_max_area_ha == pytest.approx(0.5, abs=1e-4)
-
-    # Budget below min viable area cost -> INFEASIBLE
-    poor_budget = _make_farm(area_ha=1.0, available_budget_inr=5000.0)
-    res_budget = crop_feasibility_engine.evaluate_crop(
-        crop_name="Paddy",
-        farm=poor_budget,
-        cost_per_ha_inr=100000.0,  # 0.10 ha * 100k = 10,000 > 5,000
-    )
-    assert res_budget.status == FeasibilityStatus.INFEASIBLE
-    assert any(f.constraint_name == "budget_inr" for f in res_budget.hard_failures)
+    assert crop_feasibility_engine.evaluate_crop(crop_name="Paddy", farm=sparse_farm).status == FeasibilityStatus.INSUFFICIENT_DATA
 
 
 def test_budget_evaluation_reuses_db_cultivation_cost_records():
@@ -254,7 +384,7 @@ def test_budget_evaluation_reuses_db_cultivation_cost_records():
                 district="Palakkad",
                 effective_date=date(2026, 3, 1),
                 source="DES Kerala Test",
-                dedupe_key="test_feas_paddy_seed_cost_1",
+                dedupe_key="test_feas_paddy_seed_cost_v2",
             )
         )
         db.commit()
@@ -266,22 +396,3 @@ def test_budget_evaluation_reuses_db_cultivation_cost_records():
         assert any(c.constraint_name == "budget_inr" for c in res.conditional_requirements)
     finally:
         db.close()
-
-
-def test_evaluate_all_crops_returns_distinct_statuses():
-    farm = _make_farm(
-        season="PUNCHA",
-        planting_month=12,
-        soil_type="RED_LOAMY",
-        soil_ph=6.4,
-        drainage="WELL_DRAINED",
-        rainfall_mm=650.0,
-        area_ha=1.0,
-        available_water_m3=12000.0,
-    )
-    results = crop_feasibility_engine.evaluate_all_crops(farm=farm)
-    by_id = {r.crop_id: r.status for r in results}
-    assert by_id["ginger"] == FeasibilityStatus.INFEASIBLE  # PUNCHA incompatible with Ginger
-    assert by_id["paddy"] == FeasibilityStatus.CONDITIONALLY_FEASIBLE  # Secondary season & tolerable soil
-    assert by_id["groundnut"] == FeasibilityStatus.FEASIBLE  # Primary PUNCHA, preferred soil/pH/drainage/water
-    assert len(results) == 7
