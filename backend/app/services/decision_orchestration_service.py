@@ -9,7 +9,9 @@ engines (`MCDACropRankingEngine` and `FarmAllocationEngine`) cleanly:
 - Enforces server-resolved `authorized_farmer_profile_id` ownership semantics
 """
 
+from datetime import date, datetime
 import logging
+import math
 from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
@@ -121,20 +123,31 @@ class DecisionOrchestrationService:
         request: DecisionPlanRequest,
         *,
         region: str,
+        persisted_provenance: Optional[Dict[str, ProvenanceObservation[Any]]] = None,
     ) -> LandAvailability:
         farm_area_ha = area_to_hectares(request.farm_area, request.area_unit)
+        persisted_land = (persisted_provenance or {}).get("total_available_ha")
         total_land_obs = ProvenanceObservation[float](
             value=farm_area_ha,
             unit=CanonicalUnit.HECTARE.value,
-            source="Caller / API Request",
+            source=persisted_land.source if persisted_land is not None else "Caller / API Request",
             region=region,
             applicable_season=request.season,
-            observation_date=request.observation_date,
-            data_quality=DataQuality.FARMER_PROVIDED,
+            observation_date=(
+                persisted_land.observation_date
+                if persisted_land is not None and persisted_land.observation_date is not None
+                else request.observation_date
+            ),
+            data_quality=(
+                persisted_land.data_quality
+                if persisted_land is not None
+                else DataQuality.FARMER_PROVIDED
+            ),
             missing_status=MissingDataStatus.AVAILABLE,
             original_value=request.farm_area,
             original_unit=request.area_unit,
             conversion_method="area_to_hectares",
+            notes=persisted_land.notes if persisted_land is not None else None,
         )
 
         irrigable_obs: Optional[ProvenanceObservation[float]] = None
@@ -389,9 +402,14 @@ class DecisionOrchestrationService:
         request: DecisionPlanRequest,
         *,
         authorized_farmer_profile_id: Optional[int],
+        persisted_provenance: Optional[Dict[str, ProvenanceObservation[Any]]] = None,
     ) -> FarmProfileSpec:
         region = f"{request.state}/{request.district}"
-        land = self._build_land_availability(request, region=region)
+        land = self._build_land_availability(
+            request,
+            region=region,
+            persisted_provenance=persisted_provenance,
+        )
         water = self._build_water_availability(request, region=region)
         budget = self._build_budget_constraint(request, region=region)
 
@@ -509,15 +527,110 @@ class DecisionOrchestrationService:
 
         return crop_bounds, farmer_costs, farmer_prices
 
-    def _collect_input_provenance(self, farm: FarmProfileSpec) -> Dict[str, ProvenanceObservation[Any]]:
+    def _build_soil_observation(
+        self,
+        *,
+        field_name: str,
+        value: Any,
+        unit: str,
+        request: DecisionPlanRequest,
+        persisted_provenance: Optional[Dict[str, ProvenanceObservation[Any]]] = None,
+    ) -> ProvenanceObservation[Any]:
+        region = f"{request.state}/{request.district}"
+        if persisted_provenance and field_name in persisted_provenance:
+            return persisted_provenance[field_name]
+        soil = request.soil_info
+        if value is None:
+            return missing_observation(
+                unit=unit,
+                missing_status=MissingDataStatus.NOT_PROVIDED,
+                source=(soil.source if soil and soil.source else None),
+                region=region,
+                applicable_season=request.season,
+                notes=f"{field_name} not provided by caller or persisted records.",
+            )
+        return ProvenanceObservation[Any](
+            value=value,
+            unit=unit,
+            source=(soil.source if soil and soil.source else "Caller / API Request"),
+            region=region,
+            applicable_season=request.season,
+            observation_date=(
+                soil.observation_date if soil and soil.observation_date is not None else request.observation_date
+            ),
+            data_quality=DataQuality.FARMER_PROVIDED,
+            missing_status=MissingDataStatus.AVAILABLE,
+        )
+
+    def _collect_input_provenance(
+        self,
+        farm: FarmProfileSpec,
+        *,
+        request: Optional[DecisionPlanRequest] = None,
+        persisted_provenance: Optional[Dict[str, ProvenanceObservation[Any]]] = None,
+    ) -> Dict[str, ProvenanceObservation[Any]]:
         region = f"{farm.state}/{farm.district}"
+        persisted = persisted_provenance or {}
+        if "water_source" in persisted:
+            water_source_obs = persisted["water_source"]
+        elif farm.water.water_source:
+            water_src_label = (
+                request.water.source if request is not None and request.water.source else "Caller / API Request"
+            )
+            water_source_obs = ProvenanceObservation[Any](
+                value=farm.water.water_source,
+                unit="text",
+                source=water_src_label,
+                region=region,
+                applicable_season=farm.season,
+                observation_date=(
+                    request.water.observation_date
+                    if request is not None and request.water.observation_date is not None
+                    else (request.observation_date if request is not None else None)
+                ),
+                data_quality=DataQuality.FARMER_PROVIDED,
+                missing_status=MissingDataStatus.AVAILABLE,
+                notes="Categorical water-source label only; does not assert seasonal irrigation availability or water volume.",
+            )
+        else:
+            water_source_obs = missing_observation(
+                unit="text",
+                missing_status=MissingDataStatus.NOT_PROVIDED,
+                region=region,
+                applicable_season=farm.season,
+                notes="Water source label not provided.",
+            )
+
         provenance: Dict[str, ProvenanceObservation[Any]] = {
             "total_available_ha": farm.land.total_available_ha,
             "irrigation_available": farm.water.irrigation_available,
+            "water_source": water_source_obs,
             "available_water": farm.water.available_water_m3,
             "effective_rainfall": farm.water.effective_rainfall_m3_per_ha,
             "soil_moisture_contribution": farm.water.soil_moisture_contribution_m3_per_ha,
         }
+        if request is not None:
+            provenance["soil_type"] = self._build_soil_observation(
+                field_name="soil_type",
+                value=farm.soil_type,
+                unit="text",
+                request=request,
+                persisted_provenance=persisted,
+            )
+            provenance["soil_ph"] = self._build_soil_observation(
+                field_name="soil_ph",
+                value=farm.soil_ph,
+                unit=CanonicalUnit.PH.value,
+                request=request,
+                persisted_provenance=persisted,
+            )
+            provenance["organic_carbon_pct"] = self._build_soil_observation(
+                field_name="organic_carbon_pct",
+                value=farm.organic_carbon_pct,
+                unit=CanonicalUnit.PERCENT.value,
+                request=request,
+                persisted_provenance=persisted,
+            )
         if farm.land.irrigable_ha is not None:
             provenance["irrigable_ha"] = farm.land.irrigable_ha
         if farm.budget is not None:
@@ -538,6 +651,7 @@ class DecisionOrchestrationService:
         *,
         db: Optional[Session] = None,
         authorized_farmer_profile_id: Optional[int] = None,
+        persisted_provenance: Optional[Dict[str, ProvenanceObservation[Any]]] = None,
     ) -> DecisionPlanResponse:
         """Runs validated M1-M4 feasibility, MCDA crop ranking, and LP/MILP farm allocation."""
         if authorized_farmer_profile_id is not None and authorized_farmer_profile_id <= 0:
@@ -547,6 +661,7 @@ class DecisionOrchestrationService:
         farm_spec = self._build_farm_profile_spec(
             request,
             authorized_farmer_profile_id=authorized_farmer_profile_id,
+            persisted_provenance=persisted_provenance,
         )
         crop_bounds, farmer_costs, farmer_prices = self._normalize_crop_inputs(request)
         prefs = request.preferences
@@ -606,7 +721,11 @@ class DecisionOrchestrationService:
         if farm_spec.crop_cycle_forecast is not None:
             climate_scopes_provided.append(farm_spec.crop_cycle_forecast.scope.value)
 
-        input_provenance = self._collect_input_provenance(farm_spec)
+        input_provenance = self._collect_input_provenance(
+            farm_spec,
+            request=request,
+            persisted_provenance=persisted_provenance,
+        )
 
         collected_missing: List[str] = list(alloc_res.missing_inputs)
         if farm_spec.seasonal_climate_normal is None and farm_spec.crop_cycle_forecast is None:
@@ -666,47 +785,14 @@ class DecisionOrchestrationService:
 decision_orchestration_service = DecisionOrchestrationService()
 
 
-_IRRIGATED_SOURCE_KEYWORDS = (
-    "canal",
-    "borewell",
-    "bore well",
-    "tubewell",
-    "tube well",
-    "open well",
-    "well",
-    "river",
-    "drip",
-    "sprinkler",
-    "tank",
-    "pond",
-    "lift",
-    "irrigat",
-)
-
-_RAINFED_SOURCE_KEYWORDS = (
-    "rainfed",
-    "rain-fed",
-    "rain fed",
-    "dryland",
-    "dry land",
-    "monsoon",
-    "unirrigated",
-    "none",
-)
-
-
 def infer_irrigation_from_water_source(water_source: Optional[str]) -> Optional[bool]:
-    """Conservatively infer irrigation availability only for unambiguous source labels."""
-    if not water_source:
-        return None
-    normalized = water_source.strip().lower()
-    if not normalized:
-        return None
-    # Check rainfed before irrigated so 'unirrigated' never matches 'irrigat'
-    if any(tok in normalized for tok in _RAINFED_SOURCE_KEYWORDS):
-        return False
-    if any(tok in normalized for tok in _IRRIGATED_SOURCE_KEYWORDS):
-        return True
+    """Deprecated no-op retained for import compatibility.
+
+    Descriptive water-source labels (Canal, Well, Pond, River, Rainfed, or
+    negated labels like 'no irrigation' / 'non-irrigated') must never manufacture
+    an operational irrigation_available assertion.
+    """
+    _ = water_source
     return None
 
 
@@ -724,7 +810,14 @@ def _pick_authoritative_plot_attribute(
         if not cleaned:
             continue
         acreage_val = getattr(plot, "acreage", None)
-        weight = float(acreage_val) if acreage_val is not None and acreage_val > 0 else 0.0
+        weight = (
+            float(acreage_val)
+            if acreage_val is not None
+            and not isinstance(acreage_val, bool)
+            and math.isfinite(float(acreage_val))
+            and float(acreage_val) > 0
+            else 0.0
+        )
         candidates.append((weight, cleaned))
         seen_lower.setdefault(cleaned.lower(), cleaned)
 
@@ -745,24 +838,40 @@ def _pick_authoritative_plot_attribute(
 
 
 def summarize_saved_plots(plots: List[Any]) -> Dict[str, Any]:
-    """Summarize persisted AgriculturalPlot rows into canonical area and farm-level attributes."""
-    total_acreage = 0.0
+    """Summarize persisted AgriculturalPlot rows without silently treating invalid areas as zero."""
+    sum_acreage = 0.0
+    invalid_area_plots: List[str] = []
     plot_summaries: List[Dict[str, Any]] = []
+
     for plot in plots:
+        plot_label = getattr(plot, "plot_name", None) or f"Plot #{getattr(plot, 'id', '?')}"
         raw_acreage = getattr(plot, "acreage", None)
-        acreage_val = float(raw_acreage) if raw_acreage is not None else None
+        sanitized_acreage: Optional[float] = None
         area_ha: Optional[float] = None
-        if acreage_val is not None:
-            if acreage_val > 0:
-                total_acreage += acreage_val
-                area_ha = round(area_to_hectares(acreage_val, "acres"), 6)
-            elif acreage_val == 0:
-                area_ha = 0.0
+
+        if raw_acreage is None or isinstance(raw_acreage, bool):
+            invalid_area_plots.append(f"{plot_label} (missing)")
+        else:
+            try:
+                acreage_float = float(raw_acreage)
+            except (TypeError, ValueError):
+                invalid_area_plots.append(f"{plot_label} (invalid)")
+            else:
+                if not math.isfinite(acreage_float):
+                    invalid_area_plots.append(f"{plot_label} (non-finite)")
+                elif acreage_float <= 0.0:
+                    sanitized_acreage = acreage_float
+                    invalid_area_plots.append(f"{plot_label} (non-positive={acreage_float})")
+                else:
+                    sanitized_acreage = acreage_float
+                    sum_acreage += acreage_float
+                    area_ha = round(area_to_hectares(acreage_float, "acres"), 6)
+
         plot_summaries.append(
             {
                 "id": plot.id,
                 "plot_name": plot.plot_name,
-                "acreage": acreage_val,
+                "acreage": sanitized_acreage,
                 "area_ha": area_ha,
                 "soil_type": getattr(plot, "soil_type", None),
                 "water_source": getattr(plot, "water_source", None),
@@ -771,14 +880,33 @@ def summarize_saved_plots(plots: List[Any]) -> Dict[str, Any]:
             }
         )
 
-    total_area_ha = round(area_to_hectares(total_acreage, "acres"), 6) if total_acreage > 0 else 0.0
+    warnings: List[str] = []
+    if not plots:
+        total_acreage: Optional[float] = 0.0
+        total_area_ha: Optional[float] = 0.0
+        farm_area_complete = False
+        area_is_authoritative = False
+    elif invalid_area_plots:
+        total_acreage = None
+        total_area_ha = None
+        farm_area_complete = False
+        area_is_authoritative = False
+        warnings.append(
+            "Saved farm plot portfolio area is incomplete ("
+            + "; ".join(invalid_area_plots)
+            + "); partial plot sum is not used as authoritative total farm area."
+        )
+    else:
+        total_acreage = round(sum_acreage, 6)
+        total_area_ha = round(area_to_hectares(total_acreage, "acres"), 6)
+        farm_area_complete = True
+        area_is_authoritative = True
+
     default_soil_type, soil_warn = _pick_authoritative_plot_attribute(plots, "soil_type", "soil_type")
     default_water_source, water_warn = _pick_authoritative_plot_attribute(
         plots, "water_source", "water_source"
     )
-    irrigation_inferred = infer_irrigation_from_water_source(default_water_source)
 
-    warnings: List[str] = []
     if soil_warn:
         warnings.append(soil_warn)
     if water_warn:
@@ -786,21 +914,24 @@ def summarize_saved_plots(plots: List[Any]) -> Dict[str, Any]:
 
     return {
         "plots": plot_summaries,
-        "total_acreage": round(total_acreage, 6),
+        "total_acreage": total_acreage,
         "total_area_ha": total_area_ha,
+        "farm_area_complete": farm_area_complete,
+        "area_is_authoritative": area_is_authoritative,
+        "invalid_area_plots": invalid_area_plots,
         "default_soil_type": default_soil_type,
         "default_water_source": default_water_source,
-        "irrigation_available_inferred": irrigation_inferred,
+        "irrigation_available_inferred": None,
         "warnings": warnings,
     }
 
 
 def get_latest_soil_health_card(db: Session, farmer_profile_id: int) -> Optional[FarmerSoilHealthCard]:
-    """Return the most recent Soil Health Card owned by farmer_profile_id, if any."""
+    """Return the most recent Soil Health Card owned by farmer_profile_id (dated cards first)."""
     return (
         db.query(FarmerSoilHealthCard)
         .filter(FarmerSoilHealthCard.farmer_profile_id == farmer_profile_id)
-        .order_by(FarmerSoilHealthCard.issue_date.desc(), FarmerSoilHealthCard.id.desc())
+        .order_by(FarmerSoilHealthCard.issue_date.desc().nulls_last(), FarmerSoilHealthCard.id.desc())
         .first()
     )
 
@@ -810,13 +941,15 @@ def apply_authoritative_farm_profile(
     *,
     profile: Any,
     db: Session,
-) -> tuple[DecisionPlanRequest, List[str]]:
+) -> tuple[DecisionPlanRequest, List[str], Dict[str, ProvenanceObservation[Any]]]:
     """Overlay persisted FarmerProfile, plot, and Soil Health Card authority onto a request.
 
-    Preserves missing DB attributes cleanly without fabricating synthetic data and
-    re-validates area-dependent constraints against the authoritative farm area.
+    Preserves missing DB attributes cleanly without fabricating synthetic data or
+    irrigation assertions, tracks per-field persisted provenance, and re-validates
+    area-dependent constraints against authoritative farm area.
     """
     notes: List[str] = []
+    persisted_provenance: Dict[str, ProvenanceObservation[Any]] = {}
     plots = list(getattr(profile, "plots", None) or [])
     plot_summary = summarize_saved_plots(plots)
     notes.extend(plot_summary["warnings"])
@@ -855,97 +988,175 @@ def apply_authoritative_farm_profile(
             )
         payload["taluk"] = persisted_taluk
 
-    # 2. Land area authority (positive persisted plot sum wins over request farm_area)
-    total_acreage = plot_summary["total_acreage"]
-    if total_acreage > 0.0:
+    region = f"{payload['state']}/{payload['district']}"
+
+    # 2. Land area authority (apply ONLY when all saved plots have valid positive acreage)
+    if plot_summary["area_is_authoritative"]:
+        total_acreage = float(plot_summary["total_acreage"])
+        persisted_ha = float(plot_summary["total_area_ha"])
         req_farm_ha = request.normalized_farm_area_ha()
-        persisted_ha = plot_summary["total_area_ha"]
+        land_note = f"Derived from {len(plots)} persisted AgriculturalPlot record(s) for FarmerProfile #{profile.id}."
         if abs(req_farm_ha - persisted_ha) > 1e-4:
-            notes.append(
+            override_msg = (
                 f"Persisted farm plot area ({total_acreage:.4f} acres / {persisted_ha:.4f} ha) "
                 f"overrode request farm_area ({request.farm_area} {request.area_unit})."
             )
+            notes.append(override_msg)
+            land_note = override_msg
+
         payload["farm_area"] = total_acreage
         payload["area_unit"] = "acres"
+        persisted_provenance["total_available_ha"] = ProvenanceObservation[float](
+            value=persisted_ha,
+            unit=CanonicalUnit.HECTARE.value,
+            source=f"Persisted FarmerProfile #{profile.id} AgriculturalPlots ({len(plots)} plot(s))",
+            region=region,
+            applicable_season=request.season,
+            observation_date=request.observation_date,
+            data_quality=DataQuality.HISTORICAL,
+            missing_status=MissingDataStatus.AVAILABLE,
+            original_value=total_acreage,
+            original_unit="acres",
+            conversion_method="area_to_hectares",
+            notes=land_note,
+        )
+    elif not plots:
+        notes.append(
+            "No persisted farm plots found for farmer profile; preserving request farm_area."
+        )
     else:
         notes.append(
-            "No persisted positive plot acreage found for farmer profile; using request farm_area."
+            "Persisted plot portfolio area is incomplete or invalid; preserving request farm_area without using a partial sum."
         )
 
     # 3. Soil authority (saved plot soil_type + latest Soil Health Card pH/OC)
     soil_payload: Optional[Dict[str, Any]] = dict(payload["soil_info"]) if payload.get("soil_info") else None
     saved_soil_type = plot_summary["default_soil_type"]
     if saved_soil_type:
+        soil_type_note = f"Persisted AgriculturalPlot soil_type '{saved_soil_type}' for FarmerProfile #{profile.id}."
         if soil_payload is None:
             soil_payload = {}
         elif soil_payload.get("soil_type") and soil_payload["soil_type"].strip().lower() != saved_soil_type.lower():
-            notes.append(
+            override_msg = (
                 f"Persisted plot soil_type '{saved_soil_type}' overrode request soil_type '{soil_payload['soil_type']}'."
             )
+            notes.append(override_msg)
+            soil_type_note = override_msg
         soil_payload["soil_type"] = saved_soil_type
+        persisted_provenance["soil_type"] = ProvenanceObservation[str](
+            value=saved_soil_type,
+            unit="text",
+            source=f"Persisted FarmerProfile #{profile.id} AgriculturalPlots",
+            region=region,
+            applicable_season=request.season,
+            data_quality=DataQuality.HISTORICAL,
+            missing_status=MissingDataStatus.AVAILABLE,
+            notes=soil_type_note,
+        )
 
     if latest_shc is not None:
-        if soil_payload is None:
-            soil_payload = {}
+        raw_issue = getattr(latest_shc, "issue_date", None)
+        shc_obs_date: Optional[date] = (
+            raw_issue.date() if isinstance(raw_issue, datetime) else raw_issue
+        )
+        lab_suffix = f" ({latest_shc.testing_lab_name})" if getattr(latest_shc, "testing_lab_name", None) else ""
+        shc_source = f"Persisted FarmerSoilHealthCard #{latest_shc.id}{lab_suffix}"
+
         if latest_shc.ph_level is not None:
-            if (
-                soil_payload.get("soil_ph") is not None
-                and abs(float(soil_payload["soil_ph"]) - float(latest_shc.ph_level)) > 1e-3
-            ):
-                notes.append(
-                    f"Persisted Soil Health Card soil_ph ({latest_shc.ph_level}) overrode request soil_ph ({soil_payload['soil_ph']})."
+            if soil_payload is None:
+                soil_payload = {}
+            ph_val = float(latest_shc.ph_level)
+            ph_note = f"Laboratory soil pH from {shc_source}."
+            if soil_payload.get("soil_ph") is not None and abs(float(soil_payload["soil_ph"]) - ph_val) > 1e-3:
+                override_msg = (
+                    f"Persisted Soil Health Card soil_ph ({ph_val}) overrode request soil_ph ({soil_payload['soil_ph']})."
                 )
-            soil_payload["soil_ph"] = float(latest_shc.ph_level)
+                notes.append(override_msg)
+                ph_note = override_msg
+            soil_payload["soil_ph"] = ph_val
+            persisted_provenance["soil_ph"] = ProvenanceObservation[float](
+                value=ph_val,
+                unit=CanonicalUnit.PH.value,
+                source=shc_source,
+                region=region,
+                applicable_season=request.season,
+                observation_date=shc_obs_date,
+                data_quality=DataQuality.HISTORICAL,
+                missing_status=MissingDataStatus.AVAILABLE,
+                notes=ph_note,
+            )
+
         if latest_shc.organic_carbon_percent is not None:
+            if soil_payload is None:
+                soil_payload = {}
+            oc_val = float(latest_shc.organic_carbon_percent)
+            oc_note = f"Laboratory organic carbon (%) from {shc_source}."
             if (
                 soil_payload.get("organic_carbon_pct") is not None
-                and abs(float(soil_payload["organic_carbon_pct"]) - float(latest_shc.organic_carbon_percent)) > 1e-3
+                and abs(float(soil_payload["organic_carbon_pct"]) - oc_val) > 1e-3
             ):
-                notes.append(
-                    f"Persisted Soil Health Card organic_carbon_pct ({latest_shc.organic_carbon_percent}) "
+                override_msg = (
+                    f"Persisted Soil Health Card organic_carbon_pct ({oc_val}) "
                     f"overrode request organic_carbon_pct ({soil_payload['organic_carbon_pct']})."
                 )
-            soil_payload["organic_carbon_pct"] = float(latest_shc.organic_carbon_percent)
-        if not soil_payload.get("source"):
-            soil_payload["source"] = f"Persisted FarmerSoilHealthCard #{latest_shc.id}"
-        if soil_payload.get("observation_date") is None and latest_shc.issue_date is not None:
-            soil_payload["observation_date"] = latest_shc.issue_date
+                notes.append(override_msg)
+                oc_note = override_msg
+            soil_payload["organic_carbon_pct"] = oc_val
+            persisted_provenance["organic_carbon_pct"] = ProvenanceObservation[float](
+                value=oc_val,
+                unit=CanonicalUnit.PERCENT.value,
+                source=shc_source,
+                region=region,
+                applicable_season=request.season,
+                observation_date=shc_obs_date,
+                data_quality=DataQuality.HISTORICAL,
+                missing_status=MissingDataStatus.AVAILABLE,
+                notes=oc_note,
+            )
+
+        if soil_payload is not None:
+            if not soil_payload.get("source") and (
+                latest_shc.ph_level is not None or latest_shc.organic_carbon_percent is not None
+            ):
+                soil_payload["source"] = shc_source
+            if soil_payload.get("observation_date") is None and shc_obs_date is not None:
+                soil_payload["observation_date"] = shc_obs_date
 
     if soil_payload is not None:
-        # Validate constructed SoilObservationInput cleanly
         SoilObservationInput.model_validate(soil_payload)
         payload["soil_info"] = soil_payload
 
-    # 4. Water source & irrigation authority (persisted plot water_source)
+    # 4. Categorical water_source authority ONLY (never infer/overwrite operational irrigation_available)
     water_payload: Dict[str, Any] = dict(payload.get("water") or {})
     saved_water_source = plot_summary["default_water_source"]
-    inferred_irrig = plot_summary["irrigation_available_inferred"]
     if saved_water_source:
         req_ws = water_payload.get("water_source")
+        ws_note = (
+            "Descriptive categorical water-source label from persisted AgriculturalPlot; "
+            "does not imply seasonal water availability or volume."
+        )
         if req_ws and req_ws.strip().lower() != saved_water_source.lower():
-            notes.append(
+            override_msg = (
                 f"Persisted plot water_source '{saved_water_source}' overrode request water_source '{req_ws}'."
             )
+            notes.append(override_msg)
+            ws_note = f"{override_msg} {ws_note}"
         water_payload["water_source"] = saved_water_source
-        if water_payload.get("irrigation_available") is None and inferred_irrig is not None:
-            water_payload["irrigation_available"] = inferred_irrig
-            notes.append(
-                f"Inferred irrigation_available={inferred_irrig} from persisted water_source '{saved_water_source}'."
-            )
-        elif (
-            inferred_irrig is not None
-            and water_payload.get("irrigation_available") is not None
-            and bool(water_payload["irrigation_available"]) != bool(inferred_irrig)
-        ):
-            notes.append(
-                f"Persisted plot water_source '{saved_water_source}' overrode request irrigation_available="
-                f"{water_payload['irrigation_available']} with {inferred_irrig}."
-            )
-            water_payload["irrigation_available"] = inferred_irrig
+        persisted_provenance["water_source"] = ProvenanceObservation[str](
+            value=saved_water_source,
+            unit="text",
+            source=f"Persisted FarmerProfile #{profile.id} AgriculturalPlots",
+            region=region,
+            applicable_season=request.season,
+            data_quality=DataQuality.HISTORICAL,
+            missing_status=MissingDataStatus.AVAILABLE,
+            notes=ws_note,
+        )
     WaterPlanInput.model_validate(water_payload)
     payload["water"] = water_payload
 
     # Re-validate full DecisionPlanRequest against authoritative farm_area (raises ValueError -> HTTP 422 on mismatch)
     effective_request = DecisionPlanRequest.model_validate(payload)
-    return effective_request, _dedupe_preserve_order(notes)
+    return effective_request, _dedupe_preserve_order(notes), persisted_provenance
+
 

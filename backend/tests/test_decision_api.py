@@ -1,17 +1,28 @@
 """API security, authorization, ownership, and end-to-end integration tests for Decision & Onboarding APIs."""
 
-from datetime import date
+from datetime import date, datetime, timezone
+from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.core.database import get_db
 from app.core.security import create_access_token, get_password_hash
+from app.intelligence.constants import DataQuality
+from app.intelligence.decision.models import MissingDataStatus
 from app.intelligence.decision.units import area_to_hectares
 from app.main import app
+from app.models.activity import CropRecord
 from app.models.farm import AgriculturalPlot
 from app.models.soil import FarmerSoilHealthCard
 from app.models.user import FarmerProfile, User, UserRole
-from app.services.decision_orchestration_service import decision_orchestration_service
+from app.schemas.onboarding import PlotInputSchema
+from app.services.agricultural_data_service import agricultural_data_service
+from app.services.decision_orchestration_service import (
+    decision_orchestration_service,
+    infer_irrigation_from_water_source,
+    summarize_saved_plots,
+)
 
 client = TestClient(app)
 
@@ -233,7 +244,8 @@ def test_onboarding_post_and_get_saved_farm_profile_with_shc():
     assert data["total_area_ha"] == pytest.approx(area_to_hectares(5.0, "acres"), rel=1e-5)
     assert data["default_soil_type"] == "ALLUVIAL"
     assert data["default_water_source"] == "Canal"
-    assert data["irrigation_available_inferred"] is True
+    assert data["irrigation_available_inferred"] is None
+    assert data["farm_area_complete"] is True
     assert data["latest_soil_health_card"] is not None
     assert data["latest_soil_health_card"]["ph_level"] == pytest.approx(6.1)
     assert data["latest_soil_health_card"]["organic_carbon_percent"] == pytest.approx(1.25)
@@ -466,6 +478,15 @@ def test_persisted_farm_profile_precedence_and_bound_revalidation():
     assert "Persisted farmer profile state 'Kerala'" in warnings_text
     assert "Persisted farm plot area" in warnings_text
     assert "Persisted Soil Health Card soil_ph" in warnings_text
+    # Explicit farmer irrigation_available=False is NOT overwritten by static 'Canal' label
+    assert body["input_provenance"]["irrigation_available"]["value"] is False
+    assert body["input_provenance"]["irrigation_available"]["data_quality"] == DataQuality.FARMER_PROVIDED.value
+    # Authoritative persisted plot & SHC provenance must NOT say 'Caller / API Request' or FARMER_PROVIDED
+    assert "AgriculturalPlots" in body["input_provenance"]["total_available_ha"]["source"]
+    assert body["input_provenance"]["total_available_ha"]["data_quality"] == DataQuality.HISTORICAL.value
+    assert "FarmerSoilHealthCard" in body["input_provenance"]["soil_ph"]["source"]
+    assert body["input_provenance"]["soil_ph"]["data_quality"] == DataQuality.HISTORICAL.value
+    assert body["input_provenance"]["soil_ph"]["observation_date"] == "2026-04-01"
 
     # Re-validation check: 5 ha forced minimum exceeds persisted 2.0 acres (~0.809 ha) -> HTTP 422
     invalid_bound_payload = _valid_decision_payload(
@@ -645,3 +666,459 @@ def test_admin_role_with_owned_profile_allowed_and_missing_profile_404():
         json=_valid_decision_payload(),
     )
     assert res_plan.status_code == 200, res_plan.text
+
+
+# ---------------------------------------------------------------------------
+# M5.3.2 Farm Profile Data Integrity Regression Tests
+# ---------------------------------------------------------------------------
+
+
+def test_water_source_never_fabricates_or_overwrites_irrigation_availability():
+    # Keywords including negations never manufacture a boolean assertion
+    for raw_label in ("Canal", "Well", "Pond", "River", "Rainfed", "no irrigation", "not irrigated", "non-irrigated"):
+        assert infer_irrigation_from_water_source(raw_label) is None
+        ctx = agricultural_data_service.resolve_environmental_context(
+            state="Kerala",
+            district="Palakkad",
+            water_source=raw_label,
+            irrigation_available=None,
+        )
+        assert ctx["irrigation_available"] is None
+        assert "irrigation_available" not in ctx["provenance"]
+
+    # 1. Saved Canal + explicit request irrigation_available=False -> stays False
+    _, token_canal = _register_and_token(
+        phone_number="+919876543020",
+        role=UserRole.FARMER,
+        full_name="Dry Canal Farmer",
+    )
+    headers_canal = {"Authorization": f"Bearer {token_canal}"}
+    client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers_canal,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [
+                {"plot_name": "Canal Plot", "acreage": 2.5, "soil_type": "ALLUVIAL", "water_source": "Canal"}
+            ],
+        },
+    )
+    resp_false = client.post(
+        "/api/v1/decision/plan",
+        headers=headers_canal,
+        json=_valid_decision_payload(
+            water={"irrigation_available": False, "effective_rainfall_mm": 400.0},
+        ),
+    )
+    assert resp_false.status_code == 200, resp_false.text
+    b_false = resp_false.json()
+    assert b_false["input_provenance"]["irrigation_available"]["value"] is False
+    assert b_false["input_provenance"]["irrigation_available"]["data_quality"] == DataQuality.FARMER_PROVIDED.value
+    assert b_false["input_provenance"]["water_source"]["value"] == "Canal"
+    assert b_false["input_provenance"]["water_source"]["data_quality"] == DataQuality.HISTORICAL.value
+    assert b_false["input_provenance"]["available_water"]["missing_status"] == MissingDataStatus.NOT_PROVIDED.value
+
+    # 2. Saved Canal + missing irrigation_available -> stays NOT_PROVIDED, no assured irrigation claim
+    resp_missing = client.post(
+        "/api/v1/decision/plan",
+        headers=headers_canal,
+        json=_valid_decision_payload(
+            water={"effective_rainfall_mm": 400.0},
+        ),
+    )
+    assert resp_missing.status_code == 200, resp_missing.text
+    b_missing = resp_missing.json()
+    assert b_missing["input_provenance"]["irrigation_available"]["value"] is None
+    assert b_missing["input_provenance"]["irrigation_available"]["missing_status"] == MissingDataStatus.NOT_PROVIDED.value
+    assert b_missing["input_provenance"]["available_water"]["missing_status"] == MissingDataStatus.NOT_PROVIDED.value
+    assert "Assured irrigation available." not in str(b_missing["ranking"])
+
+    # 3. Saved Well + request irrigation_available=True -> remains True
+    _, token_well = _register_and_token(
+        phone_number="+919876543021",
+        role=UserRole.FARMER,
+        full_name="Well Farmer",
+    )
+    headers_well = {"Authorization": f"Bearer {token_well}"}
+    client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers_well,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [
+                {"plot_name": "Well Plot", "acreage": 2.5, "soil_type": "ALLUVIAL", "water_source": "Well"}
+            ],
+        },
+    )
+    resp_true = client.post(
+        "/api/v1/decision/plan",
+        headers=headers_well,
+        json=_valid_decision_payload(
+            water={"irrigation_available": True, "effective_rainfall_mm": 400.0},
+        ),
+    )
+    assert resp_true.status_code == 200, resp_true.text
+    assert resp_true.json()["input_provenance"]["irrigation_available"]["value"] is True
+
+
+def test_plot_input_validation_rejects_zero_negative_nan_inf_and_missing():
+    for bad in (0.0, -2.5, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValidationError):
+            PlotInputSchema(plot_name="Bad", acreage=bad, soil_type="ALLUVIAL", water_source="Canal")
+
+    with pytest.raises(ValidationError):
+        PlotInputSchema(plot_name="Missing", soil_type="ALLUVIAL", water_source="Canal")
+
+    _, token = _register_and_token(
+        phone_number="+919876543022",
+        role=UserRole.FARMER,
+        full_name="Validation Plot Farmer",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    for bad_val in (0, -1.0, None):
+        plot_item = {"plot_name": "P", "soil_type": "ALLUVIAL", "water_source": "Canal"}
+        if bad_val is not None:
+            plot_item["acreage"] = bad_val
+        r = client.post(
+            "/api/v1/onboarding/farm",
+            headers=headers,
+            json={"state": "Kerala", "district": "Palakkad", "plots": [plot_item]},
+        )
+        assert r.status_code == 422
+
+
+def test_incomplete_or_legacy_invalid_plot_areas_handled_safely_and_never_override():
+    # Unit-level checks on legacy invalid DB plot records (None, 0, negative, NaN, inf)
+    summary_valid = summarize_saved_plots(
+        [
+            SimpleNamespace(id=1, plot_name="P1", acreage=2.25, soil_type="ALLUVIAL", water_source="Canal"),
+            SimpleNamespace(id=2, plot_name="P2", acreage=1.75, soil_type="ALLUVIAL", water_source="Canal"),
+        ]
+    )
+    assert summary_valid["farm_area_complete"] is True
+    assert summary_valid["area_is_authoritative"] is True
+    assert summary_valid["total_acreage"] == pytest.approx(4.0)
+    assert summary_valid["total_area_ha"] == pytest.approx(area_to_hectares(4.0, "acres"), rel=1e-5)
+
+    for bad_acreage in (None, 0.0, -3.0, float("nan"), float("inf"), float("-inf")):
+        partial = summarize_saved_plots(
+            [
+                SimpleNamespace(id=1, plot_name="ValidPlot", acreage=3.0, soil_type="ALLUVIAL", water_source="Canal"),
+                SimpleNamespace(id=2, plot_name="CorruptPlot", acreage=bad_acreage, soil_type="ALLUVIAL", water_source="Canal"),
+            ]
+        )
+        assert partial["farm_area_complete"] is False
+        assert partial["area_is_authoritative"] is False
+        assert partial["total_acreage"] is None
+        assert partial["total_area_ha"] is None
+        assert partial["warnings"]
+
+    # API-level end-to-end check: valid plot (3.0 ac) + legacy 0.0 / negative plot in DB
+    _, token = _register_and_token(
+        phone_number="+919876543023",
+        role=UserRole.FARMER,
+        full_name="Partial Plot Farmer",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    onboard = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [{"plot_name": "ValidPlot", "acreage": 3.0, "soil_type": "ALLUVIAL", "water_source": "Canal"}],
+        },
+    )
+    profile_id = onboard.json()["farmer_profile_id"]
+
+    db, gen = _db_session()
+    try:
+        db.add(
+            AgriculturalPlot(
+                farmer_profile_id=profile_id,
+                plot_name="LegacyZeroPlot",
+                acreage=0.0,
+                soil_type="ALLUVIAL",
+                water_source="Canal",
+            )
+        )
+        db.commit()
+    finally:
+        _close_db_gen(gen)
+
+    get_resp = client.get("/api/v1/onboarding/farm", headers=headers)
+    assert get_resp.status_code == 200, get_resp.text
+    get_data = get_resp.json()
+    assert get_data["farm_area_complete"] is False
+    assert get_data["total_acreage"] is None
+    assert get_data["total_area_ha"] is None
+    assert get_data["warnings"]
+
+    # POST /decision/plan must preserve request farm_area (2.5 ha) instead of overriding with 3.0 acres
+    plan_resp = client.post(
+        "/api/v1/decision/plan",
+        headers=headers,
+        json=_valid_decision_payload(farm_area=2.5, area_unit="ha"),
+    )
+    assert plan_resp.status_code == 200, plan_resp.text
+    plan_body = plan_resp.json()
+    assert plan_body["farm_context"]["farm_area_ha"] == pytest.approx(2.5, rel=1e-4)
+    assert plan_body["input_provenance"]["total_available_ha"]["source"] == "Caller / API Request"
+    assert plan_body["input_provenance"]["total_available_ha"]["data_quality"] == DataQuality.FARMER_PROVIDED.value
+    assert any("incomplete" in w.lower() for w in plan_body["warnings"])
+
+
+def test_reonboarding_does_not_double_count_and_preserves_history():
+    _, token = _register_and_token(
+        phone_number="+919876543024",
+        role=UserRole.FARMER,
+        full_name="Reonboard Farmer",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    payload_1 = {
+        "state": "Kerala",
+        "district": "Palakkad",
+        "plots": [
+            {"plot_name": "North Plot", "acreage": 2.0, "soil_type": "ALLUVIAL", "water_source": "Canal"},
+            {"plot_name": "South Plot", "acreage": 3.0, "soil_type": "ALLUVIAL", "water_source": "Canal"},
+        ],
+    }
+    r1 = client.post("/api/v1/onboarding/farm", headers=headers, json=payload_1)
+    assert r1.status_code == 200
+    profile_id = r1.json()["farmer_profile_id"]
+
+    # Attach SHC to South Plot, and CropRecord to North Plot
+    db, gen = _db_session()
+    try:
+        plots = (
+            db.query(AgriculturalPlot)
+            .filter(AgriculturalPlot.farmer_profile_id == profile_id)
+            .order_by(AgriculturalPlot.id.asc())
+            .all()
+        )
+        north_id, south_id = plots[0].id, plots[1].id
+        shc = FarmerSoilHealthCard(
+            farmer_profile_id=profile_id,
+            plot_id=south_id,
+            ph_level=6.3,
+            organic_carbon_percent=1.0,
+            testing_lab_name="KVK Lab",
+            issue_date=datetime(2026, 4, 10, 9, 0, tzinfo=timezone.utc),
+        )
+        rec = CropRecord(
+            plot_id=north_id,
+            crop_name="Paddy",
+            season="VIRIPPU",
+            quantity_produced=20.0,
+            quantity_unit="quintal",
+        )
+        db.add_all([shc, rec])
+        db.commit()
+        shc_id = shc.id
+    finally:
+        _close_db_gen(gen)
+
+    # 1. Re-submit identical plots -> still 5.0 acres (NO double counting)
+    r2 = client.post("/api/v1/onboarding/farm", headers=headers, json=payload_1)
+    assert r2.status_code == 200
+    g2 = client.get("/api/v1/onboarding/farm", headers=headers).json()
+    assert g2["total_acreage"] == pytest.approx(5.0)
+    assert len(g2["plots"]) == 2
+
+    # 2. Removing North Plot (which has CropRecord!) returns 409 and rolls back cleanly without changing portfolio
+    r_conflict = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Tamil Nadu",
+            "district": "Madurai",
+            "plots": [{"plot_name": "South Plot", "acreage": 3.0, "soil_type": "ALLUVIAL", "water_source": "Canal"}],
+        },
+    )
+    assert r_conflict.status_code == 409
+    g_after_rollback = client.get("/api/v1/onboarding/farm", headers=headers).json()
+    assert g_after_rollback["state"] == "Kerala"
+    assert g_after_rollback["total_acreage"] == pytest.approx(5.0)
+
+    # 3. Updating North Plot & removing unreferenced South Plot (has SHC only) preserves SHC with plot_id=None
+    r3 = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [{"plot_name": "North Plot", "acreage": 4.25, "soil_type": "LATERITE", "water_source": "Well"}],
+        },
+    )
+    assert r3.status_code == 200
+    g3 = client.get("/api/v1/onboarding/farm", headers=headers).json()
+    assert g3["total_acreage"] == pytest.approx(4.25)
+    assert len(g3["plots"]) == 1
+    assert g3["plots"][0]["id"] == north_id
+    assert g3["plots"][0]["water_source"] == "Well"
+    assert g3["latest_soil_health_card"] is not None
+    assert g3["latest_soil_health_card"]["id"] == shc_id
+    assert g3["latest_soil_health_card"]["plot_id"] is None
+
+
+def test_shc_non_midnight_datetime_nulls_last_tie_break_and_partial_fields():
+    _, token = _register_and_token(
+        phone_number="+919876543025",
+        role=UserRole.FARMER,
+        full_name="SHC Edge Case Farmer",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    onboard = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [{"plot_name": "SHC Plot", "acreage": 2.0, "soil_type": "ALLUVIAL", "water_source": "Canal"}],
+        },
+    )
+    profile_id = onboard.json()["farmer_profile_id"]
+
+    db, gen = _db_session()
+    try:
+        # Card 1: older date, full values
+        c1 = FarmerSoilHealthCard(
+            farmer_profile_id=profile_id,
+            ph_level=5.2,
+            organic_carbon_percent=0.5,
+            testing_lab_name="Older Lab",
+            issue_date=datetime(2026, 3, 1, 8, 15, tzinfo=timezone.utc),
+        )
+        # Card 2: same latest non-midnight timestamp (earlier id)
+        c2 = FarmerSoilHealthCard(
+            farmer_profile_id=profile_id,
+            ph_level=5.9,
+            organic_carbon_percent=0.95,
+            testing_lab_name="Equal Date Older ID Lab",
+            issue_date=datetime(2026, 4, 15, 14, 30, tzinfo=timezone.utc),
+        )
+        # Card 3: same latest non-midnight timestamp, HIGHER id -> missing organic_carbon_percent!
+        c3 = FarmerSoilHealthCard(
+            farmer_profile_id=profile_id,
+            ph_level=6.4,
+            organic_carbon_percent=None,
+            testing_lab_name="Latest Lab Palakkad",
+            issue_date=datetime(2026, 4, 15, 14, 30, tzinfo=timezone.utc),
+        )
+        # Card 4: undated card (higher id, issue_date=None) -> MUST NOT beat dated cards!
+        c4 = FarmerSoilHealthCard(
+            farmer_profile_id=profile_id,
+            ph_level=8.5,
+            organic_carbon_percent=2.5,
+            testing_lab_name="Undated Lab",
+            issue_date=None,
+        )
+        db.add_all([c1, c2, c3, c4])
+        db.commit()
+        expected_shc_id = c3.id
+
+        ctx = agricultural_data_service.resolve_environmental_context(
+            state="Kerala",
+            district="Palakkad",
+            farmer_profile_id=profile_id,
+            db=db,
+        )
+        assert ctx["soil_ph"] == pytest.approx(6.4)
+    finally:
+        _close_db_gen(gen)
+
+    # 1. GET /onboarding/farm handles non-midnight datetime without error and returns c3
+    g = client.get("/api/v1/onboarding/farm", headers=headers)
+    assert g.status_code == 200, g.text
+    shc_json = g.json()["latest_soil_health_card"]
+    assert shc_json["id"] == expected_shc_id
+    assert shc_json["ph_level"] == pytest.approx(6.4)
+
+    # 2. POST /decision/plan: persisted pH (6.4) overrides request pH (7.9),
+    # while missing organic_carbon_percent on SHC preserves request organic_carbon_pct (1.35) & caller provenance!
+    plan = client.post(
+        "/api/v1/decision/plan",
+        headers=headers,
+        json=_valid_decision_payload(
+            soil_info={
+                "soil_type": "ALLUVIAL",
+                "soil_ph": 7.9,
+                "organic_carbon_pct": 1.35,
+                "drainage": "MODERATE",
+                "source": "Caller Soil Report",
+                "observation_date": "2026-03-20",
+            }
+        ),
+    )
+    assert plan.status_code == 200, plan.text
+    body = plan.json()
+    ph_prov = body["input_provenance"]["soil_ph"]
+    oc_prov = body["input_provenance"]["organic_carbon_pct"]
+
+    assert ph_prov["value"] == pytest.approx(6.4)
+    assert f"FarmerSoilHealthCard #{expected_shc_id}" in ph_prov["source"]
+    assert ph_prov["observation_date"] == "2026-04-15"
+    assert ph_prov["data_quality"] == DataQuality.HISTORICAL.value
+
+    assert oc_prov["value"] == pytest.approx(1.35)
+    assert oc_prov["source"] == "Caller Soil Report"
+    assert oc_prov["observation_date"] == "2026-03-20"
+    assert oc_prov["data_quality"] == DataQuality.FARMER_PROVIDED.value
+
+
+def test_onboarding_post_authorization_aligned_with_farmer_and_admin_roles():
+    # Unauthenticated -> 401
+    onboard_body = {
+        "state": "Kerala",
+        "district": "Palakkad",
+        "plots": [{"plot_name": "Plot 1", "acreage": 1.5, "soil_type": "ALLUVIAL", "water_source": "Canal"}],
+    }
+    assert client.post("/api/v1/onboarding/farm", json=onboard_body).status_code == 401
+
+    # BUYER -> 403
+    _, buyer_token = _register_and_token(
+        phone_number="+919876543026",
+        role=UserRole.BUYER,
+        full_name="Buyer Rejected",
+    )
+    assert (
+        client.post(
+            "/api/v1/onboarding/farm",
+            headers={"Authorization": f"Bearer {buyer_token}"},
+            json=onboard_body,
+        ).status_code
+        == 403
+    )
+
+    # ADMIN -> allowed ONLY for own profile
+    db, gen = _db_session()
+    try:
+        admin_user = User(
+            phone_number="+919876543027",
+            hashed_password=get_password_hash("AdminPass@123"),
+            full_name="Admin Own Profile",
+            role=UserRole.ADMIN,
+            preferred_language="en",
+            is_active=True,
+        )
+        db.add(admin_user)
+        db.commit()
+        db.refresh(admin_user)
+        admin_id = admin_user.id
+    finally:
+        _close_db_gen(gen)
+
+    admin_token = create_access_token(subject=admin_id)
+    r_admin = client.post(
+        "/api/v1/onboarding/farm",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json=onboard_body,
+    )
+    assert r_admin.status_code == 200, r_admin.text
+    g_admin = client.get("/api/v1/onboarding/farm", headers={"Authorization": f"Bearer {admin_token}"})
+    assert g_admin.status_code == 200
+    assert g_admin.json()["farmer_profile_id"] == r_admin.json()["farmer_profile_id"]
+

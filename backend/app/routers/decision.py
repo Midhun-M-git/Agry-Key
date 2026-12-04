@@ -28,7 +28,7 @@ async def plan_farm_decisions_endpoint(
 ):
     """Generate a ranked crop evaluation and farm land allocation for the authenticated farmer."""
     try:
-        effective_request, profile_notes = apply_authoritative_farm_profile(
+        effective_request, profile_notes, persisted_provenance = apply_authoritative_farm_profile(
             request,
             profile=profile,
             db=db,
@@ -37,6 +37,7 @@ async def plan_farm_decisions_endpoint(
             effective_request,
             db=db,
             authorized_farmer_profile_id=profile.id,
+            persisted_provenance=persisted_provenance,
         )
     except ValueError as exc:
         raise HTTPException(

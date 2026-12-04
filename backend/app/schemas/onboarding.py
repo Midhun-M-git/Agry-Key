@@ -1,13 +1,24 @@
-from typing import List, Optional
-from pydantic import BaseModel, Field
+from datetime import datetime
+import math
+from typing import Dict, List, Optional, Union
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class PlotInputSchema(BaseModel):
-    plot_name: str = "Main Plot"
-    acreage: float
-    soil_type: str  # Red, Black, Loamy, Alluvial
-    water_source: str  # Borewell, Canal, Rainfed
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    plot_name: str = Field(default="Main Plot", min_length=1, max_length=50)
+    acreage: float = Field(..., gt=0.0, le=25000.0)
+    soil_type: str = Field(..., min_length=1, max_length=50)  # Red, Black, Loamy, Alluvial
+    water_source: str = Field(..., min_length=1, max_length=50)  # Borewell, Canal, Rainfed
     crops_currently_grown: List[str] = []
+
+    @field_validator("acreage")
+    @classmethod
+    def ensure_finite_positive_acreage(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError("acreage must be a finite positive number.")
+        return value
 
 
 class LivestockInputSchema(BaseModel):
@@ -47,12 +58,6 @@ class FarmOnboardingResponse(BaseModel):
     summary_message: str
 
 
-from datetime import date
-from typing import Dict, Optional, Union
-
-from pydantic import ConfigDict
-
-
 class SavedPlotResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -78,7 +83,7 @@ class SavedSoilHealthSummary(BaseModel):
     phosphorus_status: Optional[str] = None
     potassium_status: Optional[str] = None
     testing_lab_name: Optional[str] = None
-    issue_date: Optional[date] = None
+    issue_date: Optional[datetime] = None
 
 
 class SavedFarmProfileResponse(BaseModel):
@@ -91,8 +96,10 @@ class SavedFarmProfileResponse(BaseModel):
     longitude: Optional[float] = None
     voice_preference: Optional[Union[bool, str]] = None
     plots: List[SavedPlotResponse]
-    total_acreage: float
-    total_area_ha: float
+    total_acreage: Optional[float] = None
+    total_area_ha: Optional[float] = None
+    farm_area_complete: bool = True
+    warnings: List[str] = Field(default_factory=list)
     default_soil_type: Optional[str] = None
     default_water_source: Optional[str] = None
     irrigation_available_inferred: Optional[bool] = None
