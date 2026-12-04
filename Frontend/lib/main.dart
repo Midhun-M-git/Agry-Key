@@ -2,10 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'core/app_state.dart';
 import 'core/locale_provider.dart';
 import 'l10n/app_localizations.dart';
 import 'core/app_theme.dart';
 import 'core/app_router.dart';
+import 'services/api_service.dart';
+import 'services/decision_service.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,11 +29,50 @@ void main() {
   runApp(const ProviderScope(child: AgriKeyApp()));
 }
 
-class AgriKeyApp extends ConsumerWidget {
+class AgriKeyApp extends ConsumerStatefulWidget {
   const AgriKeyApp({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AgriKeyApp> createState() => _AgriKeyAppState();
+}
+
+class _AgriKeyAppState extends ConsumerState<AgriKeyApp> {
+  late final GoRouter _router;
+  bool _handlingSessionExpiry = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _router = AppRouter.create();
+    ApiService.onSessionExpired = _onGlobalSessionExpired;
+  }
+
+  @override
+  void dispose() {
+    if (ApiService.onSessionExpired == _onGlobalSessionExpired) {
+      ApiService.onSessionExpired = null;
+    }
+    _router.dispose();
+    super.dispose();
+  }
+
+  void _onGlobalSessionExpired() {
+    if (!mounted || _handlingSessionExpiry) return;
+    _handlingSessionExpiry = true;
+    try {
+      ref.read(authProvider.notifier).setTokens(accessToken: '', refreshToken: '');
+      ref.read(savedFarmProfileProvider.notifier).clear();
+      final currentPath = _router.routerDelegate.currentConfiguration.uri.path;
+      if (currentPath != '/login') {
+        _router.go('/login');
+      }
+    } finally {
+      _handlingSessionExpiry = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final currentLocale = ref.watch(localeProvider);
     return MaterialApp.router(
       debugShowCheckedModeBanner: false,
@@ -43,7 +86,7 @@ class AgriKeyApp extends ConsumerWidget {
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
-      routerConfig: AppRouter.create(),
+      routerConfig: _router,
     );
   }
 }

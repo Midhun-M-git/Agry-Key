@@ -257,6 +257,9 @@ class SavedFarmProfile {
   final double? longitude;
   final dynamic voicePreference;
   final List<Plot> plots;
+  final List<Livestock> livestock;
+  final List<Poultry> poultry;
+  final List<Aquaculture> aquaculture;
   final double? totalAcreage;
   final double? totalAreaHa;
   final bool farmAreaComplete;
@@ -277,6 +280,9 @@ class SavedFarmProfile {
     this.longitude,
     this.voicePreference,
     this.plots = const [],
+    this.livestock = const [],
+    this.poultry = const [],
+    this.aquaculture = const [],
     this.totalAcreage,
     this.totalAreaHa,
     this.farmAreaComplete = true,
@@ -293,6 +299,9 @@ class SavedFarmProfile {
 
   factory SavedFarmProfile.fromJson(Map<String, dynamic> json) {
     final rawPlots = json['plots'] as List<dynamic>? ?? const [];
+    final rawLivestock = json['livestock'] as List<dynamic>? ?? const [];
+    final rawPoultry = json['poultry'] as List<dynamic>? ?? const [];
+    final rawAqua = json['aquaculture'] as List<dynamic>? ?? const [];
     final rawWarnings = json['warnings'] as List<dynamic>? ?? const [];
     final rawCounts = json['unit_counts'] as Map<String, dynamic>? ?? const {};
     final rawShc = json['latest_soil_health_card'] as Map<String, dynamic>?;
@@ -318,6 +327,18 @@ class SavedFarmProfile {
           .whereType<Map<String, dynamic>>()
           .map(Plot.fromJson)
           .toList(),
+      livestock: rawLivestock
+          .whereType<Map<String, dynamic>>()
+          .map(Livestock.fromJson)
+          .toList(),
+      poultry: rawPoultry
+          .whereType<Map<String, dynamic>>()
+          .map(Poultry.fromJson)
+          .toList(),
+      aquaculture: rawAqua
+          .whereType<Map<String, dynamic>>()
+          .map(Aquaculture.fromJson)
+          .toList(),
       totalAcreage: (json['total_acreage'] as num?)?.toDouble(),
       totalAreaHa: (json['total_area_ha'] as num?)?.toDouble(),
       farmAreaComplete: json['farm_area_complete'] as bool? ?? true,
@@ -338,9 +359,9 @@ class FarmOnboardingRequestDto {
   final double? latitude;
   final double? longitude;
   final List<Plot> plots;
-  final List<Livestock> livestock;
-  final List<Poultry> poultry;
-  final List<Aquaculture> aquaculture;
+  final List<Livestock>? livestock;
+  final List<Poultry>? poultry;
+  final List<Aquaculture>? aquaculture;
 
   const FarmOnboardingRequestDto({
     required this.state,
@@ -348,9 +369,9 @@ class FarmOnboardingRequestDto {
     this.latitude,
     this.longitude,
     this.plots = const [],
-    this.livestock = const [],
-    this.poultry = const [],
-    this.aquaculture = const [],
+    this.livestock,
+    this.poultry,
+    this.aquaculture,
   });
 
   Map<String, dynamic> toJson() {
@@ -360,9 +381,9 @@ class FarmOnboardingRequestDto {
       if (latitude != null) 'latitude': latitude,
       if (longitude != null) 'longitude': longitude,
       'plots': plots.map((p) => p.toOnboardingJson()).toList(),
-      'livestock': livestock.map((l) => l.toJson()).toList(),
-      'poultry': poultry.map((p) => p.toJson()).toList(),
-      'aquaculture': aquaculture.map((a) => a.toJson()).toList(),
+      if (livestock != null) 'livestock': livestock!.map((l) => l.toJson()).toList(),
+      if (poultry != null) 'poultry': poultry!.map((p) => p.toJson()).toList(),
+      if (aquaculture != null) 'aquaculture': aquaculture!.map((a) => a.toJson()).toList(),
     };
   }
 }

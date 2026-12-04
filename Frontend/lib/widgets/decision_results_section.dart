@@ -293,6 +293,41 @@ class DecisionResultsSection extends StatelessWidget {
               const SizedBox(height: 10),
               Text(alloc.allocationSummary, style: const TextStyle(fontSize: 12)),
             ],
+            if (alloc.excludedCrops.isNotEmpty) ...[
+              const Divider(height: 20),
+              const Text(
+                'Excluded from M4 Optimization',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.red),
+              ),
+              const SizedBox(height: 4),
+              for (final ex in alloc.excludedCrops)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '• ${ex.cropName} [${ex.exclusionCategory}]: '
+                    '${ex.reasons.isNotEmpty ? ex.reasons.join(" ") : "Excluded from LP/MILP optimization."}'
+                    '${ex.missingInputs.isNotEmpty ? " (Missing: ${ex.missingInputs.join(", ")})" : ""}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+            ],
+            if (alloc.conditionalCropsSeparated.isNotEmpty) ...[
+              const Divider(height: 20),
+              Text(
+                'Conditional Crops Separated from Primary Allocation',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.orange.shade900),
+              ),
+              const SizedBox(height: 4),
+              for (final sep in alloc.conditionalCropsSeparated)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '• ${sep.cropName} (${sep.feasibilityStatus}): '
+                    '${sep.reasons.isNotEmpty ? sep.reasons.join(" ") : "Requires conditional crop inclusion to optimize."}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+            ],
           ],
         ),
       ),
@@ -420,6 +455,67 @@ class DecisionResultsSection extends StatelessWidget {
                   title: Text('${ex.cropName} (${ex.feasibilityStatus})'),
                   subtitle: Text(ex.exclusionReasons.join(' '), style: const TextStyle(fontSize: 12)),
                 ),
+            ],
+            if (ranking.weightConfiguration != null) ...[
+              const Divider(height: 20),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text(
+                  'MCDA Criterion Weights (${ranking.weightConfiguration!.weightsVersion}'
+                  '${ranking.weightConfiguration!.isProvisional ? " • Provisional" : ""})',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                children: [
+                  if (ranking.weightConfiguration!.provisionalNotice.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        ranking.weightConfiguration!.provisionalNotice,
+                        style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Colors.grey.shade700),
+                      ),
+                    ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: ranking.weightConfiguration!
+                        .asMap()
+                        .entries
+                        .map((e) => _statChip(e.key, '${(e.value * 100).toStringAsFixed(0)}%'))
+                        .toList(),
+                  ),
+                  const SizedBox(height: 6),
+                ],
+              ),
+            ],
+            if (ranking.sensitivityAnalysis != null && ranking.sensitivityAnalysis!.scenarios.isNotEmpty) ...[
+              const Divider(height: 16),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text(
+                  'MCDA Weight Sensitivity (${ranking.sensitivityAnalysis!.rankStabilityLabel} stability)',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                children: [
+                  if (ranking.sensitivityAnalysis!.methodologyNote.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        ranking.sensitivityAnalysis!.methodologyNote,
+                        style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Colors.grey.shade700),
+                      ),
+                    ),
+                  for (final sc in ranking.sensitivityAnalysis!.scenarios)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '• ${sc.scenarioName}: Top=${sc.topCropId ?? "N/A"}'
+                        '${sc.rankChangesFromBaseline.isNotEmpty ? " • Changes: ${sc.rankChangesFromBaseline.entries.map((e) => "${e.key}:${e.value >= 0 ? "+${e.value}" : "${e.value}"}").join(", ")}" : ""}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  const SizedBox(height: 6),
+                ],
+              ),
             ],
           ],
         ),

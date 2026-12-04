@@ -906,24 +906,169 @@ class ExcludedCrop {
   }
 }
 
+class MCDAWeightConfig {
+  final String weightsVersion;
+  final bool isProvisional;
+  final String provisionalNotice;
+  final double agroClimaticSuitability;
+  final double waterSuitability;
+  final double marketOpportunity;
+  final double expectedNetReturn;
+  final double cultivationCostSuitability;
+  final double productionAndPriceRisk;
+  final double marketAccessibility;
+
+  const MCDAWeightConfig({
+    this.weightsVersion = '',
+    this.isProvisional = true,
+    this.provisionalNotice = '',
+    this.agroClimaticSuitability = 0.25,
+    this.waterSuitability = 0.15,
+    this.marketOpportunity = 0.15,
+    this.expectedNetReturn = 0.20,
+    this.cultivationCostSuitability = 0.10,
+    this.productionAndPriceRisk = 0.10,
+    this.marketAccessibility = 0.05,
+  });
+
+  Map<String, double> asMap() => {
+        'Agro-Climatic': agroClimaticSuitability,
+        'Water': waterSuitability,
+        'Market Opportunity': marketOpportunity,
+        'Net Return': expectedNetReturn,
+        'Cost Suitability': cultivationCostSuitability,
+        'Risk': productionAndPriceRisk,
+        'Accessibility': marketAccessibility,
+      };
+
+  factory MCDAWeightConfig.fromJson(Map<String, dynamic> json) {
+    return MCDAWeightConfig(
+      weightsVersion: json['weights_version'] as String? ?? '',
+      isProvisional: json['is_provisional'] as bool? ?? true,
+      provisionalNotice: json['provisional_notice'] as String? ?? '',
+      agroClimaticSuitability: _toDoubleOrNull(json['agro_climatic_suitability']) ?? 0.25,
+      waterSuitability: _toDoubleOrNull(json['water_suitability']) ?? 0.15,
+      marketOpportunity: _toDoubleOrNull(json['market_opportunity']) ?? 0.15,
+      expectedNetReturn: _toDoubleOrNull(json['expected_net_return']) ?? 0.20,
+      cultivationCostSuitability:
+          _toDoubleOrNull(json['cultivation_cost_suitability']) ?? 0.10,
+      productionAndPriceRisk: _toDoubleOrNull(json['production_and_price_risk']) ?? 0.10,
+      marketAccessibility: _toDoubleOrNull(json['market_accessibility']) ?? 0.05,
+    );
+  }
+}
+
+class RankingSensitivityScenario {
+  final String scenarioName;
+  final String description;
+  final Map<String, double> weights;
+  final List<String> rankedCropIds;
+  final Map<String, double?> scoresByCrop;
+  final String? topCropId;
+  final Map<String, int> rankChangesFromBaseline;
+
+  const RankingSensitivityScenario({
+    required this.scenarioName,
+    this.description = '',
+    this.weights = const {},
+    this.rankedCropIds = const [],
+    this.scoresByCrop = const {},
+    this.topCropId,
+    this.rankChangesFromBaseline = const {},
+  });
+
+  factory RankingSensitivityScenario.fromJson(Map<String, dynamic> json) {
+    final rawW = _asMap(json['weights']);
+    final parsedW = <String, double>{};
+    for (final e in rawW.entries) {
+      final v = _toDoubleOrNull(e.value);
+      if (v != null) parsedW[e.key] = v;
+    }
+
+    final rawScores = _asMap(json['scores_by_crop']);
+    final parsedScores = <String, double?>{};
+    for (final e in rawScores.entries) {
+      parsedScores[e.key] = _toDoubleOrNull(e.value);
+    }
+
+    final rawChanges = _asMap(json['rank_changes_from_baseline']);
+    final parsedChanges = <String, int>{};
+    for (final e in rawChanges.entries) {
+      final v = _toIntOrNull(e.value);
+      if (v != null) parsedChanges[e.key] = v;
+    }
+
+    return RankingSensitivityScenario(
+      scenarioName: json['scenario_name'] as String? ?? '',
+      description: json['description'] as String? ?? '',
+      weights: parsedW,
+      rankedCropIds: _toStringList(json['ranked_crop_ids']),
+      scoresByCrop: parsedScores,
+      topCropId: json['top_crop_id'] as String?,
+      rankChangesFromBaseline: parsedChanges,
+    );
+  }
+}
+
+class RankingSensitivityAnalysis {
+  final String? baselineTopCropId;
+  final int scenarioCount;
+  final List<RankingSensitivityScenario> scenarios;
+  final double? topRankStabilityRatio;
+  final String rankStabilityLabel;
+  final List<String> driverCriteriaForRankChanges;
+  final String methodologyNote;
+
+  const RankingSensitivityAnalysis({
+    this.baselineTopCropId,
+    this.scenarioCount = 0,
+    this.scenarios = const [],
+    this.topRankStabilityRatio,
+    this.rankStabilityLabel = 'NOT_APPLICABLE',
+    this.driverCriteriaForRankChanges = const [],
+    this.methodologyNote = '',
+  });
+
+  factory RankingSensitivityAnalysis.fromJson(Map<String, dynamic> json) {
+    final rawScenarios = json['scenarios'] as List<dynamic>? ?? const [];
+    return RankingSensitivityAnalysis(
+      baselineTopCropId: json['baseline_top_crop_id'] as String?,
+      scenarioCount: _toIntOrNull(json['scenario_count']) ?? 0,
+      scenarios: rawScenarios
+          .map(_asMapOrNull)
+          .whereType<Map<String, dynamic>>()
+          .map(RankingSensitivityScenario.fromJson)
+          .toList(),
+      topRankStabilityRatio: _toDoubleOrNull(json['top_rank_stability_ratio']),
+      rankStabilityLabel: json['rank_stability_label'] as String? ?? 'NOT_APPLICABLE',
+      driverCriteriaForRankChanges: _toStringList(json['driver_criteria_for_rank_changes']),
+      methodologyNote: json['methodology_note'] as String? ?? '',
+    );
+  }
+}
+
 class CropRankingResponse {
   final String rankingEngineVersion;
+  final MCDAWeightConfig? weightConfiguration;
   final double minimumEvidenceThresholdPct;
   final List<RankedCropRecommendation> primaryRankedCrops;
   final List<ConditionalCropRecommendation> conditionalRankedCrops;
   final List<ExcludedCrop> excludedCrops;
   final String? recommendedCropId;
   final String recommendationSummary;
+  final RankingSensitivityAnalysis? sensitivityAnalysis;
   final String disclaimer;
 
   const CropRankingResponse({
     required this.rankingEngineVersion,
+    this.weightConfiguration,
     this.minimumEvidenceThresholdPct = 65.0,
     this.primaryRankedCrops = const [],
     this.conditionalRankedCrops = const [],
     this.excludedCrops = const [],
     this.recommendedCropId,
     this.recommendationSummary = '',
+    this.sensitivityAnalysis,
     this.disclaimer = '',
   });
 
@@ -931,24 +1076,33 @@ class CropRankingResponse {
     final rawPrimary = json['primary_ranked_crops'] as List<dynamic>? ?? const [];
     final rawConditional = json['conditional_ranked_crops'] as List<dynamic>? ?? const [];
     final rawExcluded = json['excluded_crops'] as List<dynamic>? ?? const [];
+    final rawWeights = _asMapOrNull(json['weight_configuration']);
+    final rawSens = _asMapOrNull(json['sensitivity_analysis']);
     return CropRankingResponse(
       rankingEngineVersion: json['ranking_engine_version'] as String? ?? '',
+      weightConfiguration:
+          rawWeights != null ? MCDAWeightConfig.fromJson(rawWeights) : null,
       minimumEvidenceThresholdPct:
           _toDoubleOrNull(json['minimum_evidence_threshold_pct']) ?? 65.0,
       primaryRankedCrops: rawPrimary
+          .map(_asMapOrNull)
           .whereType<Map<String, dynamic>>()
           .map(RankedCropRecommendation.fromJson)
           .toList(),
       conditionalRankedCrops: rawConditional
+          .map(_asMapOrNull)
           .whereType<Map<String, dynamic>>()
           .map(RankedCropRecommendation.fromJson)
           .toList(),
       excludedCrops: rawExcluded
+          .map(_asMapOrNull)
           .whereType<Map<String, dynamic>>()
           .map(ExcludedCrop.fromJson)
           .toList(),
       recommendedCropId: json['recommended_crop_id'] as String?,
       recommendationSummary: json['recommendation_summary'] as String? ?? '',
+      sensitivityAnalysis:
+          rawSens != null ? RankingSensitivityAnalysis.fromJson(rawSens) : null,
       disclaimer: json['disclaimer'] as String? ?? '',
     );
   }
@@ -1260,6 +1414,41 @@ class SensitivityAnalysis {
   }
 }
 
+class ExcludedAllocationCrop {
+  final String cropId;
+  final String cropName;
+  final String feasibilityStatus;
+  final double allocatedAreaHa;
+  final String areaUnit;
+  final String exclusionCategory;
+  final List<String> reasons;
+  final List<String> missingInputs;
+
+  const ExcludedAllocationCrop({
+    required this.cropId,
+    required this.cropName,
+    required this.feasibilityStatus,
+    this.allocatedAreaHa = 0.0,
+    this.areaUnit = 'ha',
+    required this.exclusionCategory,
+    this.reasons = const [],
+    this.missingInputs = const [],
+  });
+
+  factory ExcludedAllocationCrop.fromJson(Map<String, dynamic> json) {
+    return ExcludedAllocationCrop(
+      cropId: json['crop_id'] as String? ?? '',
+      cropName: json['crop_name'] as String? ?? '',
+      feasibilityStatus: json['feasibility_status'] as String? ?? '',
+      allocatedAreaHa: _toDoubleOrNull(json['allocated_area_ha']) ?? 0.0,
+      areaUnit: json['area_unit'] as String? ?? 'ha',
+      exclusionCategory: json['exclusion_category'] as String? ?? 'INSUFFICIENT_DATA',
+      reasons: _toStringList(json['reasons']),
+      missingInputs: _toStringList(json['missing_inputs']),
+    );
+  }
+}
+
 class FarmAllocationResponse {
   final String allocationEngineVersion;
   final String solverName;
@@ -1281,6 +1470,8 @@ class FarmAllocationResponse {
   final bool waterOptimizationAvailable;
   final bool budgetOptimizationEnforced;
   final List<CropAllocation> cropAllocations;
+  final List<ExcludedAllocationCrop> excludedCrops;
+  final List<ExcludedAllocationCrop> conditionalCropsSeparated;
   final List<EnforcedConstraint> enforcedConstraints;
   final List<OmittedConstraint> omittedConstraints;
   final IndependentValidation? independentValidation;
@@ -1312,6 +1503,8 @@ class FarmAllocationResponse {
     this.waterOptimizationAvailable = false,
     this.budgetOptimizationEnforced = false,
     this.cropAllocations = const [],
+    this.excludedCrops = const [],
+    this.conditionalCropsSeparated = const [],
     this.enforcedConstraints = const [],
     this.omittedConstraints = const [],
     this.independentValidation,
@@ -1325,6 +1518,8 @@ class FarmAllocationResponse {
 
   factory FarmAllocationResponse.fromJson(Map<String, dynamic> json) {
     final rawCrops = json['crop_allocations'] as List<dynamic>? ?? const [];
+    final rawExcluded = json['excluded_crops'] as List<dynamic>? ?? const [];
+    final rawSeparated = json['conditional_crops_separated'] as List<dynamic>? ?? const [];
     final rawEnforced = json['enforced_constraints'] as List<dynamic>? ?? const [];
     final rawOmitted = json['omitted_constraints'] as List<dynamic>? ?? const [];
     final rawVal = _asMapOrNull(json['independent_validation']);
@@ -1352,8 +1547,19 @@ class FarmAllocationResponse {
       waterOptimizationAvailable: json['water_optimization_available'] as bool? ?? false,
       budgetOptimizationEnforced: json['budget_optimization_enforced'] as bool? ?? false,
       cropAllocations: rawCrops
+          .map(_asMapOrNull)
           .whereType<Map<String, dynamic>>()
           .map(CropAllocation.fromJson)
+          .toList(),
+      excludedCrops: rawExcluded
+          .map(_asMapOrNull)
+          .whereType<Map<String, dynamic>>()
+          .map(ExcludedAllocationCrop.fromJson)
+          .toList(),
+      conditionalCropsSeparated: rawSeparated
+          .map(_asMapOrNull)
+          .whereType<Map<String, dynamic>>()
+          .map(ExcludedAllocationCrop.fromJson)
           .toList(),
       enforcedConstraints: rawEnforced
           .whereType<Map<String, dynamic>>()

@@ -206,5 +206,122 @@ void main() {
       expect(resp.allocation.cropAllocations.first.allocatedAreaHa, 2.0);
       expect(resp.missingInputs.first.code, 'available_budget');
     });
+
+    test('parses M4 excluded_crops, conditional_crops_separated, M3 weight_configuration, and ranking sensitivity_analysis', () {
+      final resp = DecisionPlanResponse.fromJson({
+        'api_schema_version': 'decision-api-v1.0',
+        'ranking_engine_version': 'mcda-ranking-v1.0',
+        'allocation_engine_version': 'allocation-v1.0',
+        'plan_status': 'OPTIMAL',
+        'farm_context': {
+          'state': 'Kerala',
+          'district': 'Palakkad',
+          'farm_area_ha': 2.0,
+          'original_farm_area': 2.0,
+          'original_area_unit': 'ha',
+        },
+        'ranking': {
+          'ranking_engine_version': 'mcda-ranking-v1.0',
+          'weight_configuration': {
+            'weights_version': 'mcda-weights-v1.0-provisional',
+            'is_provisional': true,
+            'provisional_notice': 'Provisional weights notice.',
+            'agro_climatic_suitability': 0.25,
+            'water_suitability': 0.15,
+            'market_opportunity': 0.15,
+            'expected_net_return': 0.20,
+            'cultivation_cost_suitability': 0.10,
+            'production_and_price_risk': 0.10,
+            'market_accessibility': 0.05,
+          },
+          'primary_ranked_crops': [],
+          'conditional_ranked_crops': [],
+          'excluded_crops': [],
+          'recommendation_summary': 'Ranked summary.',
+          'sensitivity_analysis': {
+            'baseline_top_crop_id': 'paddy',
+            'scenario_count': 1,
+            'rank_stability_label': 'HIGH',
+            'methodology_note': 'Rank stability does NOT imply probability.',
+            'scenarios': [
+              {
+                'scenario_name': 'Profit Focus',
+                'top_crop_id': 'paddy',
+                'rank_changes_from_baseline': {'paddy': 0, 'banana': 1},
+              }
+            ],
+          },
+        },
+        'allocation': {
+          'allocation_engine_version': 'allocation-v1.0',
+          'solver_method': 'scipy.optimize.linprog(highs)',
+          'solver_status': 'OPTIMAL',
+          'farm_area_ha': 2.0,
+          'allocated_area_ha': 2.0,
+          'unused_area_ha': 0.0,
+          'total_cultivation_cost_inr': 45000.0,
+          'crop_allocations': [],
+          'excluded_crops': [
+            {
+              'crop_id': 'ginger',
+              'crop_name': 'Ginger',
+              'feasibility_status': 'FEASIBLE',
+              'exclusion_category': 'MISSING_FINANCIAL_RETURN',
+              'reasons': ['Verified net return missing.'],
+              'missing_inputs': ['mandi_price'],
+            }
+          ],
+          'conditional_crops_separated': [
+            {
+              'crop_id': 'banana',
+              'crop_name': 'Banana',
+              'feasibility_status': 'CONDITIONALLY_FEASIBLE',
+              'exclusion_category': 'CONDITIONAL_SEPARATED',
+              'reasons': ['Conditional crops excluded unless enabled.'],
+            }
+          ],
+        },
+      });
+
+      expect(resp.ranking.weightConfiguration?.isProvisional, isTrue);
+      expect(resp.ranking.weightConfiguration?.agroClimaticSuitability, 0.25);
+      expect(resp.ranking.sensitivityAnalysis?.rankStabilityLabel, 'HIGH');
+      expect(resp.ranking.sensitivityAnalysis?.scenarios.first.rankChangesFromBaseline['banana'], 1);
+      expect(resp.allocation.excludedCrops.single.exclusionCategory, 'MISSING_FINANCIAL_RETURN');
+      expect(resp.allocation.conditionalCropsSeparated.single.cropName, 'Banana');
+    });
+
+    test('SavedFarmProfile parses livestock/poultry/aquaculture and FarmOnboardingRequestDto omits null unit categories', () {
+      final profile = SavedFarmProfile.fromJson({
+        'farmer_profile_id': 15,
+        'state': 'Kerala',
+        'district': 'Palakkad',
+        'plots': [],
+        'livestock': [
+          {'id': 1, 'animal_type': 'Cow', 'breed': 'Vechur', 'head_count': 2, 'purpose': 'DAIRY'}
+        ],
+        'poultry': [
+          {'id': 2, 'bird_type': 'Hen', 'bird_count': 12, 'purpose': 'EGGS'}
+        ],
+        'aquaculture': [
+          {'id': 3, 'pond_name': 'Pond A', 'pond_size_acres': 0.5, 'fish_species': 'Tilapia'}
+        ],
+        'unit_counts': {'plots': 0, 'livestock_units': 1, 'poultry_units': 1, 'aquaculture_units': 1},
+      });
+
+      expect(profile.livestock.single.animalType, 'Cow');
+      expect(profile.poultry.single.birdCount, 12);
+      expect(profile.aquaculture.single.fishSpecies, 'Tilapia');
+
+      final plotOnlyReq = FarmOnboardingRequestDto(
+        state: 'Kerala',
+        district: 'Palakkad',
+        plots: [Plot(plotName: 'P1', acreage: 2.0, soilType: 'ALLUVIAL', waterSource: 'Canal')],
+      );
+      final json = plotOnlyReq.toJson();
+      expect(json.containsKey('livestock'), isFalse);
+      expect(json.containsKey('poultry'), isFalse);
+      expect(json.containsKey('aquaculture'), isFalse);
+    });
   });
 }
