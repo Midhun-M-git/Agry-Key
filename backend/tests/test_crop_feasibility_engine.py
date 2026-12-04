@@ -606,7 +606,7 @@ def test_water_per_cultivated_ha_portfolio_dependent_vs_hard_fail():
     assert res_port.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
     assert "actual_irrigation_water_balance" in res_port.data_provenance["portfolio_dependent_constraints"]
 
-    # 3. Zero cap or PER_TOTAL_FARM_HA below requirement -> remains hard INFEASIBLE
+    # 3. Zero cap remains hard INFEASIBLE
     res_zero = crop_feasibility_engine.evaluate_crop(
         crop_name="Groundnut",
         farm=_farm_with_water(0.0, ObservationAreaScope.PER_CULTIVATED_HA),
@@ -614,9 +614,149 @@ def test_water_per_cultivated_ha_portfolio_dependent_vs_hard_fail():
     )
     assert res_zero.status == FeasibilityStatus.INFEASIBLE
 
+    # 4. PER_TOTAL_FARM_HA below full-farm rate (> min_viable) -> partial fixed-pool CONDITIONALLY_FEASIBLE (NOT portfolio-dependent)
     res_farm_scope = crop_feasibility_engine.evaluate_crop(
         crop_name="Groundnut",
         farm=_farm_with_water(1500.0, ObservationAreaScope.PER_TOTAL_FARM_HA),
         cost_per_ha_inr=50000.0,
     )
-    assert res_farm_scope.status == FeasibilityStatus.INFEASIBLE
+    assert res_farm_scope.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert res_farm_scope.feasible_max_area_ha == pytest.approx(1500.0 / 2250.0, abs=1e-3)
+    assert res_farm_scope.data_provenance["portfolio_dependent_constraints"] == []
+
+
+def test_water_per_total_farm_ha_partial_min_viable_and_edge_cases():
+    def _build_farm(
+        *,
+        area_ha: float | None = 1.0,
+        irrig_avail: bool | None = True,
+        water_val: float | None = 1500.0,
+        water_unit: str = CanonicalUnit.CUBIC_METRE_PER_HA.value,
+        water_scope: ObservationAreaScope = ObservationAreaScope.PER_TOTAL_FARM_HA,
+        min_viable_ha: float | None = 0.1,
+    ) -> FarmProfileSpec:
+        base = _make_farm(
+            area_ha=area_ha or 1.0,
+            farmer_min_viable_area_ha=min_viable_ha,
+            season="PUNCHA",
+            planting_month=1,
+            soil_type="RED_LOAMY",
+            soil_ph=6.4,
+            drainage="WELL_DRAINED",
+            seasonal_rainfall_mm=650.0,
+            irrigation_available=irrig_avail,
+            effective_rainfall_m3_per_ha=2000.0,  # Groundnut net req = 4250 - 2000 = 2250 m3/ha
+            water_budget_enforced=True,
+            omit_budget_object=True,
+        )
+        land_obs = (
+            _avail(area_ha, CanonicalUnit.HECTARE)
+            if area_ha is not None
+            else missing_observation(unit=CanonicalUnit.HECTARE)
+        )
+        water_obs = (
+            ProvenanceObservation[float].model_construct(
+                value=water_val,
+                unit=water_unit,
+                source="Test Farmer Input",
+                data_quality=DataQuality.FARMER_PROVIDED,
+                missing_status=MissingDataStatus.AVAILABLE,
+            )
+            if water_val is not None
+            else missing_observation(unit=water_unit)
+        )
+        return base.model_copy(
+            update={
+                "land": base.land.model_copy(update={"total_available_ha": land_obs}),
+                "water": base.water.model_copy(
+                    update={"water_area_scope": water_scope, "available_water_m3": water_obs}
+                ),
+            }
+        )
+
+    # Test A1: 1 ha farm, 1500 m3/total_farm_ha -> 1500 m3 pool, max area 0.6667 ha, CONDITIONALLY_FEASIBLE, not portfolio-dependent
+    res_partial = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_build_farm(area_ha=1.0, water_val=1500.0, min_viable_ha=0.1),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_partial.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert res_partial.feasible_max_area_ha == pytest.approx(0.6667, abs=1e-3)
+    assert res_partial.hard_failures == []
+    assert res_partial.data_provenance["portfolio_dependent_constraints"] == []
+    norm_meta = res_partial.data_provenance["water_supply_normalization"]
+    assert norm_meta["derived_total_water_m3"] == pytest.approx(1500.0)
+    assert norm_meta["water_area_scope"] == ObservationAreaScope.PER_TOTAL_FARM_HA.value
+
+    # Test A2: min_viable_area (0.8 ha) > max feasible area (0.6667 ha) -> INFEASIBLE
+    res_too_small = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_build_farm(area_ha=1.0, water_val=1500.0, min_viable_ha=0.8),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_too_small.status == FeasibilityStatus.INFEASIBLE
+    assert any(f.constraint_name == "actual_irrigation_water_balance" for f in res_too_small.hard_failures)
+
+    # Test F: Missing/conflicting edge cases (no zero-fill, no inferred scope)
+    # 1. Missing total farm area with PER_TOTAL_FARM_HA water
+    res_no_area = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_build_farm(area_ha=None, water_val=1500.0),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_no_area.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "total_available_ha" in res_no_area.missing_inputs
+
+    # 2. Missing irrigation availability
+    res_no_irrig = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_build_farm(area_ha=1.0, irrig_avail=None, water_val=1500.0),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_no_irrig.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "irrigation_available" in res_no_irrig.missing_inputs
+
+    # 3. Unspecified scope for m3/ha observation -> refuses to infer PER_TOTAL_FARM_HA
+    res_unspec = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_build_farm(area_ha=1.0, water_val=1500.0, water_scope=ObservationAreaScope.UNSPECIFIED),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_unspec.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "water_area_scope" in res_unspec.missing_inputs
+
+    # 4. Conflicting total-volume m3 unit with PER_TOTAL_FARM_HA scope
+    res_conflict = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_build_farm(area_ha=1.0, water_val=1500.0, water_unit="m3", water_scope=ObservationAreaScope.PER_TOTAL_FARM_HA),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_conflict.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "water_area_scope" in res_conflict.missing_inputs
+
+    # 5. Zero & negative water allowance
+    res_zero_tot = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_build_farm(area_ha=1.0, water_val=0.0),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_zero_tot.status == FeasibilityStatus.INFEASIBLE
+
+    res_neg = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_build_farm(area_ha=1.0, water_val=-100.0),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_neg.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "available_irrigation_water_m3" in res_neg.missing_inputs
+
+    # 6. Missing crop water requirement (Tapioca lacks standardized volumetric water demand) with enforced water
+    res_miss_crop_demand = crop_feasibility_engine.evaluate_crop(
+        crop_name="Tapioca",
+        farm=_build_farm(area_ha=1.0, water_val=1500.0).model_copy(
+            update={"season": "VIRIPPU", "planting_month": 5, "soil_type": "LATERITE", "drainage": "WELL_DRAINED", "soil_ph": 6.0}
+        ),
+        cost_per_ha_inr=70000.0,
+    )
+    assert res_miss_crop_demand.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "total_crop_water_demand_m3_per_ha" in res_miss_crop_demand.missing_inputs

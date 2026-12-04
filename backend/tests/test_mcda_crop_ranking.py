@@ -21,6 +21,7 @@ from app.intelligence.decision import (
     MCDAWeightConfig,
     MCDACropRankingEngine,
     MissingDataStatus,
+    ObservationAreaScope,
     ProvenanceObservation,
     RiskPreferenceLevel,
     WaterAvailability,
@@ -561,6 +562,7 @@ def test_audit1_water_dimensional_correctness_and_zero_net_irrigation():
                 "water": WaterAvailability(
                     irrigation_available=_avail(True, "bool"),
                     water_budget_enforced=True,
+                    water_area_scope=ObservationAreaScope.PER_CULTIVATED_HA,
                     available_water_m3=_avail(8000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
                     effective_rainfall_m3_per_ha=_avail(5000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
                 )

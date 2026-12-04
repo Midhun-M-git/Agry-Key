@@ -151,18 +151,74 @@ class CropFeasibilityEngine:
         avail_irrig_water_m3: Optional[float] = None
         avail_irrig_per_ha_m3: Optional[float] = None
         water_supply_unit_error: Optional[str] = None
-        if farm.water.available_water_m3.is_available and farm.water.available_water_m3.value is not None:
-            try:
-                w_mode, w_val, _ = resolve_water_supply_observation(
-                    farm.water.available_water_m3.value,
-                    farm.water.available_water_m3.unit,
+        water_scope_error: Optional[Tuple[str, str, Optional[str]]] = None
+        water_pool_basis_note: str = ""
+        water_supply_norm_meta: Optional[Dict[str, Any]] = None
+        water_obs = farm.water.available_water_m3
+        if water_obs.is_available and water_obs.value is not None:
+            if not math.isfinite(float(water_obs.value)) or float(water_obs.value) < 0:
+                water_supply_unit_error = (
+                    f"Irrigation water observation value must be finite and non-negative, got {water_obs.value}."
                 )
-                if w_mode == "per_ha":
-                    avail_irrig_per_ha_m3 = w_val
-                else:
-                    avail_irrig_water_m3 = w_val
-            except UnitConversionError as exc:
-                water_supply_unit_error = str(exc)
+            else:
+                try:
+                    w_mode, w_val, w_canon_unit = resolve_water_supply_observation(
+                        water_obs.value,
+                        water_obs.unit,
+                    )
+                    w_scope = farm.water.water_area_scope
+                    if w_mode == "per_ha":
+                        if w_scope == ObservationAreaScope.PER_TOTAL_FARM_HA:
+                            # Scope equation (matches M4 allocation.py & M2 budget PER_TOTAL_FARM_HA):
+                            # Total available water pool (m3) = water allowance rate (m3/ha) * total farm area (ha)
+                            if area_ha is None or not math.isfinite(float(area_ha)) or float(area_ha) <= 0:
+                                water_scope_error = (
+                                    "total_available_ha",
+                                    "Per-total-farm-hectare irrigation water (m3/ha) requires verified positive total farm area (ha); refusing to fabricate a farm pool.",
+                                    CanonicalUnit.HECTARE.value,
+                                )
+                            else:
+                                avail_irrig_water_m3 = round(float(w_val) * float(area_ha), 4)
+                                avail_irrig_per_ha_m3 = None
+                                water_pool_basis_note = (
+                                    f" (derived from {float(w_val):,.1f} {w_canon_unit} × {float(area_ha):.4f} ha total farm)"
+                                )
+                                water_supply_norm_meta = {
+                                    "original_value": water_obs.value,
+                                    "original_unit": water_obs.unit,
+                                    "normalized_rate_value": float(w_val),
+                                    "normalized_rate_unit": w_canon_unit,
+                                    "water_area_scope": w_scope.value,
+                                    "total_farm_area_ha": float(area_ha),
+                                    "derived_total_water_m3": avail_irrig_water_m3,
+                                    "derived_total_water_unit": CanonicalUnit.CUBIC_METRE.value,
+                                }
+                        elif w_scope == ObservationAreaScope.PER_CULTIVATED_HA:
+                            avail_irrig_per_ha_m3 = float(w_val)
+                            avail_irrig_water_m3 = None
+                        else:
+                            water_scope_error = (
+                                "water_area_scope",
+                                (
+                                    f"Per-hectare irrigation water unit '{water_obs.unit}' lacks explicit area denominator scope "
+                                    "(expected PER_TOTAL_FARM_HA or PER_CULTIVATED_HA); refusing to infer total farm area."
+                                ),
+                                water_obs.unit,
+                            )
+                    else:
+                        if w_scope in (
+                            ObservationAreaScope.PER_TOTAL_FARM_HA,
+                            ObservationAreaScope.PER_CULTIVATED_HA,
+                        ):
+                            water_scope_error = (
+                                "water_area_scope",
+                                f"Farm water volume unit '{water_obs.unit}' conflicts with declared water_area_scope '{w_scope.value}'.",
+                                water_obs.unit,
+                            )
+                        else:
+                            avail_irrig_water_m3 = float(w_val)
+                except UnitConversionError as exc:
+                    water_supply_unit_error = str(exc)
         water_budget_configured = farm.water.is_water_budget_configured
         budget_configured = farm.budget is not None and farm.budget.is_configured
         duration_configured = farm.max_duration_days is not None
@@ -714,6 +770,9 @@ class CropFeasibilityEngine:
                 f"Incompatible water supply unit '{farm.water.available_water_m3.unit}': {water_supply_unit_error}",
                 unit=farm.water.available_water_m3.unit,
             )
+        elif water_scope_error is not None:
+            err_name, err_reason, err_unit = water_scope_error
+            record_unknown(err_name, err_reason, unit=err_unit)
         elif avail_irrig_water_m3 is None and avail_irrig_per_ha_m3 is None and water_budget_configured:
             record_unknown(
                 "available_irrigation_water_m3",
@@ -807,7 +866,7 @@ class CropFeasibilityEngine:
                     category=ConstraintCategory.RESOURCE_LIMIT,
                     outcome="FAIL",
                     reason=(
-                        f"Available farm irrigation water ({avail_irrig_water_m3:.1f} m3) cannot meet minimum "
+                        f"Available farm irrigation water ({avail_irrig_water_m3:.1f} m3{water_pool_basis_note}) cannot meet minimum "
                         f"net irrigation requirement ({net_req:.1f} m3/ha; min needed {min_water_req:.1f} m3)."
                     ),
                     observed_value=avail_irrig_water_m3,
@@ -823,7 +882,7 @@ class CropFeasibilityEngine:
                     category=ConstraintCategory.RESOURCE_LIMIT,
                     outcome="CONDITIONAL",
                     reason=(
-                        f"Available irrigation water ({avail_irrig_water_m3:.1f} m3) covers net irrigation for up to "
+                        f"Available irrigation water ({avail_irrig_water_m3:.1f} m3{water_pool_basis_note}) covers net irrigation for up to "
                         f"{max_irrig_area:.2f} ha ({net_req:.1f} m3/ha after effective rainfall), below full {area_ha:.2f} ha."
                     ),
                     observed_value=avail_irrig_water_m3,
@@ -837,7 +896,7 @@ class CropFeasibilityEngine:
                     category=ConstraintCategory.RESOURCE_LIMIT,
                     outcome="PASS",
                     reason=(
-                        f"Available irrigation water ({avail_irrig_water_m3:.1f} m3) covers full net irrigation "
+                        f"Available irrigation water ({avail_irrig_water_m3:.1f} m3{water_pool_basis_note}) covers full net irrigation "
                         f"requirement ({round((area_ha or 1.0) * net_req, 1)} m3)."
                     ),
                     observed_value=avail_irrig_water_m3,
@@ -1332,6 +1391,8 @@ class CropFeasibilityEngine:
                 "total_crop_water_demand_m3_per_ha",
                 "effective_rainfall_m3_per_ha",
                 "available_irrigation_water_m3",
+                "water_area_scope",
+                "total_available_ha",
             })
         if duration_configured:
             material_unknown_names.add("crop_duration_days")
@@ -1388,6 +1449,7 @@ class CropFeasibilityEngine:
                 "evidence_sources": suit_res.get("evidence_sources", []),
                 "crop_catalog_citations": list(crop.agronomic_requirements.source_citations),
                 "portfolio_dependent_constraints": list(dict.fromkeys(portfolio_dependent_constraints)),
+                "water_supply_normalization": water_supply_norm_meta,
             },
             engine_version=self.ENGINE_VERSION,
         )

@@ -1172,7 +1172,9 @@ def test_e2e_portfolio_water_blending_1ha_plus_1ha_and_boundaries(monkeypatch):
     resp_a_must = decision_orchestration_service.plan_farm_decisions(req_a_must)
     assert resp_a_must.plan_status == SolverStatus.INFEASIBLE.value
 
-    # PER_TOTAL_FARM_HA unchanged: Banana (1500 > 1000 m3/ha) remains excluded as INFEASIBLE
+    # PER_TOTAL_FARM_HA converts 1,000 m3/ha * 2.0 ha = 2,000 m3 fixed pool:
+    # Banana (1,500 m3/ha, max 1.3333 ha) is CONDITIONALLY_FEASIBLE (NOT INFEASIBLE and NOT portfolio-blended);
+    # under include_conditional_crops=False, Banana stays cleanly separated and uses_portfolio_blending=False.
     req_water_farm_scope = DecisionPlanRequest(
         **_valid_base_payload(
             **water_common,
@@ -1181,7 +1183,99 @@ def test_e2e_portfolio_water_blending_1ha_plus_1ha_and_boundaries(monkeypatch):
         )
     )
     resp_wfs = decision_orchestration_service.plan_farm_decisions(req_water_farm_scope)
-    assert any(ex.crop_id == "banana" and ex.feasibility_status == FeasibilityStatus.INFEASIBLE for ex in resp_wfs.ranking.excluded_crops)
+    assert [c.crop_id for c in resp_wfs.ranking.conditional_ranked_crops] == ["banana"]
+    assert resp_wfs.ranking.conditional_ranked_crops[0].feasibility_status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert resp_wfs.ranking.conditional_ranked_crops[0].feasibility.data_provenance["portfolio_dependent_constraints"] == []
+    assert any(c.crop_id == "banana" for c in resp_wfs.allocation.conditional_crops_separated)
+    assert resp_wfs.allocation.uses_portfolio_blending is False
+
+
+def test_e2e_per_total_farm_ha_water_fixed_pool_and_must_plant(monkeypatch):
+    # Test B & C:
+    # 2 ha farm, 1,000 m3 / total_farm_ha -> 2,000 m3 total pool.
+    # Banana gross demand = 425 mm (4,250 m3/ha), effective rainfall = 275 mm (2,750 m3/ha) -> net req = 1,500 m3/ha.
+    orig_to_canonical = crop_catalog_adapter.to_canonical_crop
+
+    def _banana_1500_net(crop_name: str, *, state: str = "Kerala", district: str = "Palakkad"):
+        crop = orig_to_canonical(crop_name, state=state, district=district)
+        if crop is not None and crop.crop_id == "banana":
+            wr = crop.agronomic_requirements.water_requirement
+            typ_obs = wr.total_crop_water_demand_m3_per_ha.model_copy(
+                update={
+                    "value": 4250.0,
+                    "unit": "m3/ha",
+                    "missing_status": MissingDataStatus.AVAILABLE,
+                    "data_quality": DataQuality.HISTORICAL,
+                    "original_value": 425.0,
+                    "original_unit": "mm",
+                }
+            )
+            new_wr = wr.model_copy(update={"total_crop_water_demand_m3_per_ha": typ_obs})
+            return crop.model_copy(
+                update={"agronomic_requirements": crop.agronomic_requirements.model_copy(update={"water_requirement": new_wr})}
+            )
+        return crop
+
+    monkeypatch.setattr(crop_catalog_adapter, "to_canonical_crop", _banana_1500_net)
+
+    base_args = dict(
+        farm_area=2.0,
+        area_unit="ha",
+        crops=["banana"],
+        water={
+            "irrigation_available": True,
+            "water_budget_enforced": True,
+            "available_water": 1000.0,
+            "water_unit": "m3/ha",
+            "water_area_scope": "per_total_farm_ha",
+            "effective_rainfall_mm": 275.0,
+        },
+        farmer_costs_by_crop={"banana": [{"category": "land_preparation", "amount": 50000.0, "unit": "INR/ha"}]},
+        farmer_prices_by_crop={"banana": {"price": 4000.0, "unit": "INR/quintal"}},
+        preferences={"risk_preference": "BALANCED", "include_conditional_crops": True, "run_sensitivity": False},
+    )
+
+    # Test B: max_area = 1.0 ha fits strictly inside 2,000 m3 pool (uses 1,500 m3)
+    req_b = DecisionPlanRequest(
+        **_valid_base_payload(
+            **base_args,
+            crop_bounds={"banana": {"max_area": 1.0, "area_unit": "ha"}},
+        )
+    )
+    resp_b = decision_orchestration_service.plan_farm_decisions(req_b)
+    assert len(resp_b.ranking.conditional_ranked_crops) == 1
+    b_rank = resp_b.ranking.conditional_ranked_crops[0]
+    assert b_rank.feasibility_status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert b_rank.feasibility.feasible_max_area_ha == pytest.approx(1.3333, abs=1e-3)
+    assert b_rank.feasibility.data_provenance["portfolio_dependent_constraints"] == []
+
+    assert resp_b.plan_status == SolverStatus.OPTIMAL.value
+    assert resp_b.allocation.uses_portfolio_blending is False
+    assert resp_b.allocation.allocated_area_ha == pytest.approx(1.0, rel=1e-5)
+    assert resp_b.allocation.total_irrigation_water_m3 == pytest.approx(1500.0, rel=1e-4)
+    item_b = resp_b.allocation.crop_allocations[0]
+    assert item_b.portfolio_dependent is False
+    w_constr = next(c for c in resp_b.allocation.enforced_constraints if c.constraint_name == "irrigation_water")
+    assert w_constr.area_scope == "per_total_farm_ha"
+    assert w_constr.limit_value == pytest.approx(2000.0)
+    assert w_constr.used_value == pytest.approx(1500.0, rel=1e-4)
+    assert w_constr.unit == "m3"
+    assert resp_b.allocation.independent_validation is not None
+    assert resp_b.allocation.independent_validation.is_valid is True
+
+    # Test C: mandatory min_area = 1.5 ha (needs 2,250 m3 > 2,000 m3 pool) -> INFEASIBLE
+    req_c = DecisionPlanRequest(
+        **_valid_base_payload(
+            **base_args,
+            crop_bounds={"banana": {"min_area": 1.5, "area_unit": "ha", "must_plant": True}},
+        )
+    )
+    resp_c = decision_orchestration_service.plan_farm_decisions(req_c)
+    assert resp_c.plan_status == SolverStatus.INFEASIBLE.value
+    assert resp_c.allocation.solver_status == SolverStatus.INFEASIBLE
+    assert resp_c.allocation.allocated_area_ha == pytest.approx(0.0)
+    assert resp_c.allocation.crop_allocations == []
+    assert resp_c.allocation.independent_validation is None
 
 
 def test_restored_missing_provenance_farmer_metadata_cents_total_water_and_disclaimers():
