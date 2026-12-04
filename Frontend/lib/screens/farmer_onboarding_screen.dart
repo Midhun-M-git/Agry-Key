@@ -12,6 +12,7 @@ import '../utils/localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import '../services/tts_service.dart';
+import 'dashboard_screen.dart';
 
 class _PlotFormEntry {
   final TextEditingController plotNameController;
@@ -102,7 +103,12 @@ class _AquacultureFormEntry {
 }
 
 class FarmerOnboardingScreen extends ConsumerStatefulWidget {
-  const FarmerOnboardingScreen({super.key});
+  final bool returnToPrevious;
+
+  const FarmerOnboardingScreen({
+    super.key,
+    this.returnToPrevious = false,
+  });
 
   @override
   _FarmerOnboardingScreenState createState() =>
@@ -529,6 +535,18 @@ class _FarmerOnboardingScreenState
     try {
       final result = await ref.read(decisionServiceProvider).saveFarmProfile(reqDto);
       AppState.farmerProfileId = result.farmerProfileId;
+      final locationLabel = '$districtText, $stateText';
+      ref.read(locationProvider.notifier).update(
+        userLocation: locationLabel,
+        regionState: stateText,
+        district: districtText,
+      );
+      AppState.state = stateText;
+      AppState.district = districtText;
+      AppState.userState = stateText;
+      AppState.userDistrict = districtText;
+      AppState.userLocation = locationLabel;
+      await TokenService.saveLocationConfirmed(true);
       await ref.read(savedFarmProfileProvider.notifier).refresh();
 
       if (!mounted) return;
@@ -1268,13 +1286,17 @@ class _FarmerOnboardingScreenState
                 onPressed: _isSaving ? null : saveFarmDetails,
                 child: _isSaving
                     ? const SizedBox(
-                        height: 22,
                         width: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          color: Colors.white,
+                        ),
                       )
                     : const Text("Save & Continue"),
               ),
             ),
+            const SizedBox(height: 56),
           ],
         ),
       ),

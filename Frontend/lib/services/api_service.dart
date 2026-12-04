@@ -39,6 +39,9 @@ class ApiService {
   /// Optional callback invoked when session refresh fails and user must re-authenticate.
   static void Function()? onSessionExpired;
 
+  /// Optional mock hook used by legacy onboarding widget tests.
+  static Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)? mockSaveFarmOnboarding;
+
   static http.Client _client() => clientOverride ?? http.Client();
 
   static void _closeIfOwned(http.Client client) {
@@ -490,7 +493,66 @@ class ApiService {
     }
   }
 
-  // FARM ONBOARDING
+  // FARM ONBOARDING (Authenticated with refresh + safe error handling)
+  static Future<Map<String, dynamic>> saveFarmOnboarding(
+    Map<String, dynamic> farmData,
+  ) async {
+    if (mockSaveFarmOnboarding != null) {
+      return mockSaveFarmOnboarding!(farmData);
+    }
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/onboarding/farm');
+      final response = await requestWithAuth(
+        method: 'POST',
+        uri: uri,
+        body: farmData,
+      );
+
+      Map<String, dynamic>? decoded;
+      try {
+        final raw = jsonDecode(response.body);
+        if (raw is Map<String, dynamic>) {
+          decoded = raw;
+        }
+      } catch (_) {}
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        if (decoded == null) {
+          return {
+            "success": false,
+            "status_code": response.statusCode,
+            "message": "Invalid server response while saving farm profile.",
+          };
+        }
+        return {
+          ...decoded,
+          "success": true,
+        };
+      }
+
+      final serverMsg = decoded?["detail"]?.toString() ?? decoded?["message"]?.toString();
+      final fallbackMsg = response.statusCode == 401
+          ? "Session expired. Please log in again."
+          : "Failed to save farm profile (HTTP ${response.statusCode}). Please try again.";
+      return {
+        "success": false,
+        "status_code": response.statusCode,
+        "message": (serverMsg != null && serverMsg.isNotEmpty) ? serverMsg : fallbackMsg,
+      };
+    } on TimeoutException {
+      return {
+        "success": false,
+        "message": "Request timed out while saving farm profile. Please try again.",
+      };
+    } catch (_) {
+      return {
+        "success": false,
+        "message": "Unable to connect to Agry-Key server. Please check your internet connection.",
+      };
+    }
+  }
+
+  // FARM ONBOARDING (Legacy explicit-token helper preserved for compatibility)
   static Future<Map<String, dynamic>> submitFarmOnboarding({
     required String token,
     required Map<String, dynamic> farmData,
@@ -505,7 +567,7 @@ class ApiService {
           'Authorization': 'Bearer $token',
         },
         body: jsonEncode(farmData),
-      );
+      ).timeout(const Duration(seconds: 20));
 
       if (response.statusCode == 200 ||
           response.statusCode == 201) {
