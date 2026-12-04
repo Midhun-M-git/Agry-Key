@@ -34,7 +34,12 @@ from app.intelligence.decision.models import (
     WaterBalanceBreakdown,
     missing_observation,
 )
-from app.intelligence.decision.units import CanonicalUnit, millimetres_to_m3_per_ha
+from app.intelligence.decision.units import (
+    CanonicalUnit,
+    UnitConversionError,
+    millimetres_to_m3_per_ha,
+    resolve_water_supply_observation,
+)
 from app.services.agricultural_data_service import AgriculturalDataService, agricultural_data_service
 from app.services.crop_suitability_service import CropSuitabilityService, crop_suitability_service
 from app.services.cultivation_cost_service import CultivationCostService, cultivation_cost_service
@@ -141,7 +146,21 @@ class CropFeasibilityEngine:
 
         area_ha = farm.land.total_available_ha.value
         irrig_avail = farm.water.irrigation_available.value
-        avail_irrig_water_m3 = farm.water.available_water_m3.value
+        avail_irrig_water_m3: Optional[float] = None
+        avail_irrig_per_ha_m3: Optional[float] = None
+        water_supply_unit_error: Optional[str] = None
+        if farm.water.available_water_m3.is_available and farm.water.available_water_m3.value is not None:
+            try:
+                w_mode, w_val, _ = resolve_water_supply_observation(
+                    farm.water.available_water_m3.value,
+                    farm.water.available_water_m3.unit,
+                )
+                if w_mode == "per_ha":
+                    avail_irrig_per_ha_m3 = w_val
+                else:
+                    avail_irrig_water_m3 = w_val
+            except UnitConversionError as exc:
+                water_supply_unit_error = str(exc)
         water_budget_configured = farm.water.is_water_budget_configured
         budget_configured = farm.budget is not None and farm.budget.is_configured
         avail_budget_inr = farm.budget.available_budget_inr.value if farm.budget is not None else None
@@ -687,10 +706,16 @@ class CropFeasibilityEngine:
         elif not eff_rain_obs.is_available:
             missing_inputs.append("effective_rainfall_m3_per_ha")
 
-        if avail_irrig_water_m3 is None and water_budget_configured:
+        if water_supply_unit_error is not None:
             record_unknown(
                 "available_irrigation_water_m3",
-                "Volumetric water budget is enabled, but farm available irrigation water volume (m3) is missing.",
+                f"Incompatible water supply unit '{farm.water.available_water_m3.unit}': {water_supply_unit_error}",
+                unit=farm.water.available_water_m3.unit,
+            )
+        elif avail_irrig_water_m3 is None and avail_irrig_per_ha_m3 is None and water_budget_configured:
+            record_unknown(
+                "available_irrigation_water_m3",
+                "Volumetric water budget is enabled, but farm available irrigation water volume (m3 or m3/ha) is missing.",
                 unit=CanonicalUnit.CUBIC_METRE.value,
             )
 
@@ -701,11 +726,41 @@ class CropFeasibilityEngine:
                 category=ConstraintCategory.RESOURCE_LIMIT,
                 outcome="PASS",
                 reason="Effective rainfall and soil moisture fully satisfy crop water demand (0 m3/ha net irrigation required).",
-                observed_value=avail_irrig_water_m3 or 0.0,
+                observed_value=avail_irrig_water_m3 if avail_irrig_water_m3 is not None else (avail_irrig_per_ha_m3 or 0.0),
                 threshold=0.0,
-                unit=CanonicalUnit.CUBIC_METRE.value,
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA.value if avail_irrig_per_ha_m3 is not None else CanonicalUnit.CUBIC_METRE.value,
                 source=net_irrig_obs.source,
             ))
+        elif net_irrig_obs.is_available and net_irrig_obs.value is not None and net_irrig_obs.value > 0 and avail_irrig_per_ha_m3 is not None:
+            net_req = net_irrig_obs.value
+            if avail_irrig_per_ha_m3 < net_req:
+                record(ConstraintEvaluation(
+                    constraint_name="actual_irrigation_water_balance",
+                    category=ConstraintCategory.RESOURCE_LIMIT,
+                    outcome="FAIL",
+                    reason=(
+                        f"Per-hectare irrigation supply ({avail_irrig_per_ha_m3:.1f} m3/ha) is below crop "
+                        f"net irrigation requirement ({net_req:.1f} m3/ha)."
+                    ),
+                    observed_value=avail_irrig_per_ha_m3,
+                    threshold=round(net_req, 2),
+                    unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                    source=net_irrig_obs.source,
+                ))
+            else:
+                record(ConstraintEvaluation(
+                    constraint_name="actual_irrigation_water_balance",
+                    category=ConstraintCategory.RESOURCE_LIMIT,
+                    outcome="PASS",
+                    reason=(
+                        f"Per-hectare irrigation supply ({avail_irrig_per_ha_m3:.1f} m3/ha) satisfies "
+                        f"net irrigation requirement ({net_req:.1f} m3/ha)."
+                    ),
+                    observed_value=avail_irrig_per_ha_m3,
+                    threshold=round(net_req, 2),
+                    unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                    source=net_irrig_obs.source,
+                ))
         elif net_irrig_obs.is_available and net_irrig_obs.value is not None and net_irrig_obs.value > 0 and avail_irrig_water_m3 is not None:
             net_req = net_irrig_obs.value
             max_irrig_area = round(avail_irrig_water_m3 / net_req, 4)
@@ -768,22 +823,36 @@ class CropFeasibilityEngine:
                 unit=CanonicalUnit.CUBIC_METRE.value,
                 source=net_irrig_obs.source,
             ))
-        elif demand_val is not None and not eff_rain_obs.is_available and avail_irrig_water_m3 is not None:
+        elif demand_val is not None and not eff_rain_obs.is_available and (avail_irrig_water_m3 is not None or avail_irrig_per_ha_m3 is not None):
             # Never reject based on unadjusted gross crop demand when effective rainfall is unknown
-            max_zero_rain_area = round(avail_irrig_water_m3 / demand_val, 4) if demand_val > 0 else None
-            record(ConstraintEvaluation(
-                constraint_name="actual_irrigation_water_balance",
-                category=ConstraintCategory.MISSING_EVIDENCE,
-                outcome="CONDITIONAL",
-                reason=(
-                    f"Effective rainfall is unknown so net irrigation requirement is unverified; even under a zero-rain "
-                    f"gross upper bound ({demand_val:.0f} m3/ha), {avail_irrig_water_m3:.1f} m3 would supply {max_zero_rain_area:.2f} ha, "
-                    "and actual feasibility depends on seasonal rainfall."
-                ),
-                observed_value=avail_irrig_water_m3,
-                unit=CanonicalUnit.CUBIC_METRE.value,
-                source=demand_obs.source,
-            ))
+            if avail_irrig_per_ha_m3 is not None:
+                record(ConstraintEvaluation(
+                    constraint_name="actual_irrigation_water_balance",
+                    category=ConstraintCategory.MISSING_EVIDENCE,
+                    outcome="CONDITIONAL",
+                    reason=(
+                        f"Effective rainfall is unknown so net irrigation requirement is unverified; per-ha supply "
+                        f"({avail_irrig_per_ha_m3:.1f} m3/ha) vs gross demand ({demand_val:.0f} m3/ha) depends on seasonal rainfall."
+                    ),
+                    observed_value=avail_irrig_per_ha_m3,
+                    unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                    source=demand_obs.source,
+                ))
+            else:
+                max_zero_rain_area = round(avail_irrig_water_m3 / demand_val, 4) if demand_val > 0 else None
+                record(ConstraintEvaluation(
+                    constraint_name="actual_irrigation_water_balance",
+                    category=ConstraintCategory.MISSING_EVIDENCE,
+                    outcome="CONDITIONAL",
+                    reason=(
+                        f"Effective rainfall is unknown so net irrigation requirement is unverified; even under a zero-rain "
+                        f"gross upper bound ({demand_val:.0f} m3/ha), {avail_irrig_water_m3:.1f} m3 would supply {max_zero_rain_area:.2f} ha, "
+                        "and actual feasibility depends on seasonal rainfall."
+                    ),
+                    observed_value=avail_irrig_water_m3,
+                    unit=CanonicalUnit.CUBIC_METRE.value,
+                    source=demand_obs.source,
+                ))
 
         # 8. Climate feasibility — separate growing-period evidence vs snapshot current weather
         has_seasonal_temp = seasonal_climate is not None and seasonal_climate.temperature_c is not None

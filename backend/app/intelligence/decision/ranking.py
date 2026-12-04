@@ -34,7 +34,13 @@ from app.intelligence.decision.ranking_models import (
     RiskAssessmentBreakdown,
 )
 from app.intelligence.decision.ranking_sensitivity import analyze_rank_sensitivity
-from app.intelligence.decision.units import CanonicalUnit, UnitConversionError, price_to_inr_per_tonne
+from app.intelligence.decision.units import (
+    CanonicalUnit,
+    UnitConversionError,
+    price_to_inr_per_tonne,
+    resolve_water_supply_observation,
+    yield_to_tonnes_per_ha,
+)
 from app.models.economics import MarketPriceTrend, TransportCostIndex
 from app.services.agricultural_data_service import AgriculturalDataService, agricultural_data_service
 from app.services.crop_suitability_service import CropSuitabilityService, crop_suitability_service
@@ -88,13 +94,6 @@ class MCDACropRankingEngine:
         (0.80, 70.0),
         (1.00, 45.0),
         (1.30, 10.0),
-    )
-    BCR_ANCHORS: Tuple[Tuple[float, float], ...] = (
-        (0.70, 0.0),
-        (1.00, 30.0),
-        (1.50, 65.0),
-        (2.50, 92.0),
-        (3.50, 100.0),
     )
     PRICE_CV_SAFETY_ANCHORS: Tuple[Tuple[float, float], ...] = (
         (0.0, 95.0),
@@ -222,55 +221,142 @@ class MCDACropRankingEngine:
         wb = feasibility.water_balance
         wat_factor = suit_res.get("factor_scores", {}).get("water_availability", {})
         formula = (
-            "When verified net_irrigation (m3/ha) and farm irrigation supply (m3) exist: piecewise linear "
-            "coverage ratio r = avail_m3 / (area_ha * net_irrig) [r>=1.5->100, 1.0->80, 0.5->40, 0->0]; "
-            "otherwise uses observed water_availability factor (irrigation & drainage) when non-missing."
+            "Dimensionally consistent ratio: (farm_m3 / (area_ha * net_req_m3_per_ha)) for farm-total water, "
+            "or (avail_m3_per_ha / net_req_m3_per_ha) for per-ha water, piecewise-normalized "
+            "[0->0, 0.5->40, 1.0->80, 1.5->100]; 0 m3/ha net irrigation -> 100. "
+            "Fallback uses CropSuitabilityService water_availability only when fully OBSERVED."
         )
+        per_ha_units = {
+            "m3/ha",
+            "m^3/ha",
+            "cubic metre/ha",
+            "cubic metres/ha",
+            "cubic meter/ha",
+            "cubic meters/ha",
+            "m3/hectare",
+            "cubic metres/hectare",
+            "cubic meters/hectare",
+        }
 
         if wb is not None and wb.actual_irrigation_requirement_m3_per_ha.is_available:
-            net_req = wb.actual_irrigation_requirement_m3_per_ha.value or 0.0
-            avail_m3 = wb.available_irrigation_water_m3.value
-            if net_req == 0.0:
-                score = 100.0
-                if not wat_factor.get("is_missing", True):
-                    # Blend mildly with drainage score if drainage observation exists
-                    score = round(0.8 * 100.0 + 0.2 * float(wat_factor.get("score", 100.0)), 2)
+            req_obs = wb.actual_irrigation_requirement_m3_per_ha
+            req_unit = (req_obs.unit or "").strip().lower()
+            if req_unit not in per_ha_units or req_obs.value is None or not math.isfinite(float(req_obs.value)) or float(req_obs.value) < 0:
                 return CriterionScoreItem(
                     criterion_id="water_suitability",
                     criterion_name="Water suitability",
                     direction="higher_is_better",
                     weight=weight,
-                    raw_value={"net_irrigation_m3_per_ha": 0.0, "available_m3": avail_m3},
+                    raw_value=None,
+                    raw_unit=req_obs.unit or CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                    normalized_score=None,
+                    weighted_contribution=None,
+                    evidence_status=CriterionEvidenceStatus.UNAVAILABLE_UNIT_MISMATCH,
+                    missing_data_reason=f"Invalid or non-canonical net irrigation unit '{req_obs.unit}' (expected m3/ha).",
+                    normalization_formula=formula,
+                    explanation="Water suitability rejected due to incompatible irrigation requirement unit.",
+                )
+
+            net_req = float(req_obs.value)
+            avail_obs = wb.available_irrigation_water_m3
+            avail_val = avail_obs.value if avail_obs.is_available else None
+
+            if net_req == 0.0:
+                score = 100.0
+                return CriterionScoreItem(
+                    criterion_id="water_suitability",
+                    criterion_name="Water suitability",
+                    direction="higher_is_better",
+                    weight=weight,
+                    raw_value={
+                        "net_irrigation_m3_per_ha": 0.0,
+                        "available_water": avail_val,
+                        "available_unit": avail_obs.unit if avail_obs.is_available else None,
+                    },
                     raw_unit="m3/ha",
                     normalized_score=score,
                     weighted_contribution=round(weight * score, 4),
                     evidence_status=CriterionEvidenceStatus.OBSERVED,
-                    source_provenance="WaterBalanceBreakdown + CropSuitabilityService",
+                    source_provenance="WaterBalanceBreakdown (0 m3/ha net irrigation needed)",
                     normalization_formula=formula,
-                    explanation="Effective rainfall & soil moisture cover crop water demand (0 m3/ha net irrigation needed).",
+                    explanation="Effective rainfall & soil moisture satisfy full crop water demand (0 m3/ha net irrigation needed).",
                 )
-            if avail_m3 is not None and area_ha > 0:
-                needed_total = max(1e-6, area_ha * net_req)
-                ratio = avail_m3 / needed_total
+
+            if avail_val is not None:
+                try:
+                    w_mode, w_norm_val, w_canon_unit = resolve_water_supply_observation(avail_val, avail_obs.unit)
+                except UnitConversionError as exc:
+                    return CriterionScoreItem(
+                        criterion_id="water_suitability",
+                        criterion_name="Water suitability",
+                        direction="higher_is_better",
+                        weight=weight,
+                        raw_value=None,
+                        raw_unit=avail_obs.unit,
+                        normalized_score=None,
+                        weighted_contribution=None,
+                        evidence_status=CriterionEvidenceStatus.UNAVAILABLE_UNIT_MISMATCH,
+                        missing_data_reason=f"Incompatible available water unit '{avail_obs.unit}': {exc}",
+                        normalization_formula=formula,
+                        explanation="Water suitability omitted because supplied water unit cannot reconcile with m3 or m3/ha.",
+                    )
+
+                if w_mode == "per_ha":
+                    ratio = w_norm_val / net_req
+                    raw_payload = {
+                        "water_coverage_ratio": round(ratio, 3),
+                        "comparison_basis": "per_hectare",
+                        "net_irrigation_m3_per_ha": net_req,
+                        "available_m3_per_ha": w_norm_val,
+                        "unit": w_canon_unit,
+                    }
+                    expl = f"Per-hectare water supply covers {ratio * 100:.0f}% of {net_req:.1f} m3/ha net irrigation need"
+                else:
+                    if area_ha <= 0 or not math.isfinite(area_ha):
+                        return CriterionScoreItem(
+                            criterion_id="water_suitability",
+                            criterion_name="Water suitability",
+                            direction="higher_is_better",
+                            weight=weight,
+                            raw_value=None,
+                            raw_unit="ratio",
+                            normalized_score=None,
+                            weighted_contribution=None,
+                            evidence_status=CriterionEvidenceStatus.MISSING,
+                            missing_data_reason="Valid positive farm area (ha) required to compare farm-total m3 supply vs m3/ha demand.",
+                            normalization_formula=formula,
+                            explanation="Water suitability cannot be normalized without positive land area.",
+                        )
+                    needed_total = max(1e-6, area_ha * net_req)
+                    ratio = w_norm_val / needed_total
+                    raw_payload = {
+                        "water_coverage_ratio": round(ratio, 3),
+                        "comparison_basis": "farm_total",
+                        "net_irrigation_m3_per_ha": net_req,
+                        "needed_total_m3": round(needed_total, 2),
+                        "available_m3": w_norm_val,
+                        "unit": w_canon_unit,
+                    }
+                    expl = f"Farm water supply covers {ratio * 100:.0f}% of full-plot net irrigation requirement"
+
                 score = _piecewise_normalize(ratio, ((0.0, 0.0), (0.5, 40.0), (1.0, 80.0), (1.5, 100.0)))
                 return CriterionScoreItem(
                     criterion_id="water_suitability",
                     criterion_name="Water suitability",
                     direction="higher_is_better",
                     weight=weight,
-                    raw_value={"water_coverage_ratio": round(ratio, 3), "net_irrigation_m3_per_ha": net_req, "available_m3": avail_m3},
+                    raw_value=raw_payload,
                     raw_unit="ratio",
                     normalized_score=score,
                     weighted_contribution=round(weight * score, 4),
                     evidence_status=CriterionEvidenceStatus.OBSERVED,
-                    source_provenance="WaterBalanceBreakdown (net irrigation vs farm supply)",
+                    source_provenance="WaterBalanceBreakdown (dimensionally validated net irrigation vs farm supply)",
                     normalization_formula=formula,
-                    explanation=f"Farm water supply covers {ratio * 100:.0f}% of full-plot net irrigation requirement ({score}/100).",
+                    explanation=f"{expl} ({score}/100).",
                 )
 
-        if wat_factor and not wat_factor.get("is_missing", True):
+        if wat_factor and not wat_factor.get("is_missing", True) and wat_factor.get("status") == "OBSERVED":
             f_score = round(max(0.0, min(100.0, float(wat_factor["score"]))), 2)
-            ev = CriterionEvidenceStatus.PARTIAL if wat_factor.get("status") == "PARTIAL" else CriterionEvidenceStatus.OBSERVED
             return CriterionScoreItem(
                 criterion_id="water_suitability",
                 criterion_name="Water suitability",
@@ -280,9 +366,9 @@ class MCDACropRankingEngine:
                 raw_unit="score(0-100)",
                 normalized_score=f_score,
                 weighted_contribution=round(weight * f_score, 4),
-                evidence_status=ev,
-                source_provenance="CropSuitabilityService (water_availability factor)",
-                missing_data_reason="Volumetric m3/ha water balance incomplete; scored using observed irrigation capability and drainage.",
+                evidence_status=CriterionEvidenceStatus.OBSERVED,
+                source_provenance="CropSuitabilityService (water_availability observed factor)",
+                missing_data_reason="Volumetric m3/ha water balance incomplete (effective rainfall or supply volume unavailable); scored using observed irrigation capability and drainage.",
                 normalization_formula=formula,
                 explanation=wat_factor.get("notes") or f"Water & drainage suitability scored {f_score}/100.",
             )
@@ -297,9 +383,9 @@ class MCDACropRankingEngine:
             normalized_score=None,
             weighted_contribution=None,
             evidence_status=CriterionEvidenceStatus.MISSING,
-            missing_data_reason="Irrigation availability, drainage class, and volumetric water balance are missing.",
+            missing_data_reason="Volumetric water balance incomplete (effective rainfall, soil moisture, or supply missing) and observed irrigation/drainage unavailable.",
             normalization_formula=formula,
-            explanation="Water suitability unavailable due to missing irrigation/drainage/volumetric inputs.",
+            explanation="Water suitability omitted due to incomplete water balance without hidden default fill values.",
         )
 
     def _score_market_opportunity(
@@ -311,7 +397,8 @@ class MCDACropRankingEngine:
         """Criterion 3: Price momentum vs historical mean + empirical price band position (excludes net profit)."""
         formula = (
             "Weighted blend (70% price ratio expected/historical_avg anchored at [0.75->10, 1.0->65, 1.25->100]; "
-            "30% position inside empirical historical range [min,max] when >=3 dates). Single-date prices stay MISSING."
+            "30% empirical spot band position [min,max] when >=3 dates, max>min, and observed price mode). "
+            "Validated forecasts use forecast/historical ratio without mixing forecast PI bounds as spot range."
         )
         p_status = price_info.get("price_status")
         if p_status == "unavailable" or not price_info.get("expected_price"):
@@ -334,6 +421,26 @@ class MCDACropRankingEngine:
         hist_avg = price_info.get("historical_average_price")
         n_dates = int(price_info.get("distinct_observation_dates", 0))
         scen_range = price_info.get("scenario_price_range")
+        p_unit = (price_info.get("price_unit") or "").strip().lower()
+        hist_unit = (price_info.get("historical_price_unit") or p_unit).strip().lower()
+        currency = str(price_info.get("currency") or "INR").strip().upper()
+        hist_currency = str(price_info.get("historical_currency") or currency).strip().upper()
+        if currency != hist_currency:
+            return CriterionScoreItem(
+                criterion_id="market_opportunity",
+                criterion_name="Market opportunity",
+                direction="higher_is_better",
+                weight=weight,
+                raw_value=None,
+                raw_unit=price_info.get("price_unit"),
+                normalized_score=None,
+                weighted_contribution=None,
+                evidence_status=CriterionEvidenceStatus.UNAVAILABLE_UNIT_MISMATCH,
+                source_provenance=price_info.get("price_source"),
+                missing_data_reason=f"Currency mismatch between current ({currency}) and historical ({hist_currency}) prices.",
+                normalization_formula=formula,
+                explanation="Market opportunity omitted due to currency mismatch.",
+            )
 
         if hist_avg is None or float(hist_avg) <= 0 or n_dates < 2:
             return CriterionScoreItem(
@@ -352,34 +459,105 @@ class MCDACropRankingEngine:
                 explanation="Single market snapshot cannot validate price momentum or market opportunity.",
             )
 
-        ratio = exp_p / float(hist_avg)
+        hist_avg_f = float(hist_avg)
+        if p_unit != hist_unit:
+            try:
+                exp_cmp = price_to_inr_per_tonne(exp_p, p_unit)
+                hist_cmp = price_to_inr_per_tonne(hist_avg_f, hist_unit)
+                cmp_unit = CanonicalUnit.INR_PER_TONNE.value
+            except UnitConversionError as exc:
+                return CriterionScoreItem(
+                    criterion_id="market_opportunity",
+                    criterion_name="Market opportunity",
+                    direction="higher_is_better",
+                    weight=weight,
+                    raw_value=None,
+                    raw_unit=price_info.get("price_unit"),
+                    normalized_score=None,
+                    weighted_contribution=None,
+                    evidence_status=CriterionEvidenceStatus.UNAVAILABLE_UNIT_MISMATCH,
+                    source_provenance=price_info.get("price_source"),
+                    missing_data_reason=f"Price unit mismatch ('{p_unit}' vs '{hist_unit}'): {exc}",
+                    normalization_formula=formula,
+                    explanation="Market opportunity omitted because price and historical baseline units cannot be reconciled.",
+                )
+        else:
+            exp_cmp = exp_p
+            hist_cmp = hist_avg_f
+            cmp_unit = p_unit or price_info.get("price_unit")
+
+        is_forecast_mode = p_status == "forecast" or bool(price_info.get("forecast_available"))
+        is_stale = bool(price_info.get("is_stale")) or (str(price_info.get("data_quality") or "").upper() == "STALE")
+        win_start = price_info.get("observation_window_start")
+        win_end = price_info.get("observation_window_end")
+        win_label = f"{win_start}..{win_end}" if win_start and win_end else (price_info.get("observation_date") or "unspecified window")
+
+        ratio = exp_cmp / hist_cmp
         trend_score = _piecewise_normalize(ratio, self.PRICE_RATIO_ANCHORS)
         sub_scores = [(0.70, trend_score)]
         pos_pct: Optional[float] = None
-        if scen_range and scen_range.get("optimistic", 0) > scen_range.get("conservative", 0):
+        band_omitted_reason: Optional[str] = None
+
+        if is_forecast_mode or price_info.get("scenario_price_basis") == "validated_forecast_interval":
+            band_omitted_reason = "Using validated forecast vs historical mean; forecast interval bounds kept separate from empirical spot band."
+        elif n_dates < 3:
+            band_omitted_reason = "Fewer than 3 distinct historical observation dates; empirical price band omitted."
+        elif not scen_range or scen_range.get("optimistic") is None or scen_range.get("conservative") is None:
+            band_omitted_reason = "Empirical historical min/max range unavailable."
+        else:
             p_lo = float(scen_range["conservative"])
             p_hi = float(scen_range["optimistic"])
-            pos_pct = max(0.0, min(100.0, ((exp_p - p_lo) / (p_hi - p_lo)) * 100.0))
-            sub_scores.append((0.30, round(pos_pct, 2)))
+            if p_hi <= p_lo:
+                band_omitted_reason = "Historical prices across observation dates are uniform (max == min); empirical band position omitted cleanly."
+            else:
+                if p_unit != hist_unit:
+                    try:
+                        p_lo = price_to_inr_per_tonne(p_lo, p_unit)
+                        p_hi = price_to_inr_per_tonne(p_hi, p_unit)
+                    except UnitConversionError:
+                        p_lo = p_hi = 0.0
+                if p_hi > p_lo:
+                    pos_pct = max(0.0, min(100.0, ((exp_cmp - p_lo) / (p_hi - p_lo)) * 100.0))
+                    sub_scores.append((0.30, round(pos_pct, 2)))
+                else:
+                    band_omitted_reason = "Historical price band could not be reconciled cleanly across units."
 
         w_sum = sum(sw for sw, _ in sub_scores)
         final_score = round(sum(sw * sv for sw, sv in sub_scores) / w_sum, 2)
-        ev_status = CriterionEvidenceStatus.OBSERVED if len(sub_scores) == 2 else CriterionEvidenceStatus.PARTIAL
+
+        notes: List[str] = []
+        if is_stale:
+            notes.append("Underlying market observations are marked STALE.")
+        if band_omitted_reason:
+            notes.append(band_omitted_reason)
+
+        ev_status = CriterionEvidenceStatus.OBSERVED if (len(sub_scores) == 2 and not is_stale and not is_forecast_mode) else CriterionEvidenceStatus.PARTIAL
         return CriterionScoreItem(
             criterion_id="market_opportunity",
             criterion_name="Market opportunity",
             direction="higher_is_better",
             weight=weight,
-            raw_value={"price_to_hist_avg_ratio": round(ratio, 3), "distinct_dates": n_dates, "band_position_pct": round(pos_pct, 1) if pos_pct is not None else None},
+            raw_value={
+                "price_to_hist_avg_ratio": round(ratio, 3),
+                "distinct_dates": n_dates,
+                "band_position_pct": round(pos_pct, 1) if pos_pct is not None else None,
+                "comparison_mode": "validated_forecast_vs_historical" if is_forecast_mode else "observed_latest_vs_historical",
+                "unit": cmp_unit,
+                "currency": currency,
+                "observation_window_start": win_start,
+                "observation_window_end": win_end,
+                "is_stale": is_stale,
+            },
             raw_unit="ratio",
             normalized_score=final_score,
             weighted_contribution=round(weight * final_score, 4),
             evidence_status=ev_status,
-            source_provenance=price_info.get("price_source"),
-            missing_data_reason=None if len(sub_scores) == 2 else "Fewer than 3 observation dates; empirical price band omitted.",
+            source_provenance=f"{price_info.get('price_source')} ({win_label})",
+            missing_data_reason=" ".join(notes) if notes else None,
             normalization_formula=formula,
             explanation=(
-                f"Expected/observed price is {(ratio - 1.0) * 100:+.1f}% vs {n_dates}-date historical mean "
+                f"{'Validated forecast' if is_forecast_mode else 'Observed latest'} price is "
+                f"{(ratio - 1.0) * 100:+.1f}% vs {n_dates}-date ({win_label}) historical mean in {currency}/{cmp_unit} "
                 f"(non-profit market signal {final_score}/100)."
             ),
         )
@@ -449,57 +627,74 @@ class MCDACropRankingEngine:
         fin_res: Dict[str, Any],
         farm: FarmProfileSpec,
     ) -> CriterionScoreItem:
-        """Criterion 5: Capital affordability / efficiency — avoids double-counting Criterion 4 net return."""
+        """Criterion 5: Capital affordability vs verified farm budget — omits if unconfigured to avoid profit/BCR double-counting."""
+        formula = (
+            "Budget affordability utilization ratio u = cost / verified_budget "
+            "normalized at [<=0.25->100, 0.50->90, 0.80->70, 1.00->45, >=1.30->10]. "
+            "Marked MISSING when no verified budget exists (no BCR/profit proxy)."
+        )
         budget_configured = farm.budget is not None and farm.budget.is_configured
-        avail_budget = farm.budget.available_budget_inr.value if farm.budget is not None else None
+        budget_obs = farm.budget.available_budget_inr if farm.budget is not None else None
+        avail_budget = budget_obs.value if budget_obs is not None and budget_obs.is_available else None
         total_costs = fin_res.get("total_costs_inr")
-        expected_rev = fin_res.get("expected_revenue_inr")
+        cost_per_ha = fin_res.get("cost_per_hectare_inr")
+        if cost_per_ha is None and total_costs is not None:
+            area_ha = farm.land.total_available_ha.value or 1.0
+            if area_ha > 0:
+                cost_per_ha = float(total_costs) / float(area_ha)
 
-        if budget_configured and avail_budget is not None and avail_budget > 0 and total_costs is not None:
-            formula = (
-                "Budget affordability utilization ratio u = total_cost_inr / available_budget_inr "
-                "normalized at [<=0.25->100, 0.50->90, 0.80->70, 1.00->45, >=1.30->10]."
-            )
-            u = float(total_costs) / float(avail_budget)
-            score = _piecewise_normalize(u, self.BUDGET_UTILIZATION_ANCHORS)
-            return CriterionScoreItem(
-                criterion_id="cultivation_cost_suitability",
-                criterion_name="Cultivation cost suitability",
-                direction="higher_is_better",
-                weight=weight,
-                raw_value={"budget_utilization_ratio": round(u, 3), "total_cost_inr": total_costs, "budget_inr": avail_budget},
-                raw_unit="ratio",
-                normalized_score=score,
-                weighted_contribution=round(weight * score, 4),
-                evidence_status=CriterionEvidenceStatus.OBSERVED,
-                source_provenance="CultivationCostService vs FarmProfileSpec.budget",
-                normalization_formula=formula,
-                explanation=f"Total cultivation outlay uses {u * 100:.1f}% of available capital budget (affordability {score}/100).",
-            )
+        if budget_configured and avail_budget is not None:
+            b_unit = (budget_obs.unit if budget_obs is not None else CanonicalUnit.INR.value).strip().lower().replace("₹", "inr").replace("rs", "inr")
+            if b_unit in ("inr/ha", "inr/hectare"):
+                target_cost = cost_per_ha
+                budget_basis = "INR/ha"
+            elif b_unit in ("inr", "total", "inr/total"):
+                target_cost = total_costs
+                budget_basis = "INR"
+            else:
+                return CriterionScoreItem(
+                    criterion_id="cultivation_cost_suitability",
+                    criterion_name="Cultivation cost suitability",
+                    direction="higher_is_better",
+                    weight=weight,
+                    raw_value=None,
+                    raw_unit=budget_obs.unit if budget_obs else "ratio",
+                    normalized_score=None,
+                    weighted_contribution=None,
+                    evidence_status=CriterionEvidenceStatus.UNAVAILABLE_UNIT_MISMATCH,
+                    missing_data_reason=f"Unsupported budget unit '{budget_obs.unit if budget_obs else None}' (expected INR or INR/ha).",
+                    normalization_formula=formula,
+                    explanation="Cultivation cost suitability omitted due to incompatible budget unit.",
+                )
 
-        if expected_rev is not None and total_costs is not None and float(total_costs) > 0:
-            formula = (
-                "Capital productivity (Benefit-Cost Ratio BCR = expected_revenue / total_costs) when budget limit is unconfigured, "
-                "normalized at [<=0.7->0, 1.0->30, 1.5->65, 2.5->92, >=3.5->100] (measures capital efficiency, not absolute profit)."
-            )
-            bcr = float(expected_rev) / float(total_costs)
-            score = _piecewise_normalize(bcr, self.BCR_ANCHORS)
-            return CriterionScoreItem(
-                criterion_id="cultivation_cost_suitability",
-                criterion_name="Cultivation cost suitability",
-                direction="higher_is_better",
-                weight=weight,
-                raw_value={"benefit_cost_ratio": round(bcr, 3), "total_cost_inr": total_costs},
-                raw_unit="BCR(ratio)",
-                normalized_score=score,
-                weighted_contribution=round(weight * score, 4),
-                evidence_status=CriterionEvidenceStatus.OBSERVED,
-                source_provenance="FinancialDecisionService (BCR = revenue / total_cost)",
-                missing_data_reason=None if not budget_configured else "Configured budget INR missing; fell back to capital productivity BCR.",
-                normalization_formula=formula,
-                explanation=f"Returns ₹{bcr:.2f} gross output per ₹1.00 invested (capital efficiency {score}/100).",
-            )
+            if float(avail_budget) > 0 and target_cost is not None:
+                u = float(target_cost) / float(avail_budget)
+                score = _piecewise_normalize(u, self.BUDGET_UTILIZATION_ANCHORS)
+                return CriterionScoreItem(
+                    criterion_id="cultivation_cost_suitability",
+                    criterion_name="Cultivation cost suitability",
+                    direction="higher_is_better",
+                    weight=weight,
+                    raw_value={
+                        "budget_utilization_ratio": round(u, 3),
+                        "cost_amount": float(target_cost),
+                        "budget_amount": float(avail_budget),
+                        "budget_unit": budget_basis,
+                    },
+                    raw_unit="ratio",
+                    normalized_score=score,
+                    weighted_contribution=round(weight * score, 4),
+                    evidence_status=CriterionEvidenceStatus.OBSERVED,
+                    source_provenance="CultivationCostService vs verified FarmProfileSpec.budget",
+                    normalization_formula=formula,
+                    explanation=f"Cultivation outlay uses {u * 100:.1f}% of verified capital budget in {budget_basis} (affordability {score}/100).",
+                )
 
+        reason = (
+            "Configured budget limit (INR) is missing or non-positive; avoiding revenue/cost BCR proxy."
+            if budget_configured
+            else "Verified farm capital budget not configured; criterion marked MISSING to avoid double-counting expected net return via BCR."
+        )
         return CriterionScoreItem(
             criterion_id="cultivation_cost_suitability",
             criterion_name="Cultivation cost suitability",
@@ -510,9 +705,9 @@ class MCDACropRankingEngine:
             normalized_score=None,
             weighted_contribution=None,
             evidence_status=CriterionEvidenceStatus.MISSING,
-            missing_data_reason="Verified cultivation cost (and/or budget or revenue comparison) unavailable.",
-            normalization_formula="Affordability utilization (cost/budget) or capital productivity (revenue/cost).",
-            explanation="Cultivation cost suitability cannot be evaluated without verified cultivation costs.",
+            missing_data_reason=reason,
+            normalization_formula=formula,
+            explanation="Cultivation cost suitability omitted without a verified farm budget (no BCR/profit double-counting).",
         )
 
     def _score_production_and_price_risk(
@@ -526,48 +721,75 @@ class MCDACropRankingEngine:
         """Criterion 6: Production & price uncertainty safety score (100 = lowest uncertainty/downside)."""
         formula = (
             "Average of available empirical risk components (100 = lowest risk): "
-            "(a) price volatility CV% or forecast 80% interval width% anchored [<=5%->92, 15%->70, 30%->40, >=55%->10]; "
-            "(b) yield range spread% [(max-min)/expected*100 anchored [<=10%->95, 45%->65, >=120%->15]; "
-            "plus downside negative-return exposure check."
+            "(a) multi-date price volatility CV% or promoted forecast 80% interval width% anchored [<=5%->92, 15%->70, 30%->40, >=55%->10]; "
+            "(b) unit-validated yield range spread% [(max-min)/expected*100 anchored [<=10%->95, 45%->65, >=120%->15]; "
+            "plus downside negative-return penalty (-15, floor 5) only when valid conservative scenario projects net loss."
         )
         components: List[Tuple[str, float]] = []
         risk_notes: List[str] = list(fin_res.get("risk_factors", []))
+        yield_unit_mismatch = False
 
-        # Yield range uncertainty
+        # Yield range uncertainty (requires min, expected > 0, max >= min, and compatible mass/area yield unit)
         yr = yield_res.get("expected_yield_range")
         yield_range_out: Optional[Dict[str, float]] = None
-        if yr and yr.get("expected") and float(yr["expected"]) > 0:
-            y_min, y_exp, y_max = float(yr["min"]), float(yr["expected"]), float(yr["max"])
-            yield_range_out = {"min": y_min, "expected": y_exp, "max": y_max}
-            spread_pct = ((y_max - y_min) / y_exp) * 100.0
-            components.append(("yield_spread", _piecewise_normalize(spread_pct, self.YIELD_SPREAD_SAFETY_ANCHORS)))
+        if isinstance(yr, dict) and yr.get("min") is not None and yr.get("expected") is not None and yr.get("max") is not None:
+            y_unit = yield_res.get("yield_unit") or "tonnes/hectare"
+            try:
+                y_min = yield_to_tonnes_per_ha(float(yr["min"]), y_unit)
+                y_exp = yield_to_tonnes_per_ha(float(yr["expected"]), y_unit)
+                y_max = yield_to_tonnes_per_ha(float(yr["max"]), y_unit)
+                if y_exp > 0 and y_max >= y_min:
+                    yield_range_out = {"min": y_min, "expected": y_exp, "max": y_max}
+                    spread_pct = ((y_max - y_min) / y_exp) * 100.0
+                    components.append(("yield_spread", _piecewise_normalize(spread_pct, self.YIELD_SPREAD_SAFETY_ANCHORS)))
+            except (UnitConversionError, ValueError):
+                yield_unit_mismatch = True
 
-        # Price volatility CV or validated forecast interval width
+        # Price volatility CV (requires >= 2 distinct dates) OR promoted/validated forecast interval width
         cv_pct = price_info.get("volatility_cv")
+        n_dates = int(price_info.get("distinct_observation_dates", 0))
         fc_width_pct: Optional[float] = None
-        if price_info.get("forecast_available") and price_info.get("scenario_price_range"):
+        if (
+            price_info.get("forecast_available") is True
+            and price_info.get("price_status") == "forecast"
+            and price_info.get("model_version")
+            and isinstance(price_info.get("scenario_price_range"), dict)
+        ):
             sr = price_info["scenario_price_range"]
-            exp_p = float(price_info["expected_price"])
-            if exp_p > 0:
-                fc_width_pct = round(((float(sr["optimistic"]) - float(sr["conservative"])) / exp_p) * 100.0, 2)
-                # Convert 80% interval full width (~2*1.28*sigma -> ~2.56*CV) back into CV scale roughly comparable
-                approx_dispersion = fc_width_pct / 2.5
-                components.append(("forecast_uncertainty", _piecewise_normalize(approx_dispersion, self.PRICE_CV_SAFETY_ANCHORS)))
-        elif cv_pct is not None:
+            exp_p = float(price_info.get("expected_price") or 0.0)
+            if sr.get("optimistic") is not None and sr.get("conservative") is not None and exp_p > 0:
+                hi_p, lo_p = float(sr["optimistic"]), float(sr["conservative"])
+                if hi_p >= lo_p:
+                    fc_width_pct = round(((hi_p - lo_p) / exp_p) * 100.0, 2)
+                    # Convert 80% interval full width (~2*1.28*sigma -> ~2.56*CV) back into CV scale roughly comparable
+                    approx_dispersion = fc_width_pct / 2.5
+                    components.append(("forecast_uncertainty", _piecewise_normalize(approx_dispersion, self.PRICE_CV_SAFETY_ANCHORS)))
+        elif cv_pct is not None and float(cv_pct) >= 0 and n_dates >= 2:
             components.append(("price_volatility_cv", _piecewise_normalize(float(cv_pct), self.PRICE_CV_SAFETY_ANCHORS)))
 
-        # Scenario downside checks
-        scenarios = fin_res.get("scenarios") or {}
-        cons_ret = scenarios.get("conservative", {}).get("net_profit_inr") if isinstance(scenarios, dict) else None
-        opt_ret = scenarios.get("optimistic", {}).get("net_profit_inr") if isinstance(scenarios, dict) else None
+        # Scenario downside checks (strictly gated on valid available conservative scenario)
+        scenarios = fin_res.get("scenarios")
+        scen_status = fin_res.get("scenarios_status")
+        valid_scenarios = (
+            isinstance(scenarios, dict)
+            and (scen_status is None or scen_status == "available")
+            and isinstance(scenarios.get("conservative"), dict)
+            and scenarios["conservative"].get("net_profit_inr") is not None
+        )
+        cons_ret = float(scenarios["conservative"]["net_profit_inr"]) if valid_scenarios else None
+        opt_ret = (
+            float(scenarios["optimistic"]["net_profit_inr"])
+            if valid_scenarios and isinstance(scenarios.get("optimistic"), dict) and scenarios["optimistic"].get("net_profit_inr") is not None
+            else None
+        )
         exp_ret = fin_res.get("expected_net_return_inr") if "expected_net_return_inr" in fin_res else fin_res.get("expected_net_profit_inr")
         downside_spread = (
-            round(float(exp_ret) - float(cons_ret), 2)
+            round(float(exp_ret) - cons_ret, 2)
             if exp_ret is not None and cons_ret is not None
             else None
         )
-        if cons_ret is not None and float(cons_ret) < 0:
-            risk_notes.append(f"Conservative downside scenario projects a net loss (₹{float(cons_ret):,.2f}).")
+        if cons_ret is not None and cons_ret < 0:
+            risk_notes.append(f"Conservative downside scenario projects a net loss (₹{cons_ret:,.2f}).")
 
         cost_prov = (fin_res.get("data_provenance") or {}).get("cost_summary") or {}
         est_cats = int(cost_prov.get("estimated_categories", 0))
@@ -577,13 +799,19 @@ class MCDACropRankingEngine:
             cost_unc_note = f"{est_cats} estimated and {miss_cats} missing cost categories out of 13."
 
         if not components:
+            ev_missing = CriterionEvidenceStatus.UNAVAILABLE_UNIT_MISMATCH if yield_unit_mismatch else CriterionEvidenceStatus.MISSING
+            miss_msg = (
+                f"Incompatible yield unit '{yield_res.get('yield_unit')}' and no multi-date price dispersion/forecast interval."
+                if yield_unit_mismatch
+                else "Neither multi-date price dispersion/validated forecast intervals nor valid yield uncertainty range available."
+            )
             risk_bd = RiskAssessmentBreakdown(
                 expected_return_inr=exp_ret,
                 conservative_return_inr=cons_ret,
                 optimistic_return_inr=opt_ret,
                 downside_spread_inr=downside_spread,
                 yield_range_t_ha=yield_range_out,
-                price_volatility_cv_pct=cv_pct,
+                price_volatility_cv_pct=cv_pct if n_dates >= 2 else None,
                 forecast_interval_width_pct=fc_width_pct,
                 cost_uncertainty_note=cost_unc_note,
                 risk_safety_score=None,
@@ -598,15 +826,15 @@ class MCDACropRankingEngine:
                 raw_unit="risk_safety(0-100)",
                 normalized_score=None,
                 weighted_contribution=None,
-                evidence_status=CriterionEvidenceStatus.MISSING,
-                missing_data_reason="Neither multi-date price dispersion/forecast intervals nor yield uncertainty range available.",
+                evidence_status=ev_missing,
+                missing_data_reason=miss_msg,
                 normalization_formula=formula,
                 explanation="Production & price risk score omitted due to missing empirical dispersion data.",
             )
             return crit, risk_bd
 
         avg_safety = round(sum(val for _, val in components) / len(components), 2)
-        if cons_ret is not None and float(cons_ret) < 0:
+        if cons_ret is not None and cons_ret < 0:
             # Penalize downside loss scenarios explicitly without inventing failure probability
             avg_safety = round(max(5.0, avg_safety - 15.0), 2)
 
@@ -617,7 +845,7 @@ class MCDACropRankingEngine:
             optimistic_return_inr=opt_ret,
             downside_spread_inr=downside_spread,
             yield_range_t_ha=yield_range_out,
-            price_volatility_cv_pct=cv_pct,
+            price_volatility_cv_pct=cv_pct if n_dates >= 2 else None,
             forecast_interval_width_pct=fc_width_pct,
             cost_uncertainty_note=cost_unc_note,
             risk_safety_score=avg_safety,
@@ -628,12 +856,21 @@ class MCDACropRankingEngine:
             criterion_name="Production and price risk",
             direction="lower_risk_higher_score",
             weight=weight,
-            raw_value={"yield_range_t_ha": yield_range_out, "price_volatility_cv_pct": cv_pct, "forecast_interval_width_pct": fc_width_pct},
+            raw_value={
+                "yield_range_t_ha": yield_range_out,
+                "price_volatility_cv_pct": cv_pct if n_dates >= 2 else None,
+                "forecast_interval_width_pct": fc_width_pct,
+                "price_observation_window": (
+                    f"{price_info.get('observation_window_start')}..{price_info.get('observation_window_end')}"
+                    if price_info.get("observation_window_start") and price_info.get("observation_window_end")
+                    else None
+                ),
+            },
             raw_unit="risk_safety(0-100)",
             normalized_score=avg_safety,
             weighted_contribution=round(weight * avg_safety, 4),
             evidence_status=ev_status,
-            source_provenance="YieldEstimationService + MarketPriceTrend dispersion / Forecaster intervals",
+            source_provenance="YieldEstimationService (t/ha) + MarketPriceTrend dispersion / Promoted Forecaster intervals",
             missing_data_reason=None if len(components) >= 2 else "Only one uncertainty dimension (yield or price) observed.",
             normalization_formula=formula,
             explanation=f"Lower-risk stability score {avg_safety}/100 across {len(components)} observed uncertainty factor(s).",
@@ -1114,7 +1351,7 @@ class MCDACropRankingEngine:
             double_counting_safeguards=[
                 "Agro-climatic suitability excludes CropSuitabilityService 'water_availability' so Criterion 2 scores water separately.",
                 "Expected net return (INR/ha) captures revenue minus total costs once; Market opportunity uses non-profit price trend & historical band position.",
-                "Cultivation cost suitability measures budget affordability ratio or Benefit-Cost efficiency rather than duplicating raw cost subtraction.",
+                "Cultivation cost suitability measures verified budget affordability utilization (or stays MISSING when unconfigured) rather than duplicating revenue via BCR.",
             ],
             sensitivity_analysis=sensitivity,
         )

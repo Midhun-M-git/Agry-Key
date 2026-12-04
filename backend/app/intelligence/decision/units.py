@@ -15,7 +15,7 @@ silently mixing dimensions or defaulting unknowns to zero.
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from enum import Enum
 import math
-from typing import Optional
+from typing import Optional, Tuple
 
 # Re-use project-wide exact acre <-> hectare conversion constant (cultivation_cost_service.py)
 ACRES_PER_HECTARE = Decimal("2.4710538")
@@ -111,6 +111,38 @@ def water_to_m3(value: float | int | Decimal, unit: str, area_ha: Optional[float
         ha_dec = _to_finite_decimal(area_ha, "area_ha")
         return float((dec * M3_PER_HA_PER_MM * ha_dec).quantize(ROUND_2, rounding=ROUND_HALF_UP))
     raise UnitConversionError(f"Unsupported water volume unit '{unit}'.")
+
+
+def resolve_water_supply_observation(
+    value: float | int | Decimal,
+    unit: str,
+) -> Tuple[str, float, str]:
+    """Classifies and normalizes water supply as farm-total ('total', m3) or per-ha ('per_ha', m3/ha).
+
+    Per-hectare values are normalized strictly to m3/ha without multiplying by area_ha.
+    Incompatible units fail loudly via UnitConversionError.
+    """
+    dec = _require_non_negative(_to_finite_decimal(value, "water_supply"), "water_supply")
+    u = (unit or "").strip().lower()
+    if u in (
+        "m3/ha",
+        "m^3/ha",
+        "cubic metre/ha",
+        "cubic metres/ha",
+        "cubic meter/ha",
+        "cubic meters/ha",
+        "m3/hectare",
+        "cubic metres/hectare",
+        "cubic meters/hectare",
+    ):
+        return ("per_ha", float(dec.quantize(ROUND_2, rounding=ROUND_HALF_UP)), CanonicalUnit.CUBIC_METRE_PER_HA.value)
+    if u in ("mm", "millimetre", "millimetres", "millimeter", "millimeters"):
+        return ("per_ha", millimetres_to_m3_per_ha(value), CanonicalUnit.CUBIC_METRE_PER_HA.value)
+    if u in ("m3", "cubic metre", "cubic metres", "cubic meter", "cubic meters", "m^3", "l", "liter", "liters", "litre", "litres", "kl", "kiloliter", "kilolitre"):
+        return ("total", water_to_m3(value, u), CanonicalUnit.CUBIC_METRE.value)
+    raise UnitConversionError(
+        f"Unsupported water supply unit '{unit}'. Expected m3, l, kl (farm total) or m3/ha, mm (per hectare)."
+    )
 
 
 def yield_to_tonnes_per_ha(value: float | int | Decimal, unit: str) -> float:

@@ -320,21 +320,36 @@ class FinancialDecisionService:
                 if lo_b is not None and hi_b is not None
                 else None
             )
+            fc_unit = (forecast_res.get("price_unit") or "quintal").strip().lower()
+            fc_market = forecast_res.get("market") or "ALL"
+            fc_rows = [
+                r for r in all_rows
+                if (r.price_unit or "").strip().lower() == fc_unit
+                and (fc_market == "ALL" or (r.mandi_name or "").strip().lower() == fc_market.strip().lower())
+            ]
+            if not fc_rows and fc_market != "ALL":
+                fc_rows = [r for r in all_rows if (r.price_unit or "").strip().lower() == fc_unit]
+            fc_dates = sorted({r.observation_date for r in fc_rows if r.observation_date is not None})
             return {
                 "price_status": "forecast",
                 "expected_price": exp_p,
-                "price_unit": forecast_res.get("price_unit") or "quintal",
+                "price_unit": fc_unit,
+                "historical_price_unit": fc_unit,
+                "currency": "INR",
                 "price_source_type": "VALIDATED_FORECAST",
                 "price_source": f"MarketPriceForecaster ({forecast_res.get('model_name')})",
-                "market_name": forecast_res.get("market") or "ALL",
+                "market_name": fc_market,
                 "commodity": forecast_res.get("commodity") or matched_comm,
                 "observation_date": forecast_res.get("origin_date"),
+                "observation_window_start": fc_dates[0].isoformat() if fc_dates else None,
+                "observation_window_end": fc_dates[-1].isoformat() if fc_dates else None,
+                "is_stale": bool(fc_rows and all((getattr(r, "data_quality", None) or "").upper() == "STALE" for r in fc_rows)),
                 "forecast_generation_date": datetime.now(timezone.utc).date().isoformat(),
                 "target_date": forecast_res.get("harvest_date"),
                 "model_version": forecast_res.get("model_version"),
-                "historical_average_price": round(mean(float(r.modal_price) for r in all_rows), 2) if all_rows else None,
-                "historical_observation_count": len(all_rows),
-                "distinct_observation_dates": len({r.observation_date for r in all_rows if r.observation_date}),
+                "historical_average_price": round(mean(float(r.modal_price) for r in fc_rows), 2) if len(fc_dates) >= 2 else None,
+                "historical_observation_count": len(fc_rows),
+                "distinct_observation_dates": len(fc_dates),
                 "scenario_price_range": scen_range,
                 "scenario_price_basis": "validated_forecast_interval" if scen_range else "unavailable_uncalibrated_interval",
                 "forecast_available": True,
@@ -399,11 +414,16 @@ class FinancialDecisionService:
             "price_status": "observed",
             "expected_price": expected_price,
             "price_unit": target_unit,
+            "historical_price_unit": target_unit,
+            "currency": "INR",
             "price_source_type": "LATEST_OBSERVED" if len(distinct_dates) < 2 else "OBSERVED_WITH_HISTORY",
             "price_source": latest.official_source,
             "market_name": chosen_market,
             "commodity": matched_comm,
             "observation_date": latest_date.isoformat() if latest_date else None,
+            "observation_window_start": distinct_dates[0].isoformat() if distinct_dates else None,
+            "observation_window_end": distinct_dates[-1].isoformat() if distinct_dates else None,
+            "is_stale": any((getattr(r, "data_quality", None) or "").upper() == "STALE" for r in same_date_rows),
             "forecast_generation_date": None,
             "target_date": None,
             "model_version": None,

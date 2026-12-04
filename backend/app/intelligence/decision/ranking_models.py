@@ -203,7 +203,7 @@ class RiskAssessmentBreakdown(BaseModel):
     risk_safety_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
     risks: List[str] = Field(default_factory=list)
     disclaimer: str = (
-        "Risk safety score reflects observed price dispersion, yield range, and cost completeness — "
+        "Heuristic MCDA stability score based on observed price dispersion, yield range, and downside scenario checks — "
         "NOT a probability of crop failure or statistical confidence guarantee."
     )
 
@@ -297,8 +297,9 @@ class CropRankingResponse(BaseModel):
     weight_configuration: MCDAWeightConfig
     minimum_evidence_threshold_pct: float = MIN_PRIMARY_EVIDENCE_COVERAGE_PCT
     minimum_evidence_justification: str = (
-        "Requires >= 65% of weighted MCDA criteria observed alongside primary agronomic feasibility "
-        "and verified net return so incomplete single-metric candidates cannot take primary rank #1."
+        "Configurable provisional heuristic (default >= 65% of weighted MCDA criteria observed alongside primary "
+        "agronomic feasibility and verified net return — not an empirically calibrated statistical cutoff) used to "
+        "prevent incomplete single-metric candidates from taking primary rank #1."
     )
 
     farm_context: Dict[str, Any]

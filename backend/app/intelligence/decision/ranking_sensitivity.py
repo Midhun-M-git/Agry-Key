@@ -14,8 +14,8 @@ from app.intelligence.decision.ranking_models import (
 def _score_under_weights(
     candidate: RankedCropRecommendation,
     weights: Dict[str, float],
-) -> Optional[float]:
-    """Recomputes provisional MCDA score over observed criteria without redistributing silently at rank time."""
+) -> Tuple[Optional[float], float]:
+    """Recomputes provisional MCDA score and observed weight coverage without redistributing missing weights."""
     obs_w = 0.0
     weighted_sum = 0.0
     for item in candidate.criterion_scores:
@@ -23,10 +23,10 @@ def _score_under_weights(
             continue
         w = weights.get(item.criterion_id, 0.0)
         obs_w += w
-        weighted_sum += w * item.normalized_score
+        weighted_sum += round(w * item.normalized_score, 4)
     if obs_w <= 1e-9:
-        return None
-    return round(weighted_sum / obs_w, 4)
+        return None, 0.0
+    return round(weighted_sum / obs_w, 4), round(obs_w * 100.0, 2)
 
 
 def build_sensitivity_scenarios(base: MCDAWeightConfig) -> List[Tuple[str, str, MCDAWeightConfig]]:
@@ -42,7 +42,7 @@ def build_sensitivity_scenarios(base: MCDAWeightConfig) -> List[Tuple[str, str, 
                     **base_d,
                     "production_and_price_risk": base_d["production_and_price_risk"] + 0.12,
                     "agro_climatic_suitability": base_d["agro_climatic_suitability"] + 0.05,
-                    "expected_net_return": max(0.02, base_d["expected_net_return"] - 0.10),
+                    "expected_net_return": max(0.0, base_d["expected_net_return"] - 0.10),
                 },
                 weights_version="sensitivity-risk-averse",
             ),
@@ -55,7 +55,7 @@ def build_sensitivity_scenarios(base: MCDAWeightConfig) -> List[Tuple[str, str, 
                     **base_d,
                     "expected_net_return": base_d["expected_net_return"] + 0.15,
                     "market_opportunity": base_d["market_opportunity"] + 0.05,
-                    "agro_climatic_suitability": max(0.05, base_d["agro_climatic_suitability"] - 0.05),
+                    "agro_climatic_suitability": max(0.0, base_d["agro_climatic_suitability"] - 0.05),
                 },
                 weights_version="sensitivity-return-priority",
             ),
@@ -68,7 +68,7 @@ def build_sensitivity_scenarios(base: MCDAWeightConfig) -> List[Tuple[str, str, 
                     **base_d,
                     "water_suitability": base_d["water_suitability"] + 0.15,
                     "agro_climatic_suitability": base_d["agro_climatic_suitability"] + 0.05,
-                    "expected_net_return": max(0.05, base_d["expected_net_return"] - 0.05),
+                    "expected_net_return": max(0.0, base_d["expected_net_return"] - 0.05),
                 },
                 weights_version="sensitivity-water-conservation",
             ),
@@ -120,8 +120,15 @@ def analyze_rank_sensitivity(
         for c in candidates
     }
     meets_thresh = {c.crop_id: c.meets_evidence_threshold for c in candidates}
+    agro_scores = {
+        c.crop_id: next(
+            (cs.normalized_score if cs.normalized_score is not None else -1.0 for cs in c.criterion_scores if cs.criterion_id == "agro_climatic_suitability"),
+            -1.0,
+        )
+        for c in candidates
+    }
 
-    # Baseline ranking order (preserves candidate tie-breaking: threshold -> score -> crop_id)
+    # Baseline ranking order matches ranking.py (threshold -> score -> coverage -> agro_score -> crop_id)
     baseline_rank_map = {c.crop_id: idx for idx, c in enumerate(candidates, start=1)}
     baseline_top = candidates[0].crop_id
 
@@ -132,22 +139,24 @@ def analyze_rank_sensitivity(
 
     for sc_name, sc_desc, sc_cfg in scenarios_spec:
         w_dict = sc_cfg.as_dict()
-        scored_rows: List[Tuple[bool, float, str]] = []
+        scored_rows: List[Tuple[bool, float, float, float, str]] = []
         sc_scores: Dict[str, Optional[float]] = {}
         for c in candidates:
-            sc_val = _score_under_weights(c, w_dict)
+            sc_val, sc_cov_pct = _score_under_weights(c, w_dict)
             sc_scores[c.crop_id] = sc_val
             if sc_val is not None:
                 score_history[c.crop_id].append(sc_val)
             scored_rows.append((
                 meets_thresh[c.crop_id],
                 sc_val if sc_val is not None else -1.0,
+                sc_cov_pct,
+                agro_scores[c.crop_id],
                 c.crop_id,
             ))
 
-        scored_rows.sort(key=lambda row: (-int(row[0]), -row[1], row[2]))
+        scored_rows.sort(key=lambda row: (-int(row[0]), -row[1], -row[2], -row[3], row[4]))
 
-        ranked_ids = [r[2] for r in scored_rows]
+        ranked_ids = [r[4] for r in scored_rows]
         top_id = ranked_ids[0] if ranked_ids else None
         if top_id is not None:
             top_freq[top_id] = top_freq.get(top_id, 0) + 1

@@ -13,6 +13,7 @@ from app.intelligence.decision import (
     ClimateObservationScope,
     ClimateWindowInput,
     CriterionEvidenceStatus,
+    CropFeasibilityResult,
     FarmProfileSpec,
     FarmerRiskPreference,
     FeasibilityStatus,
@@ -23,7 +24,9 @@ from app.intelligence.decision import (
     ProvenanceObservation,
     RiskPreferenceLevel,
     WaterAvailability,
+    WaterBalanceBreakdown,
     analyze_rank_sensitivity,
+    crop_feasibility_engine,
     mcda_crop_ranking_engine,
     missing_observation,
 )
@@ -435,3 +438,286 @@ def test_risk_preferences_sensitivity_and_deterministic_ties():
         assert flip_sens.driver_criteria_for_rank_changes  # Identifies return / opportunity / water drivers
     finally:
         db.close()
+
+
+def test_audit1_water_dimensional_correctness_and_zero_net_irrigation():
+    engine = MCDACropRankingEngine()
+    base_wb = dict(
+        total_crop_water_demand_m3_per_ha=_avail(6000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+        effective_rainfall_m3_per_ha=_avail(4000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+        soil_moisture_contribution_m3_per_ha=missing_observation(unit=CanonicalUnit.CUBIC_METRE_PER_HA),
+        actual_irrigation_requirement_m3_per_ha=_avail(2000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+    )
+
+    # 1) Total water (m3) across area_ha=2.0 -> needed_total = 4000 m3 -> ratio = 4000/4000 = 1.0 -> score 80.0
+    feas_total = CropFeasibilityResult(
+        crop_id="paddy",
+        crop_name="Paddy",
+        status=FeasibilityStatus.FEASIBLE,
+        water_balance=WaterBalanceBreakdown(**base_wb, available_irrigation_water_m3=_avail(4000.0, CanonicalUnit.CUBIC_METRE)),
+    )
+    c_total = engine._score_water_suitability(weight=0.15, feasibility=feas_total, suit_res={}, area_ha=2.0)
+    assert c_total.normalized_score == 80.0
+    assert c_total.raw_value["comparison_basis"] == "farm_total"
+    assert c_total.raw_value["water_coverage_ratio"] == pytest.approx(1.0)
+
+    # 2) Already per-ha water (2000 m3/ha) across area_ha=2.0 -> NEVER multiplied by area_ha -> ratio = 2000/2000 = 1.0 -> score 80.0
+    feas_per_ha = CropFeasibilityResult(
+        crop_id="paddy",
+        crop_name="Paddy",
+        status=FeasibilityStatus.FEASIBLE,
+        water_balance=WaterBalanceBreakdown(**base_wb, available_irrigation_water_m3=_avail(2000.0, CanonicalUnit.CUBIC_METRE_PER_HA)),
+    )
+    c_per_ha = engine._score_water_suitability(weight=0.15, feasibility=feas_per_ha, suit_res={}, area_ha=2.0)
+    assert c_per_ha.normalized_score == 80.0
+    assert c_per_ha.raw_value["comparison_basis"] == "per_hectare"
+    assert c_per_ha.raw_value["water_coverage_ratio"] == pytest.approx(1.0)
+
+    # 3) Incompatible water unit ('kg') -> rejected cleanly as UNAVAILABLE_UNIT_MISMATCH
+    feas_bad_unit = CropFeasibilityResult(
+        crop_id="paddy",
+        crop_name="Paddy",
+        status=FeasibilityStatus.FEASIBLE,
+        water_balance=WaterBalanceBreakdown(**base_wb, available_irrigation_water_m3=_avail(2000.0, "kg")),
+    )
+    c_bad = engine._score_water_suitability(weight=0.15, feasibility=feas_bad_unit, suit_res={}, area_ha=2.0)
+    assert c_bad.normalized_score is None
+    assert c_bad.evidence_status == CriterionEvidenceStatus.UNAVAILABLE_UNIT_MISMATCH
+
+    # 4) net_req == 0 must score 100.0 without blending PARTIAL 40.0 missing-drainage factor
+    feas_zero = CropFeasibilityResult(
+        crop_id="paddy",
+        crop_name="Paddy",
+        status=FeasibilityStatus.FEASIBLE,
+        water_balance=WaterBalanceBreakdown(
+            total_crop_water_demand_m3_per_ha=_avail(4000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+            effective_rainfall_m3_per_ha=_avail(4500.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+            soil_moisture_contribution_m3_per_ha=missing_observation(unit=CanonicalUnit.CUBIC_METRE_PER_HA),
+            actual_irrigation_requirement_m3_per_ha=_avail(0.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+            available_irrigation_water_m3=missing_observation(unit=CanonicalUnit.CUBIC_METRE),
+        ),
+    )
+    c_zero = engine._score_water_suitability(
+        weight=0.15,
+        feasibility=feas_zero,
+        suit_res={"factor_scores": {"water_availability": {"is_missing": False, "status": "PARTIAL", "score": 70.0}}},
+        area_ha=1.0,
+    )
+    assert c_zero.normalized_score == 100.0
+
+    # 5) Missing effective rainfall + PARTIAL 40.0-blended drainage -> stays MISSING (zero hidden fill)
+    feas_miss_rain = CropFeasibilityResult(
+        crop_id="paddy",
+        crop_name="Paddy",
+        status=FeasibilityStatus.FEASIBLE,
+        water_balance=WaterBalanceBreakdown(
+            total_crop_water_demand_m3_per_ha=_avail(6000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+            effective_rainfall_m3_per_ha=missing_observation(unit=CanonicalUnit.CUBIC_METRE_PER_HA),
+            soil_moisture_contribution_m3_per_ha=missing_observation(unit=CanonicalUnit.CUBIC_METRE_PER_HA),
+            actual_irrigation_requirement_m3_per_ha=missing_observation(unit=CanonicalUnit.CUBIC_METRE_PER_HA),
+            available_irrigation_water_m3=_avail(4000.0, CanonicalUnit.CUBIC_METRE),
+        ),
+    )
+    c_miss = engine._score_water_suitability(
+        weight=0.15,
+        feasibility=feas_miss_rain,
+        suit_res={"factor_scores": {"water_availability": {"is_missing": False, "status": "PARTIAL", "score": 70.0}}},
+        area_ha=1.0,
+    )
+    assert c_miss.normalized_score is None
+    assert c_miss.evidence_status == CriterionEvidenceStatus.MISSING
+
+    # 6) Stage A feasibility rejects incompatible available_water unit and accepts per-ha unit directly
+    bad_water_farm = FarmProfileSpec(
+        state="Kerala",
+        district="Palakkad",
+        season="VIRIPPU",
+        planting_month=5,
+        land=LandAvailability(total_available_ha=_avail(2.0, CanonicalUnit.HECTARE)),
+        water=WaterAvailability(
+            irrigation_available=_avail(True, "bool"),
+            water_budget_enforced=True,
+            available_water_m3=_avail(2000.0, "kg"),
+            effective_rainfall_m3_per_ha=_avail(5000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+        ),
+        soil_type="ALLUVIAL",
+        soil_ph=6.0,
+        drainage="MODERATE",
+        seasonal_climate_normal=ClimateWindowInput(
+            scope=ClimateObservationScope.HISTORICAL_SEASONAL_NORMAL,
+            temperature_c=27.0,
+            rainfall_mm=1500.0,
+            source="IMD Palakkad Normal",
+        ),
+    )
+    bad_feas = crop_feasibility_engine.evaluate_crop(crop_name="Paddy", farm=bad_water_farm)
+    assert bad_feas.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "available_irrigation_water_m3" in bad_feas.missing_inputs
+
+    per_ha_feas = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=bad_water_farm.model_copy(
+            update={
+                "water": WaterAvailability(
+                    irrigation_available=_avail(True, "bool"),
+                    water_budget_enforced=True,
+                    available_water_m3=_avail(8000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+                    effective_rainfall_m3_per_ha=_avail(5000.0, CanonicalUnit.CUBIC_METRE_PER_HA),
+                )
+            }
+        ),
+    )
+    assert per_ha_feas.status == FeasibilityStatus.FEASIBLE
+
+
+def test_audit2_cost_criterion_removes_bcr_double_counting():
+    # Without a verified budget, high-profit crops must NOT reuse expected_revenue via BCR
+    farm_no_budget = _make_farm(available_budget_inr=None, budget_enforced=False)
+    res = mcda_crop_ranking_engine.rank_crops(
+        farm=farm_no_budget,
+        crops=["Paddy"],
+        farmer_costs_by_crop={"Paddy": [{"category": "seeds", "amount": 40000.0, "unit": "INR/hectare"}]},
+        farmer_prices_by_crop={"Paddy": {"price": 3000.0, "unit": "quintal"}},
+        mandi_distance_km=10.0,
+    )
+    paddy = res.primary_ranked_crops[0]
+    cost_crit = next(cs for cs in paddy.criterion_scores if cs.criterion_id == "cultivation_cost_suitability")
+    assert cost_crit.normalized_score is None
+    assert cost_crit.weighted_contribution is None
+    assert cost_crit.evidence_status == CriterionEvidenceStatus.MISSING
+    assert "bcr" in (cost_crit.missing_data_reason or "").lower()
+    assert paddy.is_provisional is True
+    assert paddy.evidence_coverage_pct == pytest.approx(75.0)  # agro(0.25)+water(0.15)+net_ret(0.20)+risk(0.10)+access(0.05) = 0.75
+
+
+def test_audit3_and_audit4_market_and_risk_safeguards():
+    engine = MCDACropRankingEngine()
+
+    # 1) Market: n_dates >= 3 with max == min must omit band cleanly WITHOUT claiming '<3 dates'
+    flat_crit = engine._score_market_opportunity(
+        weight=0.15,
+        price_info={
+            "price_status": "observed",
+            "expected_price": 2500.0,
+            "price_unit": "quintal",
+            "historical_price_unit": "quintal",
+            "currency": "INR",
+            "historical_average_price": 2500.0,
+            "distinct_observation_dates": 4,
+            "observation_window_start": "2026-01-01",
+            "observation_window_end": "2026-02-01",
+            "scenario_price_range": {"conservative": 2500.0, "expected": 2500.0, "optimistic": 2500.0},
+            "forecast_available": False,
+        },
+    )
+    assert flat_crit.normalized_score == 65.0  # ratio 1.0 -> 65.0 without div/0 or fake 50% band
+    assert flat_crit.evidence_status == CriterionEvidenceStatus.PARTIAL
+    assert "max == min" in (flat_crit.missing_data_reason or "").lower()
+    assert "fewer than 3" not in (flat_crit.missing_data_reason or "").lower()
+
+    # 2) Market: Forecast price keeps comparison_mode distinct and does not mix PI into empirical band
+    fc_crit = engine._score_market_opportunity(
+        weight=0.15,
+        price_info={
+            "price_status": "forecast",
+            "expected_price": 2750.0,
+            "price_unit": "quintal",
+            "historical_price_unit": "quintal",
+            "currency": "INR",
+            "historical_average_price": 2500.0,
+            "distinct_observation_dates": 5,
+            "observation_window_start": "2026-01-01",
+            "observation_window_end": "2026-02-15",
+            "scenario_price_range": {"conservative": 2400.0, "expected": 2750.0, "optimistic": 3100.0},
+            "scenario_price_basis": "validated_forecast_interval",
+            "forecast_available": True,
+        },
+    )
+    assert fc_crit.raw_value["comparison_mode"] == "validated_forecast_vs_historical"
+    assert fc_crit.raw_value["band_position_pct"] is None
+
+    # 3) Market: Incompatible price units fail cleanly
+    unit_bad_mkt = engine._score_market_opportunity(
+        weight=0.15,
+        price_info={
+            "price_status": "observed",
+            "expected_price": 30.0,
+            "price_unit": "piece",
+            "historical_price_unit": "quintal",
+            "historical_average_price": 2500.0,
+            "distinct_observation_dates": 3,
+        },
+    )
+    assert unit_bad_mkt.normalized_score is None
+    assert unit_bad_mkt.evidence_status == CriterionEvidenceStatus.UNAVAILABLE_UNIT_MISMATCH
+
+    # 4) Risk: Incompatible yield_unit rejected; unpromoted forecast ignored; missing uncertainty != low risk; invalid scenario ignored
+    r_crit, r_bd = engine._score_production_and_price_risk(
+        weight=0.10,
+        yield_res={"yield_unit": "pieces/hectare", "expected_yield_range": {"min": 1000, "expected": 1500, "max": 2000}},
+        fin_res={"scenarios_status": "insufficient_historical_data", "scenarios": {"conservative": {"net_profit_inr": -50000.0}}},
+        price_info={"price_status": "observed", "forecast_available": False, "volatility_cv": None, "distinct_observation_dates": 1},
+    )
+    assert r_crit.normalized_score is None
+    assert r_crit.evidence_status == CriterionEvidenceStatus.UNAVAILABLE_UNIT_MISMATCH
+    assert r_bd.risk_safety_score is None
+    assert r_bd.conservative_return_inr is None  # Invalid scenario status ignored
+    assert "heuristic mcda stability score" in r_bd.disclaimer.lower()
+    assert "not a probability" in r_bd.disclaimer.lower()
+
+
+def test_audit5_and_audit6_evidence_docs_and_baseline_tiebreak_parity():
+    farm = _make_farm(available_budget_inr=300000.0)
+    res = mcda_crop_ranking_engine.rank_crops(
+        farm=farm,
+        crops=["Paddy"],
+        farmer_costs_by_crop={"Paddy": [{"category": "seeds", "amount": 40000.0, "unit": "INR/hectare"}]},
+        farmer_prices_by_crop={"Paddy": {"price": 2800.0, "unit": "quintal"}},
+        mandi_distance_km=10.0,
+    )
+    assert "configurable provisional heuristic" in res.minimum_evidence_justification.lower()
+
+    # Sensitivity scenarios all sum to 1.0 and preserve baseline tie-breaking (coverage -> agro -> crop_id)
+    sample = res.primary_ranked_crops[0]
+    higher_cov = sample.model_copy(
+        update={
+            "crop_id": "zeta_high_cov",
+            "total_score": 80.0,
+            "evidence_coverage_pct": 90.0,
+            "meets_evidence_threshold": True,
+            "criterion_scores": [
+                cs.model_copy(
+                    update=(
+                        {"normalized_score": 80.0, "weighted_contribution": round(cs.weight * 80.0, 4)}
+                        if cs.criterion_id != "cultivation_cost_suitability"
+                        else {"normalized_score": None, "weighted_contribution": None}
+                    )
+                )
+                for cs in sample.criterion_scores
+            ],
+        }
+    )
+    lower_cov = sample.model_copy(
+        update={
+            "crop_id": "alpha_low_cov",
+            "total_score": 80.0,
+            "evidence_coverage_pct": 75.0,
+            "meets_evidence_threshold": True,
+            "criterion_scores": [
+                cs.model_copy(
+                    update=(
+                        {"normalized_score": 80.0, "weighted_contribution": round(cs.weight * 80.0, 4)}
+                        if cs.criterion_id not in ("cultivation_cost_suitability", "market_opportunity")
+                        else {"normalized_score": None, "weighted_contribution": None}
+                    )
+                )
+                for cs in sample.criterion_scores
+            ],
+        }
+    )
+    sens = analyze_rank_sensitivity([higher_cov, lower_cov], res.weight_configuration)
+    for sc in sens.scenarios:
+        assert sum(sc.weights.values()) == pytest.approx(1.0, abs=1e-6)
+    baseline_sc = next(sc for sc in sens.scenarios if sc.scenario_name == "baseline")
+    assert baseline_sc.ranked_crop_ids == ["zeta_high_cov", "alpha_low_cov"]
+    assert baseline_sc.rank_changes_from_baseline == {"zeta_high_cov": 0, "alpha_low_cov": 0}
