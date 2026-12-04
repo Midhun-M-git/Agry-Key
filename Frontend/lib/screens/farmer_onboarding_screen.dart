@@ -4,13 +4,20 @@ import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../core/app_state.dart';
 import '../services/api_service.dart';
+import '../services/token_service.dart';
 import '../utils/localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import '../services/tts_service.dart';
+import 'dashboard_screen.dart';
 
 class FarmerOnboardingScreen extends ConsumerStatefulWidget {
-  const FarmerOnboardingScreen({super.key});
+  final bool returnToPrevious;
+
+  const FarmerOnboardingScreen({
+    super.key,
+    this.returnToPrevious = false,
+  });
 
   @override
   _FarmerOnboardingScreenState createState() =>
@@ -22,6 +29,7 @@ class _FarmerOnboardingScreenState
 
   late stt.SpeechToText _speech;
   bool _isProcessingVoice = false;
+  bool _isSaving = false;
 
   final stateController =
       TextEditingController();
@@ -82,9 +90,16 @@ fishSpeciesController.dispose();
   }
 
   Future<void> saveFarmDetails() async {
-    if (stateController.text.isEmpty ||
-        districtController.text.isEmpty ||
-        farmNameController.text.isEmpty) {
+    if (_isSaving) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+
+    final trimmedState = stateController.text.trim();
+    final trimmedDistrict = districtController.text.trim();
+    final trimmedFarmName = farmNameController.text.trim();
+
+    if (trimmedState.isEmpty ||
+        trimmedDistrict.isEmpty ||
+        trimmedFarmName.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text("Please fill all required fields"),
@@ -93,15 +108,15 @@ fishSpeciesController.dispose();
       return;
     }
 
-    final location = "${districtController.text}, ${stateController.text}";
+    final location = "$trimmedDistrict, $trimmedState";
     final payload = {
-      "state": stateController.text.trim(),
-      "district": districtController.text.trim(),
+      "state": trimmedState,
+      "district": trimmedDistrict,
       "latitude": ref.read(locationProvider).latitude,
       "longitude": ref.read(locationProvider).longitude,
       "plots": [
         {
-          "plot_name": farmNameController.text.trim(),
+          "plot_name": trimmedFarmName,
           "acreage": double.tryParse(acreageController.text) ?? 1.0,
           "soil_type": soilTypeController.text.trim().isNotEmpty
               ? soilTypeController.text.trim()
@@ -150,34 +165,89 @@ fishSpeciesController.dispose();
             ],
     };
 
+    setState(() => _isSaving = true);
     try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/onboarding/farm');
-      await ApiService.requestWithAuth(method: 'POST', uri: uri, body: payload);
-    } catch (_) {}
+      final result = await ApiService.saveFarmOnboarding(payload);
+      if (!mounted) return;
 
-    ref.read(userProvider.notifier).update(
-      farmName: farmNameController.text,
-      userCrop: cropController.text,
-      farmPayload: payload,
-    );
-    ref.read(locationProvider.notifier).update(
-      userLocation: location,
-      regionState: stateController.text.trim(),
-      district: districtController.text.trim(),
-    );
-    AppState.state = stateController.text.trim();
-    AppState.district = districtController.text.trim();
-    AppState.userState = stateController.text.trim();
-    AppState.userDistrict = districtController.text.trim();
+      if (result["success"] != true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result["message"]?.toString() ??
+                  "Failed to save farm profile. Please try again.",
+            ),
+            backgroundColor: Colors.red.shade700,
+          ),
+        );
+        return;
+      }
 
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text("Farm Portfolio Configured Successfully"),
-      ),
-    );
+      final parsedProfileId = int.tryParse(
+        result["farmer_profile_id"]?.toString() ?? '',
+      );
+      if (parsedProfileId != null && parsedProfileId > 0) {
+        AppState.farmerProfileId = parsedProfileId;
+      }
 
-    Navigator.pop(context);
+      final trimmedCrop = cropController.text.trim();
+      ref.read(userProvider.notifier).update(
+        farmName: trimmedFarmName,
+        userCrop: trimmedCrop,
+        farmPayload: payload,
+      );
+      ref.read(locationProvider.notifier).update(
+        userLocation: location,
+        regionState: trimmedState,
+        district: trimmedDistrict,
+      );
+      AppState.state = trimmedState;
+      AppState.district = trimmedDistrict;
+      AppState.userState = trimmedState;
+      AppState.userDistrict = trimmedDistrict;
+
+      await TokenService.saveUserDetails(
+        farmName: trimmedFarmName,
+        userCrop: trimmedCrop,
+        userLocation: location,
+        state: trimmedState,
+        district: trimmedDistrict,
+        farmPayload: payload,
+      );
+      await TokenService.saveLocationConfirmed(true);
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Farm Portfolio Configured Successfully"),
+        ),
+      );
+
+      // Navigate safely: popping an onboarding root route caused a black screen.
+      if (widget.returnToPrevious && Navigator.canPop(context)) {
+        Navigator.pop(context, true);
+      } else {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => const DashboardScreen()),
+          (route) => false,
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            "Unable to save farm profile. Please check your connection and try again.",
+          ),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
   }
 
   void _startVoiceInterview() {
@@ -711,10 +781,20 @@ const SizedBox(height: 30),
               width: double.infinity,
               height: 55,
               child: ElevatedButton(
-                onPressed: saveFarmDetails,
-                child: const Text("Save & Continue"),
+                onPressed: _isSaving ? null : saveFarmDetails,
+                child: _isSaving
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text("Save & Continue"),
               ),
             ),
+            const SizedBox(height: 56),
           ],
         ),
       ),
