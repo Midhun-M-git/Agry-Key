@@ -16,6 +16,7 @@ from app.intelligence.decision import (
     FeasibilityStatus,
     LandAvailability,
     MissingDataStatus,
+    ObservationAreaScope,
     ProvenanceObservation,
     WaterAvailability,
     crop_feasibility_engine,
@@ -488,3 +489,61 @@ def test_budget_evaluation_reuses_db_cultivation_cost_records():
         assert any(c.constraint_name == "budget_inr" for c in res.conditional_requirements)
     finally:
         db.close()
+
+
+def test_budget_inr_per_ha_scopes_total_vs_cultivated():
+    def _farm_with_budget(val: float, unit: CanonicalUnit, scope: ObservationAreaScope) -> FarmProfileSpec:
+        base = _make_farm(area_ha=2.0, budget_enforced=True, available_budget_inr=val)
+        return base.model_copy(
+            update={
+                "budget": BudgetConstraint(
+                    enforced=True,
+                    budget_area_scope=scope,
+                    available_budget_inr=_avail(val, unit),
+                )
+            }
+        )
+
+    # 1. PER_TOTAL_FARM_HA: 60,000 INR/ha * 2.0 ha = 120,000 INR covers 2.0 ha * 45,000 INR/ha = 90,000 INR -> FEASIBLE
+    res_farm_ok = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=_farm_with_budget(60000.0, CanonicalUnit.INR_PER_HA, ObservationAreaScope.PER_TOTAL_FARM_HA),
+        cost_per_ha_inr=45000.0,
+    )
+    assert res_farm_ok.status == FeasibilityStatus.FEASIBLE
+    assert any(p.constraint_name == "budget_inr" and p.observed_value == pytest.approx(120000.0) for p in res_farm_ok.passed_constraints)
+
+    # 2. PER_TOTAL_FARM_HA: 30,000 INR/ha * 2.0 ha = 60,000 INR supports 60,000/45,000 = 1.3333 ha -> CONDITIONALLY_FEASIBLE
+    res_farm_partial = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=_farm_with_budget(30000.0, CanonicalUnit.INR_PER_HA, ObservationAreaScope.PER_TOTAL_FARM_HA),
+        cost_per_ha_inr=45000.0,
+    )
+    assert res_farm_partial.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert res_farm_partial.feasible_max_area_ha == pytest.approx(1.3333, abs=1e-3)
+
+    # 3. PER_CULTIVATED_HA: compares per-ha cost directly against allowance without multiplying by farm_area
+    res_cult_ok = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=_farm_with_budget(60000.0, CanonicalUnit.INR_PER_HA, ObservationAreaScope.PER_CULTIVATED_HA),
+        cost_per_ha_inr=45000.0,
+    )
+    assert res_cult_ok.status == FeasibilityStatus.FEASIBLE
+    assert any(p.constraint_name == "budget_inr" and p.unit == "INR/ha" for p in res_cult_ok.passed_constraints)
+
+    res_cult_fail = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=_farm_with_budget(40000.0, CanonicalUnit.INR_PER_HA, ObservationAreaScope.PER_CULTIVATED_HA),
+        cost_per_ha_inr=45000.0,
+    )
+    assert res_cult_fail.status == FeasibilityStatus.INFEASIBLE
+    assert any(f.constraint_name == "budget_inr" and f.unit == "INR/ha" for f in res_cult_fail.hard_failures)
+
+    # 4. UNSPECIFIED scope with INR/ha refuses to assume farm area
+    res_unspec = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=_farm_with_budget(60000.0, CanonicalUnit.INR_PER_HA, ObservationAreaScope.UNSPECIFIED),
+        cost_per_ha_inr=45000.0,
+    )
+    assert res_unspec.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "budget_area_scope" in res_unspec.missing_inputs

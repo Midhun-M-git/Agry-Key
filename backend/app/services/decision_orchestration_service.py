@@ -237,8 +237,18 @@ class DecisionOrchestrationService:
                     notes=f"Per-hectare irrigation water observation (scope={resolved_scope.value}).",
                 )
         else:
+            missing_water_unit = CanonicalUnit.CUBIC_METRE
+            if w.water_unit:
+                _, _, canon_missing_u = resolve_water_supply_observation(0.0, w.water_unit)
+                if canon_missing_u == CanonicalUnit.CUBIC_METRE_PER_HA.value:
+                    missing_water_unit = CanonicalUnit.CUBIC_METRE_PER_HA
+            elif resolved_scope in (
+                ObservationAreaScope.PER_TOTAL_FARM_HA,
+                ObservationAreaScope.PER_CULTIVATED_HA,
+            ):
+                missing_water_unit = CanonicalUnit.CUBIC_METRE_PER_HA
             water_vol_obs = missing_observation(
-                unit=CanonicalUnit.CUBIC_METRE,
+                unit=missing_water_unit,
                 missing_status=MissingDataStatus.NOT_PROVIDED,
                 source=source_label if w.source else None,
                 region=region,
@@ -448,6 +458,10 @@ class DecisionOrchestrationService:
                 profile = self.data_service.get_crop_profile(raw_crop)
                 if profile is None:
                     raise ValueError(f"Unsupported crop '{raw_crop}' in crop_bounds.")
+                if profile.crop_id in crop_bounds:
+                    raise ValueError(
+                        f"Duplicate canonical crop entry '{raw_crop}' in crop_bounds (resolves to '{profile.crop_id}')."
+                    )
                 crop_bounds[profile.crop_id] = CropAreaBound(
                     min_area_ha=bnd.normalized_min_ha(),
                     max_area_ha=bnd.normalized_max_ha(),
@@ -461,7 +475,19 @@ class DecisionOrchestrationService:
                 profile = self.data_service.get_crop_profile(raw_crop)
                 if profile is None:
                     raise ValueError(f"Unsupported crop '{raw_crop}' in farmer_costs_by_crop.")
-                farmer_costs[profile.crop_name] = [item.model_dump() for item in items]
+                if profile.crop_name in farmer_costs:
+                    raise ValueError(
+                        f"Duplicate canonical crop entry '{raw_crop}' in farmer_costs_by_crop (resolves to '{profile.crop_id}')."
+                    )
+                farmer_costs[profile.crop_name] = [
+                    {
+                        "category": item.category,
+                        "amount": item.amount,
+                        "unit": item.canonical_downstream_unit(),
+                        "notes": item.notes,
+                    }
+                    for item in items
+                ]
 
         farmer_prices: Dict[str, Dict[str, Any]] = {}
         if request.farmer_prices_by_crop:
@@ -469,7 +495,14 @@ class DecisionOrchestrationService:
                 profile = self.data_service.get_crop_profile(raw_crop)
                 if profile is None:
                     raise ValueError(f"Unsupported crop '{raw_crop}' in farmer_prices_by_crop.")
-                farmer_prices[profile.crop_name] = price_obj.model_dump()
+                if profile.crop_name in farmer_prices:
+                    raise ValueError(
+                        f"Duplicate canonical crop entry '{raw_crop}' in farmer_prices_by_crop (resolves to '{profile.crop_id}')."
+                    )
+                farmer_prices[profile.crop_name] = {
+                    "price": price_obj.price,
+                    "unit": price_obj.canonical_downstream_unit(),
+                }
 
         return crop_bounds, farmer_costs, farmer_prices
 

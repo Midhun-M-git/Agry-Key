@@ -15,6 +15,7 @@ Key scientific safeguards:
 - Requires verified evidence across material constraints before returning FEASIBLE.
 """
 
+import math
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
@@ -30,6 +31,7 @@ from app.intelligence.decision.models import (
     FarmProfileSpec,
     FeasibilityStatus,
     MissingDataStatus,
+    ObservationAreaScope,
     ProvenanceObservation,
     WaterBalanceBreakdown,
     missing_observation,
@@ -163,7 +165,6 @@ class CropFeasibilityEngine:
                 water_supply_unit_error = str(exc)
         water_budget_configured = farm.water.is_water_budget_configured
         budget_configured = farm.budget is not None and farm.budget.is_configured
-        avail_budget_inr = farm.budget.available_budget_inr.value if farm.budget is not None else None
         duration_configured = farm.max_duration_days is not None
 
         configured_constraints: List[str] = ["agronomy", "climate", "land_availability_ha"]
@@ -716,7 +717,7 @@ class CropFeasibilityEngine:
             record_unknown(
                 "available_irrigation_water_m3",
                 "Volumetric water budget is enabled, but farm available irrigation water volume (m3 or m3/ha) is missing.",
-                unit=CanonicalUnit.CUBIC_METRE.value,
+                unit=farm.water.available_water_m3.unit or CanonicalUnit.CUBIC_METRE.value,
             )
 
         hard_min_area_for_res = verified_min_viable or farm.land.farmer_min_viable_area_ha
@@ -1100,13 +1101,80 @@ class CropFeasibilityEngine:
                 resolved_cost_per_ha = float(cost_val)
                 cost_source_label = f"CultivationCostService ({cost_res.get('status')})"
 
+        budget_mode: Optional[str] = None
+        total_budget_inr: Optional[float] = None
+        per_cultivated_ha_budget_inr: Optional[float] = None
+        budget_basis_note: str = ""
+
         if budget_configured:
-            if avail_budget_inr is None:
+            budget_obs = farm.budget.available_budget_inr if farm.budget is not None else None
+            b_scope = farm.budget.budget_area_scope if farm.budget is not None else ObservationAreaScope.UNSPECIFIED
+            if (
+                budget_obs is None
+                or not budget_obs.is_available
+                or budget_obs.value is None
+                or not math.isfinite(float(budget_obs.value))
+                or float(budget_obs.value) < 0
+            ):
                 record_unknown(
                     "available_budget_inr",
-                    "Budget constraint is enabled, but available working-capital budget (INR) is missing.",
-                    unit=CanonicalUnit.INR.value,
+                    "Budget constraint is enabled, but available working-capital budget is missing or invalid.",
+                    unit=(budget_obs.unit if budget_obs is not None else CanonicalUnit.INR.value),
                 )
+            else:
+                b_val = float(budget_obs.value)
+                b_unit = (budget_obs.unit or CanonicalUnit.INR.value).strip().lower().replace("₹", "inr").replace("rs", "inr")
+                if b_unit in ("inr", "total", "inr/total"):
+                    if b_scope in (
+                        ObservationAreaScope.PER_TOTAL_FARM_HA,
+                        ObservationAreaScope.PER_CULTIVATED_HA,
+                    ):
+                        record_unknown(
+                            "budget_area_scope",
+                            f"Budget unit '{budget_obs.unit}' (total farm INR) conflicts with declared budget_area_scope '{b_scope.value}'.",
+                            unit=budget_obs.unit,
+                        )
+                    else:
+                        budget_mode = "total"
+                        total_budget_inr = round(b_val, 2)
+                elif b_unit in ("inr/ha", "inr/hectare"):
+                    if b_scope == ObservationAreaScope.PER_TOTAL_FARM_HA:
+                        # Scope equation (matches M4 allocation.py):
+                        # Total available budget (INR) = budget rate (INR/ha) * total farm area (ha)
+                        if area_ha is None or float(area_ha) <= 0:
+                            record_unknown(
+                                "total_available_ha",
+                                "Per-total-farm-hectare budget (INR/ha) requires verified total farm area (ha).",
+                                unit=CanonicalUnit.HECTARE.value,
+                            )
+                        else:
+                            budget_mode = "total"
+                            total_budget_inr = round(b_val * float(area_ha), 2)
+                            budget_basis_note = (
+                                f" (derived from ₹{b_val:,.2f}/ha × {float(area_ha):.4f} ha total farm)"
+                            )
+                    elif b_scope == ObservationAreaScope.PER_CULTIVATED_HA:
+                        # Scope equation (matches M3 ranking.py & M4 allocation.py):
+                        # For cultivated area x > 0: x * cost_per_ha <= x * budget_rate <==> cost_per_ha <= budget_rate.
+                        # Never multiply per-cultivated-ha budget by total farm area.
+                        budget_mode = "per_cultivated_ha"
+                        per_cultivated_ha_budget_inr = round(b_val, 2)
+                    else:
+                        record_unknown(
+                            "budget_area_scope",
+                            (
+                                f"Per-hectare budget unit '{budget_obs.unit}' lacks explicit area denominator scope "
+                                "(expected PER_TOTAL_FARM_HA or PER_CULTIVATED_HA); refusing to assume farm area."
+                            ),
+                            unit=CanonicalUnit.INR_PER_HA.value,
+                        )
+                else:
+                    record_unknown(
+                        "available_budget_inr_unit",
+                        f"Incompatible farm budget unit '{budget_obs.unit}' (expected INR or INR/ha).",
+                        unit=budget_obs.unit or "unknown",
+                    )
+
             if resolved_cost_per_ha is None:
                 record_unknown(
                     "cultivation_cost_per_ha_inr",
@@ -1117,51 +1185,81 @@ class CropFeasibilityEngine:
             if resolved_cost_per_ha is None:
                 missing_inputs.append("cultivation_cost_per_ha_inr")
 
-        if budget_configured and avail_budget_inr is not None and resolved_cost_per_ha is not None and resolved_cost_per_ha > 0:
-            max_budget_area = round(avail_budget_inr / resolved_cost_per_ha, 4)
-            min_budget_req = (hard_min_area_for_res * resolved_cost_per_ha) if hard_min_area_for_res else None
-            if avail_budget_inr <= 0 or (min_budget_req is not None and avail_budget_inr < min_budget_req):
-                threshold_amt = min_budget_req if min_budget_req is not None else resolved_cost_per_ha
-                record(ConstraintEvaluation(
-                    constraint_name="budget_inr",
-                    category=ConstraintCategory.RESOURCE_LIMIT,
-                    outcome="FAIL",
-                    reason=(
-                        f"Available budget (₹{avail_budget_inr:,.2f}) cannot fund viable cultivation "
-                        f"(minimum required ₹{threshold_amt:,.2f} at ₹{resolved_cost_per_ha:,.2f}/ha)."
-                    ),
-                    observed_value=avail_budget_inr,
-                    threshold=round(threshold_amt, 2),
-                    unit=CanonicalUnit.INR.value,
-                    source=cost_source_label,
-                ))
-            elif area_ha is not None and avail_budget_inr < area_ha * resolved_cost_per_ha:
-                if feasible_max_area is not None:
-                    feasible_max_area = min(feasible_max_area, max_budget_area)
-                record(ConstraintEvaluation(
-                    constraint_name="budget_inr",
-                    category=ConstraintCategory.RESOURCE_LIMIT,
-                    outcome="CONDITIONAL",
-                    reason=(
-                        f"Available budget (₹{avail_budget_inr:,.2f}) supports up to {max_budget_area:.2f} ha "
-                        f"of {crop.crop_name}, less than full land area ({area_ha:.2f} ha)."
-                    ),
-                    observed_value=avail_budget_inr,
-                    threshold=round(area_ha * resolved_cost_per_ha, 2),
-                    unit=CanonicalUnit.INR.value,
-                    source=cost_source_label,
-                ))
-            else:
-                record(ConstraintEvaluation(
-                    constraint_name="budget_inr",
-                    category=ConstraintCategory.RESOURCE_LIMIT,
-                    outcome="PASS",
-                    reason=f"Budget (₹{avail_budget_inr:,.2f}) covers full cultivation cost.",
-                    observed_value=avail_budget_inr,
-                    threshold=round((area_ha or 1.0) * resolved_cost_per_ha, 2),
-                    unit=CanonicalUnit.INR.value,
-                    source=cost_source_label,
-                ))
+        if budget_configured and resolved_cost_per_ha is not None and resolved_cost_per_ha > 0:
+            if budget_mode == "total" and total_budget_inr is not None:
+                max_budget_area = round(total_budget_inr / resolved_cost_per_ha, 4)
+                min_budget_req = (hard_min_area_for_res * resolved_cost_per_ha) if hard_min_area_for_res else None
+                if total_budget_inr <= 0 or (min_budget_req is not None and total_budget_inr < min_budget_req):
+                    threshold_amt = min_budget_req if min_budget_req is not None else resolved_cost_per_ha
+                    record(ConstraintEvaluation(
+                        constraint_name="budget_inr",
+                        category=ConstraintCategory.RESOURCE_LIMIT,
+                        outcome="FAIL",
+                        reason=(
+                            f"Available budget (₹{total_budget_inr:,.2f}{budget_basis_note}) cannot fund viable cultivation "
+                            f"(minimum required ₹{threshold_amt:,.2f} at ₹{resolved_cost_per_ha:,.2f}/ha)."
+                        ),
+                        observed_value=total_budget_inr,
+                        threshold=round(threshold_amt, 2),
+                        unit=CanonicalUnit.INR.value,
+                        source=cost_source_label,
+                    ))
+                elif area_ha is not None and total_budget_inr < area_ha * resolved_cost_per_ha:
+                    if feasible_max_area is not None:
+                        feasible_max_area = min(feasible_max_area, max_budget_area)
+                    record(ConstraintEvaluation(
+                        constraint_name="budget_inr",
+                        category=ConstraintCategory.RESOURCE_LIMIT,
+                        outcome="CONDITIONAL",
+                        reason=(
+                            f"Available budget (₹{total_budget_inr:,.2f}{budget_basis_note}) supports up to {max_budget_area:.2f} ha "
+                            f"of {crop.crop_name}, less than full land area ({area_ha:.2f} ha)."
+                        ),
+                        observed_value=total_budget_inr,
+                        threshold=round(area_ha * resolved_cost_per_ha, 2),
+                        unit=CanonicalUnit.INR.value,
+                        source=cost_source_label,
+                    ))
+                else:
+                    record(ConstraintEvaluation(
+                        constraint_name="budget_inr",
+                        category=ConstraintCategory.RESOURCE_LIMIT,
+                        outcome="PASS",
+                        reason=f"Budget (₹{total_budget_inr:,.2f}{budget_basis_note}) covers full cultivation cost.",
+                        observed_value=total_budget_inr,
+                        threshold=round((area_ha or 1.0) * resolved_cost_per_ha, 2),
+                        unit=CanonicalUnit.INR.value,
+                        source=cost_source_label,
+                    ))
+            elif budget_mode == "per_cultivated_ha" and per_cultivated_ha_budget_inr is not None:
+                if per_cultivated_ha_budget_inr <= 0 or resolved_cost_per_ha > per_cultivated_ha_budget_inr:
+                    record(ConstraintEvaluation(
+                        constraint_name="budget_inr",
+                        category=ConstraintCategory.RESOURCE_LIMIT,
+                        outcome="FAIL",
+                        reason=(
+                            f"Per-cultivated-hectare budget allowance (₹{per_cultivated_ha_budget_inr:,.2f}/ha) is below "
+                            f"crop cultivation cost (₹{resolved_cost_per_ha:,.2f}/ha)."
+                        ),
+                        observed_value=per_cultivated_ha_budget_inr,
+                        threshold=round(resolved_cost_per_ha, 2),
+                        unit=CanonicalUnit.INR_PER_HA.value,
+                        source=cost_source_label,
+                    ))
+                else:
+                    record(ConstraintEvaluation(
+                        constraint_name="budget_inr",
+                        category=ConstraintCategory.RESOURCE_LIMIT,
+                        outcome="PASS",
+                        reason=(
+                            f"Per-cultivated-hectare budget allowance (₹{per_cultivated_ha_budget_inr:,.2f}/ha) covers "
+                            f"crop cultivation cost (₹{resolved_cost_per_ha:,.2f}/ha)."
+                        ),
+                        observed_value=per_cultivated_ha_budget_inr,
+                        threshold=round(resolved_cost_per_ha, 2),
+                        unit=CanonicalUnit.INR_PER_HA.value,
+                        source=cost_source_label,
+                    ))
 
         # 11. Determine final deterministic feasibility status
         # Core agronomic + climate checks are always material; resource/budget/duration checks are
@@ -1186,6 +1284,9 @@ class CropFeasibilityEngine:
         if budget_configured:
             material_unknown_names.update({
                 "available_budget_inr",
+                "available_budget_inr_unit",
+                "budget_area_scope",
+                "total_available_ha",
                 "cultivation_cost_per_ha_inr",
             })
 

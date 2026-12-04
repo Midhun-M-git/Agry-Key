@@ -33,6 +33,60 @@ from app.services.cultivation_cost_service import COST_CATEGORIES, normalize_cos
 
 DECISION_API_SCHEMA_VERSION = "decision-api-v1.0"
 
+# Explicit API-to-downstream unit mappings so accepted DTO units match downstream M1/M4/M5 services cleanly.
+SUPPORTED_COST_UNIT_MAP: Dict[str, str] = {
+    "inr/ha": "INR/hectare",
+    "inr/hectare": "INR/hectare",
+    "rs/ha": "INR/hectare",
+    "rs/hectare": "INR/hectare",
+    "inr/acre": "INR/acre",
+    "rs/acre": "INR/acre",
+    "total_inr": "TOTAL_INR",
+    "inr": "TOTAL_INR",
+    "total": "TOTAL_INR",
+}
+
+SUPPORTED_PRICE_OVERRIDE_UNIT_MAP: Dict[str, str] = {
+    "tonne": "tonne",
+    "ton": "tonne",
+    "metric ton": "tonne",
+    "inr/t": "tonne",
+    "inr/tonne": "tonne",
+    "inr/ton": "tonne",
+    "quintal": "quintal",
+    "qtl": "quintal",
+    "100kg": "quintal",
+    "inr/quintal": "quintal",
+    "inr/qtl": "quintal",
+    "kg": "kg",
+    "kilogram": "kg",
+    "inr/kg": "kg",
+}
+
+
+def canonicalize_cost_unit(unit: str) -> str:
+    """Maps curated cost unit inputs to exact CultivationCostService unit identifiers."""
+    key = (unit or "").strip().lower().replace("₹/", "inr/").replace(" ", "")
+    mapped = SUPPORTED_COST_UNIT_MAP.get(key)
+    if mapped is None:
+        raise ValueError(
+            f"Unsupported cultivation cost unit '{unit}'. "
+            "Supported units: TOTAL_INR, INR, INR/acre, INR/ha, INR/hectare."
+        )
+    return mapped
+
+
+def canonicalize_price_override_unit(unit: str) -> str:
+    """Maps curated price unit inputs to FinancialDecisionService mass-unit identifiers."""
+    key = (unit or "").strip().lower().replace("₹/", "inr/").replace("rs/", "inr/")
+    mapped = SUPPORTED_PRICE_OVERRIDE_UNIT_MAP.get(key)
+    if mapped is None:
+        raise ValueError(
+            f"Unsupported market price unit '{unit}'. "
+            "Supported units: INR/tonne, INR/quintal, INR/kg, tonne, quintal, kg."
+        )
+    return mapped
+
 
 def _ensure_finite(value: Optional[float], field_name: str) -> Optional[float]:
     if value is not None and not math.isfinite(value):
@@ -274,7 +328,7 @@ class CropAreaBoundInput(BaseModel):
 
 
 class FarmerCostItemPlanInput(BaseModel):
-    """Caller-supplied crop cultivation cost line item validated via M1 unit conversion."""
+    """Caller-supplied crop cultivation cost line item validated against canonical cost units."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -282,6 +336,9 @@ class FarmerCostItemPlanInput(BaseModel):
     amount: float = Field(..., ge=0.0, le=100000000.0)
     unit: str = Field(default="INR/acre", min_length=1, max_length=24)
     notes: Optional[str] = Field(default=None, max_length=120)
+
+    def canonical_downstream_unit(self) -> str:
+        return canonicalize_cost_unit(self.unit)
 
     @model_validator(mode="after")
     def validate_cost_unit_and_category(self) -> "FarmerCostItemPlanInput":
@@ -291,26 +348,32 @@ class FarmerCostItemPlanInput(BaseModel):
                 f"Unknown cultivation cost category '{self.category}'. "
                 f"Supported categories: {', '.join(COST_CATEGORIES)}."
             )
+        canon_unit = canonicalize_cost_unit(self.unit)
         try:
-            cost_to_inr_per_ha(self.amount, self.unit, area_ha=1.0)
+            m1_unit = "INR" if canon_unit == "TOTAL_INR" else canon_unit
+            cost_to_inr_per_ha(self.amount, m1_unit, area_ha=1.0)
         except UnitConversionError as exc:
             raise ValueError(str(exc)) from exc
         return self
 
 
 class FarmerPriceOverridePlanInput(BaseModel):
-    """Caller-supplied crop market price override validated via M1 unit conversion."""
+    """Caller-supplied crop market price override validated against canonical price units."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     price: float = Field(..., gt=0.0, le=10000000.0)
     unit: str = Field(default="quintal", min_length=1, max_length=24)
 
+    def canonical_downstream_unit(self) -> str:
+        return canonicalize_price_override_unit(self.unit)
+
     @model_validator(mode="after")
     def validate_price_unit(self) -> "FarmerPriceOverridePlanInput":
         _ensure_finite(self.price, "price")
+        canon_unit = canonicalize_price_override_unit(self.unit)
         try:
-            price_to_inr_per_tonne(self.price, self.unit)
+            price_to_inr_per_tonne(self.price, canon_unit)
         except UnitConversionError as exc:
             raise ValueError(str(exc)) from exc
         return self
@@ -422,9 +485,16 @@ class DecisionPlanRequest(BaseModel):
                     selected_crop_ids.append(cid)
 
         if self.crop_bounds:
+            seen_bound_ids: Dict[str, str] = {}
             total_forced_min = 0.0
             for crop_key, bound in self.crop_bounds.items():
                 cid = _normalize_crop_identifier(crop_key)
+                if cid in seen_bound_ids:
+                    raise ValueError(
+                        f"Duplicate canonical crop entry in crop_bounds: '{crop_key}' and "
+                        f"'{seen_bound_ids[cid]}' both resolve to '{cid}'."
+                    )
+                seen_bound_ids[cid] = crop_key
                 if selected_crop_ids is not None and cid not in selected_crop_ids:
                     raise ValueError(
                         f"crop_bounds specifies '{crop_key}', which is not in the requested crops list."
@@ -443,12 +513,26 @@ class DecisionPlanRequest(BaseModel):
                 )
 
         if self.farmer_costs_by_crop:
+            seen_cost_ids: Dict[str, str] = {}
             for crop_key in self.farmer_costs_by_crop:
-                _normalize_crop_identifier(crop_key)
+                cid = _normalize_crop_identifier(crop_key)
+                if cid in seen_cost_ids:
+                    raise ValueError(
+                        f"Duplicate canonical crop entry in farmer_costs_by_crop: '{crop_key}' and "
+                        f"'{seen_cost_ids[cid]}' both resolve to '{cid}'."
+                    )
+                seen_cost_ids[cid] = crop_key
 
         if self.farmer_prices_by_crop:
+            seen_price_ids: Dict[str, str] = {}
             for crop_key in self.farmer_prices_by_crop:
-                _normalize_crop_identifier(crop_key)
+                cid = _normalize_crop_identifier(crop_key)
+                if cid in seen_price_ids:
+                    raise ValueError(
+                        f"Duplicate canonical crop entry in farmer_prices_by_crop: '{crop_key}' and "
+                        f"'{seen_price_ids[cid]}' both resolve to '{cid}'."
+                    )
+                seen_price_ids[cid] = crop_key
 
         return self
 
