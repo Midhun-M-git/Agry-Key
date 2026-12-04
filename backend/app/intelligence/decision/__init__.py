@@ -1,4 +1,29 @@
-"""Phase 2 Hybrid Crop Intelligence & Allocation Decision Foundation (Milestones 1 & 2)."""
+"""Phase 2 Hybrid Crop Intelligence & Allocation Decision Foundation (Milestones 1-4)."""
+
+from app.intelligence.decision.allocation import (
+    CandidateOptSpec,
+    FarmAllocationEngine,
+    LowLevelSolveResult,
+    farm_allocation_engine,
+    solve_linear_farm_allocation,
+)
+from app.intelligence.decision.allocation_models import (
+    ALLOCATION_ENGINE_VERSION,
+    AllocationConstraintSummary,
+    AllocationScenarioSummary,
+    AllocationSensitivityReport,
+    AllocationSensitivityResult,
+    CropAllocationItem,
+    CropAreaBound,
+    ExcludedAllocationCrop,
+    FarmAllocationResponse,
+    IndependentConstraintCheck,
+    IndependentValidationReport,
+    SolverMethod,
+    SolverStatus,
+)
+from app.intelligence.decision.allocation_sensitivity import run_allocation_sensitivity
+from app.intelligence.decision.allocation_validation import validate_allocation_solution
 
 from app.intelligence.decision.catalog_adapter import CropCatalogAdapter, crop_catalog_adapter
 from app.intelligence.decision.feasibility import CropFeasibilityEngine, crop_feasibility_engine
@@ -60,7 +85,13 @@ from app.intelligence.decision.units import (
 )
 
 __all__ = [
+    "ALLOCATION_ENGINE_VERSION",
+    "AllocationConstraintSummary",
+    "AllocationScenarioSummary",
+    "AllocationSensitivityReport",
+    "AllocationSensitivityResult",
     "BudgetConstraint",
+    "CandidateOptSpec",
     "CanonicalUnit",
     "ClimateObservationScope",
     "ClimateWindowInput",
@@ -70,20 +101,28 @@ __all__ = [
     "CriterionScoreItem",
     "Crop",
     "CropAgronomicRequirements",
+    "CropAllocationItem",
+    "CropAreaBound",
     "CropCatalogAdapter",
     "CropFeasibilityEngine",
     "CropFeasibilityResult",
     "CropRankingResponse",
     "CropSeasonSpec",
     "CultivationCostObservation",
+    "ExcludedAllocationCrop",
     "ExcludedCropReport",
     "ExpectedYieldSpec",
+    "FarmAllocationEngine",
+    "FarmAllocationResponse",
     "FarmProfileSpec",
     "FarmerRiskPreference",
     "FeasibilityStatus",
     "FinancialSummarySnapshot",
     "ForecastResultSpec",
+    "IndependentConstraintCheck",
+    "IndependentValidationReport",
     "LandAvailability",
+    "LowLevelSolveResult",
     "MCDAWeightConfig",
     "MCDACropRankingEngine",
     "MarketObservationSpec",
@@ -96,6 +135,8 @@ __all__ = [
     "SensitivityAnalysisReport",
     "SensitivityScenarioResult",
     "SoilSuitabilitySpec",
+    "SolverMethod",
+    "SolverStatus",
     "SourceReferenceMetadata",
     "UnitConversionError",
     "WaterAvailability",
@@ -108,12 +149,16 @@ __all__ = [
     "crop_catalog_adapter",
     "crop_feasibility_engine",
     "duration_to_days",
+    "farm_allocation_engine",
     "hectares_to_acres",
     "mass_to_tonnes",
     "mcda_crop_ranking_engine",
     "millimetres_to_m3_per_ha",
     "missing_observation",
     "price_to_inr_per_tonne",
+    "run_allocation_sensitivity",
+    "solve_linear_farm_allocation",
+    "validate_allocation_solution",
     "water_to_m3",
     "yield_to_tonnes_per_ha",
 ]
