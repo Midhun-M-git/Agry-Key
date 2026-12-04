@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/app_state.dart';
+import '../services/decision_service.dart';
 import '../services/soil_service.dart';
 import '../services/token_service.dart';
 import '../utils/localization.dart';
@@ -43,6 +44,14 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
     final session = await TokenService.loadSession();
     if (session.district.isNotEmpty && _districts.contains(session.district)) {
       _selectedDistrict = session.district;
+    }
+    if (AppState.farmerProfileId == null && session.role != 'BUYER') {
+      try {
+        final prof = await ref.read(savedFarmProfileProvider.notifier).refresh();
+        if (prof != null && prof.district != null && _districts.contains(prof.district)) {
+          _selectedDistrict = prof.district!;
+        }
+      } catch (_) {}
     }
     await _fetchSoilData();
   }

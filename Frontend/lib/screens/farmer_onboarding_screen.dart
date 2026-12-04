@@ -1,13 +1,45 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../core/app_state.dart';
+import '../models/farm.dart';
 import '../services/api_service.dart';
+import '../services/decision_service.dart';
+import '../services/token_service.dart';
 import '../utils/localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import '../services/tts_service.dart';
+
+class _PlotFormEntry {
+  final TextEditingController plotNameController;
+  final TextEditingController acreageController;
+  final TextEditingController soilTypeController;
+  final TextEditingController waterSourceController;
+  final TextEditingController cropController;
+
+  _PlotFormEntry({
+    String plotName = '',
+    String acreage = '',
+    String soilType = '',
+    String waterSource = '',
+    String crop = '',
+  })  : plotNameController = TextEditingController(text: plotName),
+        acreageController = TextEditingController(text: acreage),
+        soilTypeController = TextEditingController(text: soilType),
+        waterSourceController = TextEditingController(text: waterSource),
+        cropController = TextEditingController(text: crop);
+
+  void dispose() {
+    plotNameController.dispose();
+    acreageController.dispose();
+    soilTypeController.dispose();
+    waterSourceController.dispose();
+    cropController.dispose();
+  }
+}
 
 class FarmerOnboardingScreen extends ConsumerStatefulWidget {
   const FarmerOnboardingScreen({super.key});
@@ -22,162 +54,347 @@ class _FarmerOnboardingScreenState
 
   late stt.SpeechToText _speech;
   bool _isProcessingVoice = false;
+  bool _isLoadingProfile = true;
+  bool _isSaving = false;
+  String? _loadError;
+  String? _submitError;
+  SavedFarmProfile? _savedProfile;
 
-  final stateController =
-      TextEditingController();
+  final stateController = TextEditingController();
+  final districtController = TextEditingController();
 
-  final districtController =
-      TextEditingController();
+  final List<_PlotFormEntry> _plotEntries = [];
 
-  final farmNameController =
-      TextEditingController();
+  final animalTypeController = TextEditingController();
+  final breedController = TextEditingController();
+  final headCountController = TextEditingController();
 
-  final cropController =
-      TextEditingController();
+  final birdTypeController = TextEditingController();
+  final birdCountController = TextEditingController();
 
-  final acreageController =
-      TextEditingController();
-      final soilTypeController = TextEditingController();
-final waterSourceController = TextEditingController();
+  final pondNameController = TextEditingController();
+  final pondSizeController = TextEditingController();
+  final fishSpeciesController = TextEditingController();
 
-final animalTypeController = TextEditingController();
-final breedController = TextEditingController();
-final headCountController = TextEditingController();
-
-final birdTypeController = TextEditingController();
-final birdCountController = TextEditingController();
-
-final pondNameController = TextEditingController();
-final pondSizeController = TextEditingController();
-final fishSpeciesController = TextEditingController();
+  TextEditingController get farmNameController => _plotEntries.first.plotNameController;
+  TextEditingController get cropController => _plotEntries.first.cropController;
+  TextEditingController get acreageController => _plotEntries.first.acreageController;
+  TextEditingController get soilTypeController => _plotEntries.first.soilTypeController;
+  TextEditingController get waterSourceController => _plotEntries.first.waterSourceController;
 
   @override
   void initState() {
     super.initState();
     _speech = stt.SpeechToText();
+    _plotEntries.add(_PlotFormEntry());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadExistingFarmProfile();
+    });
   }
 
   @override
   void dispose() {
     stateController.dispose();
     districtController.dispose();
-    farmNameController.dispose();
-    cropController.dispose();
-    acreageController.dispose();
-    soilTypeController.dispose();
-waterSourceController.dispose();
-
-animalTypeController.dispose();
-breedController.dispose();
-headCountController.dispose();
-
-birdTypeController.dispose();
-birdCountController.dispose();
-
-pondNameController.dispose();
-pondSizeController.dispose();
-fishSpeciesController.dispose();
+    for (final entry in _plotEntries) {
+      entry.dispose();
+    }
+    animalTypeController.dispose();
+    breedController.dispose();
+    headCountController.dispose();
+    birdTypeController.dispose();
+    birdCountController.dispose();
+    pondNameController.dispose();
+    pondSizeController.dispose();
+    fishSpeciesController.dispose();
     _speech.stop();
     super.dispose();
   }
 
-  Future<void> saveFarmDetails() async {
-    if (stateController.text.isEmpty ||
-        districtController.text.isEmpty ||
-        farmNameController.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Please fill all required fields"),
-        ),
-      );
-      return;
-    }
-
-    final location = "${districtController.text}, ${stateController.text}";
-    final payload = {
-      "state": stateController.text.trim(),
-      "district": districtController.text.trim(),
-      "latitude": ref.read(locationProvider).latitude,
-      "longitude": ref.read(locationProvider).longitude,
-      "plots": [
-        {
-          "plot_name": farmNameController.text.trim(),
-          "acreage": double.tryParse(acreageController.text) ?? 1.0,
-          "soil_type": soilTypeController.text.trim().isNotEmpty
-              ? soilTypeController.text.trim()
-              : "RED_LOAMY",
-          "water_source": waterSourceController.text.trim().isNotEmpty
-              ? waterSourceController.text.trim()
-              : "Well / Canal",
-          "crops_currently_grown": [
-            cropController.text.trim().isNotEmpty
-                ? cropController.text.trim()
-                : "Paddy"
-          ],
-        }
-      ],
-      "livestock": animalTypeController.text.trim().isEmpty
-          ? []
-          : [
-              {
-                "animal_type": animalTypeController.text.trim(),
-                "breed": breedController.text.trim().isNotEmpty
-                    ? breedController.text.trim()
-                    : "Desi",
-                "head_count": int.tryParse(headCountController.text) ?? 1,
-                "purpose": "DAIRY"
-              }
-            ],
-      "poultry": birdTypeController.text.trim().isEmpty
-          ? []
-          : [
-              {
-                "bird_type": birdTypeController.text.trim(),
-                "bird_count": int.tryParse(birdCountController.text) ?? 10,
-                "purpose": "EGGS"
-              }
-            ],
-      "aquaculture": pondNameController.text.trim().isEmpty
-          ? []
-          : [
-              {
-                "pond_name": pondNameController.text.trim(),
-                "pond_size_acres": double.tryParse(pondSizeController.text) ?? 0.5,
-                "fish_species": fishSpeciesController.text.trim().isNotEmpty
-                    ? fishSpeciesController.text.trim()
-                    : "Carp"
-              }
-            ],
-    };
+  Future<void> _loadExistingFarmProfile() async {
+    if (!mounted) return;
+    setState(() {
+      _isLoadingProfile = true;
+      _loadError = null;
+    });
 
     try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/onboarding/farm');
-      await ApiService.requestWithAuth(method: 'POST', uri: uri, body: payload);
-    } catch (_) {}
+      final profile = await ref.read(savedFarmProfileProvider.notifier).refresh();
+      if (!mounted) return;
 
-    ref.read(userProvider.notifier).update(
-      farmName: farmNameController.text,
-      userCrop: cropController.text,
-      farmPayload: payload,
-    );
-    ref.read(locationProvider.notifier).update(
-      userLocation: location,
-      regionState: stateController.text.trim(),
-      district: districtController.text.trim(),
-    );
-    AppState.state = stateController.text.trim();
-    AppState.district = districtController.text.trim();
-    AppState.userState = stateController.text.trim();
-    AppState.userDistrict = districtController.text.trim();
+      if (profile != null) {
+        _prefillFromSavedProfile(profile);
+      } else {
+        final loc = ref.read(locationProvider);
+        if (stateController.text.isEmpty && loc.state.isNotEmpty) {
+          stateController.text = loc.state;
+        }
+        if (districtController.text.isEmpty && loc.district.isNotEmpty) {
+          districtController.text = loc.district;
+        }
+      }
+      setState(() {
+        _savedProfile = profile;
+        _isLoadingProfile = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.isAuthenticationError) {
+        await _handleSessionExpired();
+        return;
+      }
+      setState(() {
+        _isLoadingProfile = false;
+        _loadError = e.isForbidden
+            ? 'Only FARMER or ADMIN accounts can manage a farm profile.'
+            : e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingProfile = false;
+        _loadError = 'Unable to load saved farm details: $e';
+      });
+    }
+  }
 
+  void _prefillFromSavedProfile(SavedFarmProfile profile) {
+    if ((profile.state ?? '').trim().isNotEmpty) {
+      stateController.text = profile.state!.trim();
+    }
+    if ((profile.district ?? '').trim().isNotEmpty) {
+      districtController.text = profile.district!.trim();
+    }
+    if (profile.plots.isNotEmpty) {
+      for (final old in _plotEntries) {
+        old.dispose();
+      }
+      _plotEntries
+        ..clear()
+        ..addAll(
+          profile.plots.map(
+            (p) => _PlotFormEntry(
+              plotName: p.plotName,
+              acreage: p.acreage != null ? p.acreage.toString() : '',
+              soilType: p.soilType ?? '',
+              waterSource: p.waterSource ?? '',
+              crop: p.cropsCurrentlyGrown.join(', '),
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<void> _handleSessionExpired() async {
+    await TokenService.logout();
+    ref.read(savedFarmProfileProvider.notifier).clear();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text("Farm Portfolio Configured Successfully"),
+        content: Text('Session expired. Please sign in again.'),
+        backgroundColor: Colors.red,
       ),
     );
+    context.go('/login');
+  }
 
-    Navigator.pop(context);
+  void _addPlotEntry() {
+    setState(() {
+      _plotEntries.add(_PlotFormEntry(plotName: 'Plot ${_plotEntries.length + 1}'));
+    });
+  }
+
+  void _removePlotEntry(int index) {
+    if (_plotEntries.length <= 1) return;
+    setState(() {
+      final removed = _plotEntries.removeAt(index);
+      removed.dispose();
+    });
+  }
+
+  Future<void> saveFarmDetails() async {
+    if (_isSaving) return;
+
+    final stateText = stateController.text.trim();
+    final districtText = districtController.text.trim();
+    if (stateText.isEmpty || districtText.isEmpty) {
+      setState(() {
+        _submitError = 'State and District are required.';
+      });
+      return;
+    }
+
+    if (_plotEntries.isEmpty) {
+      setState(() {
+        _submitError = 'Please add at least one agricultural plot.';
+      });
+      return;
+    }
+
+    final validatedPlots = <Plot>[];
+    for (var i = 0; i < _plotEntries.length; i++) {
+      final entry = _plotEntries[i];
+      final plotName = entry.plotNameController.text.trim();
+      final acreageStr = entry.acreageController.text.trim();
+      final soilType = entry.soilTypeController.text.trim();
+      final waterSource = entry.waterSourceController.text.trim();
+      final cropText = entry.cropController.text.trim();
+
+      if (plotName.isEmpty) {
+        setState(() => _submitError = 'Plot #${i + 1}: Plot Name is required.');
+        return;
+      }
+      final parsedAcreage = double.tryParse(acreageStr);
+      if (parsedAcreage == null || !parsedAcreage.isFinite || parsedAcreage <= 0.0) {
+        setState(() {
+          _submitError =
+              'Plot "$plotName": Please enter a valid positive number for Land Area (Acres).';
+        });
+        return;
+      }
+      if (soilType.isEmpty) {
+        setState(() => _submitError = 'Plot "$plotName": Soil Type is required.');
+        return;
+      }
+      if (waterSource.isEmpty) {
+        setState(() => _submitError = 'Plot "$plotName": Water Source is required.');
+        return;
+      }
+
+      final crops = cropText
+          .split(',')
+          .map((c) => c.trim())
+          .where((c) => c.isNotEmpty)
+          .toList();
+
+      validatedPlots.add(
+        Plot(
+          plotName: plotName,
+          acreage: parsedAcreage,
+          soilType: soilType,
+          waterSource: waterSource,
+          cropsCurrentlyGrown: crops,
+        ),
+      );
+    }
+
+    final livestockList = <Livestock>[];
+    if (animalTypeController.text.trim().isNotEmpty) {
+      final count = int.tryParse(headCountController.text.trim());
+      if (count == null || count <= 0) {
+        setState(() => _submitError = 'Livestock head count must be a positive integer.');
+        return;
+      }
+      livestockList.add(
+        Livestock(
+          animalType: animalTypeController.text.trim(),
+          breed: breedController.text.trim().isNotEmpty ? breedController.text.trim() : null,
+          headCount: count,
+        ),
+      );
+    }
+
+    final poultryList = <Poultry>[];
+    if (birdTypeController.text.trim().isNotEmpty) {
+      final count = int.tryParse(birdCountController.text.trim());
+      if (count == null || count <= 0) {
+        setState(() => _submitError = 'Poultry bird count must be a positive integer.');
+        return;
+      }
+      poultryList.add(
+        Poultry(
+          birdType: birdTypeController.text.trim(),
+          birdCount: count,
+        ),
+      );
+    }
+
+    final aquaList = <Aquaculture>[];
+    if (pondNameController.text.trim().isNotEmpty) {
+      final size = double.tryParse(pondSizeController.text.trim());
+      if (size == null || !size.isFinite || size <= 0) {
+        setState(() => _submitError = 'Aquaculture pond size must be a positive number.');
+        return;
+      }
+      if (fishSpeciesController.text.trim().isEmpty) {
+        setState(() => _submitError = 'Aquaculture fish species is required.');
+        return;
+      }
+      aquaList.add(
+        Aquaculture(
+          pondName: pondNameController.text.trim(),
+          pondSizeAcres: size,
+          fishSpecies: fishSpeciesController.text.trim(),
+        ),
+      );
+    }
+
+    final loc = ref.read(locationProvider);
+    final reqDto = FarmOnboardingRequestDto(
+      state: stateText,
+      district: districtText,
+      latitude: loc.latitude != 0.0 ? loc.latitude : _savedProfile?.latitude,
+      longitude: loc.longitude != 0.0 ? loc.longitude : _savedProfile?.longitude,
+      plots: validatedPlots,
+      livestock: livestockList,
+      poultry: poultryList,
+      aquaculture: aquaList,
+    );
+
+    setState(() {
+      _isSaving = true;
+      _submitError = null;
+    });
+
+    try {
+      final result = await ref.read(decisionServiceProvider).saveFarmProfile(reqDto);
+      AppState.farmerProfileId = result.farmerProfileId;
+      await ref.read(savedFarmProfileProvider.notifier).refresh();
+
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.summaryMessage.isNotEmpty
+                ? result.summaryMessage
+                : 'Farm Portfolio Configured Successfully',
+          ),
+          backgroundColor: Colors.green.shade700,
+        ),
+      );
+
+      if (Navigator.canPop(context)) {
+        Navigator.pop(context, true);
+      } else {
+        context.go('/dashboard');
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.isAuthenticationError) {
+        setState(() => _isSaving = false);
+        await _handleSessionExpired();
+        return;
+      }
+      String friendly = e.message;
+      if (e.isConflict) {
+        friendly =
+            'Cannot remove an existing plot or farm unit because historical harvest or activity records reference it. Keep that plot in the list to update it. (${e.message})';
+      } else if (e.isForbidden) {
+        friendly = 'Only FARMER or ADMIN accounts can save a farm portfolio.';
+      }
+      setState(() {
+        _isSaving = false;
+        _submitError = friendly;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _submitError = 'Unable to save farm portfolio: $e';
+      });
+    }
   }
 
   void _startVoiceInterview() {
@@ -430,164 +647,247 @@ fishSpeciesController.dispose();
         centerTitle: true,
       ),
 
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-
-        child: Column(
-          children: [
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(bottom: 14),
-              child: ElevatedButton.icon(
-                onPressed: _startVoiceInterview,
-                icon: const Icon(Icons.mic, color: Colors.white),
-                label: Text(
-                  L10n.get(
-                    "AI Voice Assisted Farm Setup",
-                    "AI വോയ്സ് അസിസ്റ്റഡ് ഫാം സെറ്റപ്പ്",
-                    "AI वॉयस फार्म सेटअप",
-                    "AI குரல் வழி பண்ணை அமைப்பு",
-                  ),
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.green.shade800,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-            ),
-
-            // Reassuring Confidentiality Banner
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(bottom: 20),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF1F8F1),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.green.shade200),
-              ),
-              child: Row(
+      body: _isLoadingProfile
+          ? const Center(child: CircularProgressIndicator())
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.verified_user_rounded, color: Colors.green, size: 28),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          L10n.get(
-                            "100% Confidential Farm Profile",
-                            "100% സുരക്ഷിതവും രഹസ്യവുമായ വിവരങ്ങൾ",
-                            "100% गोपनीय फार्म प्रोफाइल",
-                            "100% பாதுகாப்பான பண்ணை சுயவிவரம்",
+                  if (_loadError != null)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.red.shade50,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.red.shade200),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.error_outline, color: Colors.red.shade700),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(_loadError!, style: TextStyle(color: Colors.red.shade900, fontSize: 13)),
                           ),
-                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.green.shade900),
+                          TextButton(
+                            onPressed: _loadExistingFarmProfile,
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (_savedProfile != null && (!_savedProfile!.farmAreaComplete || _savedProfile!.warnings.isNotEmpty))
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.amber.shade300),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _savedProfile!.farmAreaComplete
+                                ? 'Saved Farm Profile Notices'
+                                : 'Incomplete Saved Farm Area',
+                            style: TextStyle(fontWeight: FontWeight.bold, color: Colors.amber.shade900),
+                          ),
+                          if (!_savedProfile!.farmAreaComplete)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 4),
+                              child: Text(
+                                'One or more saved plots are missing valid acreage. Enter positive acreage for every plot below.',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          for (final w in _savedProfile!.warnings)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text('• $w', style: const TextStyle(fontSize: 12)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    child: ElevatedButton.icon(
+                      onPressed: _isProcessingVoice ? null : _startVoiceInterview,
+                      icon: const Icon(Icons.mic, color: Colors.white),
+                      label: Text(
+                        L10n.get(
+                          "AI Voice Assisted Farm Setup",
+                          "AI വോയ്സ് അസിസ്റ്റഡ് ഫാം സെറ്റപ്പ്",
+                          "AI वॉयस फार्म सेटअप",
+                          "AI குரல் வழி பண்ணை அமைப்பு",
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          L10n.get(
-                            "Your land and financial details remain strictly private and are used only to calculate your custom crop profit plan.",
-                            "നിങ്ങളുടെ കൃഷി വിവരങ്ങൾ രഹസ്യമായി സൂക്ഷിക്കുകയും ലാഭവിളകൾ കണ്ടെത്താൻ മാത്രം ഉപയോഗിക്കുകയും ചെയ്യുന്നു.",
-                            "आपकी जानकारी पूरी तरह सुरक्षित है और केवल आपके फसल लाभ की गणना के लिए उपयोग की जाती है।",
-                            "உங்கள் பண்ணை தகவல்கள் முற்றிலும் ரகசியமாக வைக்கப்பட்டு லாப ஆலோசனைக்கு மட்டுமே பயன்படும்.",
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.green.shade800,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  // Reassuring Confidentiality Banner
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 20),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F8F1),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.green.shade200),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.verified_user_rounded, color: Colors.green, size: 28),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                L10n.get(
+                                  "100% Confidential Farm Profile",
+                                  "100% സുരക്ഷിതവും രഹസ്യവുമായ വിവരങ്ങൾ",
+                                  "100% गोपनीय फार्म प्रोफाइल",
+                                  "100% பாதுகாப்பான பண்ணை சுயவிவரம்",
+                                ),
+                                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.green.shade900),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                L10n.get(
+                                  "Your land and financial details remain strictly private and are used only to calculate your custom crop profit plan.",
+                                  "നിങ്ങളുടെ കൃഷി വിവരങ്ങൾ രഹസ്യമായി സൂക്ഷിക്കുകയും ലാഭവിളകൾ കണ്ടെത്താൻ മാത്രം ഉപയോഗിക്കുകയും ചെയ്യുന്നു.",
+                                  "आपकी जानकारी पूरी तरह सुरक्षित है और केवल आपके फसल लाभ की गणना के लिए उपयोग की जाती है।",
+                                  "உங்கள் பண்ணை தகவல்கள் முற்றிலும் ரகசியமாக வைக்கப்பட்டு லாப ஆலோசனைக்கு மட்டுமே பயன்படும்.",
+                                ),
+                                style: TextStyle(fontSize: 11, color: Colors.grey.shade800, height: 1.3),
+                              ),
+                            ],
                           ),
-                          style: TextStyle(fontSize: 11, color: Colors.grey.shade800, height: 1.3),
                         ),
                       ],
                     ),
                   ),
-                ],
-              ),
-            ),
 
-            TextField(
-              controller: stateController,
-              decoration:
-                  const InputDecoration(
-                labelText: "State",
-                border:
-                    OutlineInputBorder(),
-              ),
-            ),
+                  TextField(
+                    controller: stateController,
+                    decoration: const InputDecoration(
+                      labelText: "State *",
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 15),
+                  TextField(
+                    controller: districtController,
+                    decoration: const InputDecoration(
+                      labelText: "District *",
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 22),
 
-            const SizedBox(height: 15),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        "Agricultural Plots",
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                      TextButton.icon(
+                        onPressed: _addPlotEntry,
+                        icon: const Icon(Icons.add_circle_outline),
+                        label: const Text("Add Plot"),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
 
-            TextField(
-              controller:
-                  districtController,
-              decoration:
-                  const InputDecoration(
-                labelText: "District",
-                border:
-                    OutlineInputBorder(),
-              ),
-            ),
-
-            const SizedBox(height: 15),
-
-            TextField(
-              controller:
-                  farmNameController,
-              decoration:
-                  const InputDecoration(
-                labelText: "Farm Name",
-                border:
-                    OutlineInputBorder(),
-              ),
-            ),
-
-            const SizedBox(height: 15),
-
-            TextField(
-              controller: cropController,
-              decoration:
-                  const InputDecoration(
-                labelText:
-                    "Main Crop",
-                border:
-                    OutlineInputBorder(),
-              ),
-            ),
-
-            const SizedBox(height: 15),
-
-            TextField(
-              controller:
-                  acreageController,
-              keyboardType:
-                  TextInputType.number,
-              decoration:
-                  const InputDecoration(
-                labelText:
-                    "Land Area (Acres)",
-                border:
-                    OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 15),
-
-TextField(
-  controller: soilTypeController,
-  decoration: const InputDecoration(
-    labelText: "Soil Type",
-    border: OutlineInputBorder(),
-  ),
-),
-
-const SizedBox(height: 15),
-
-TextField(
-  controller: waterSourceController,
-  decoration: const InputDecoration(
-    labelText: "Water Source",
-    border: OutlineInputBorder(),
-  ),
-),
+                  for (var i = 0; i < _plotEntries.length; i++)
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(color: Colors.green.shade200),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  "Plot #${i + 1}",
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                ),
+                                if (_plotEntries.length > 1)
+                                  IconButton(
+                                    tooltip: "Remove plot",
+                                    icon: const Icon(Icons.delete_outline, color: Colors.red),
+                                    onPressed: () => _removePlotEntry(i),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: _plotEntries[i].plotNameController,
+                              decoration: const InputDecoration(
+                                labelText: "Plot Name *",
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _plotEntries[i].acreageController,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: "Land Area (Acres) *",
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _plotEntries[i].soilTypeController,
+                              decoration: const InputDecoration(
+                                labelText: "Soil Type * (e.g. ALLUVIAL, LATERITE)",
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _plotEntries[i].waterSourceController,
+                              decoration: const InputDecoration(
+                                labelText: "Water Source * (e.g. Canal, Borewell, Rainfed)",
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: _plotEntries[i].cropController,
+                              decoration: const InputDecoration(
+                                labelText: "Crops Currently Grown (Optional, comma-separated)",
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
 
 const SizedBox(height: 25),
 
@@ -707,12 +1007,34 @@ const SizedBox(height: 30),
             const SizedBox(height: 30),
 
 
+            if (_submitError != null)
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.red.shade300),
+                ),
+                child: Text(
+                  _submitError!,
+                  style: TextStyle(color: Colors.red.shade900, fontSize: 13),
+                ),
+              ),
+
             SizedBox(
               width: double.infinity,
               height: 55,
               child: ElevatedButton(
-                onPressed: saveFarmDetails,
-                child: const Text("Save & Continue"),
+                onPressed: _isSaving ? null : saveFarmDetails,
+                child: _isSaving
+                    ? const SizedBox(
+                        height: 22,
+                        width: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      )
+                    : const Text("Save & Continue"),
               ),
             ),
           ],
