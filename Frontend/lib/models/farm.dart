@@ -1,9 +1,10 @@
 class Plot {
   final int? id;
   final String plotName;
-  final double acreage;
-  final String soilType;
-  final String waterSource;
+  final double? acreage;
+  final double? areaHa;
+  final String? soilType;
+  final String? waterSource;
   final double? latitude;
   final double? longitude;
   final List<String> cropsCurrentlyGrown;
@@ -11,9 +12,10 @@ class Plot {
   Plot({
     this.id,
     required this.plotName,
-    required this.acreage,
-    required this.soilType,
-    required this.waterSource,
+    this.acreage,
+    this.areaHa,
+    this.soilType,
+    this.waterSource,
     this.latitude,
     this.longitude,
     this.cropsCurrentlyGrown = const [],
@@ -21,17 +23,18 @@ class Plot {
 
   factory Plot.fromJson(Map<String, dynamic> json) {
     return Plot(
-      id: json['id'] as int?,
+      id: (json['id'] as num?)?.toInt(),
       plotName: json['plot_name'] as String? ?? 'Main Plot',
-      acreage: (json['acreage'] as num?)?.toDouble() ?? 1.0,
-      soilType: json['soil_type'] as String? ?? 'Clay Loam',
-      waterSource: json['water_source'] as String? ?? 'Canal',
+      acreage: (json['acreage'] as num?)?.toDouble(),
+      areaHa: (json['area_ha'] as num?)?.toDouble(),
+      soilType: json['soil_type'] as String?,
+      waterSource: json['water_source'] as String?,
       latitude: (json['latitude'] as num?)?.toDouble(),
       longitude: (json['longitude'] as num?)?.toDouble(),
       cropsCurrentlyGrown: (json['crops_currently_grown'] as List<dynamic>?)
               ?.map((e) => e.toString())
               .toList() ??
-          [],
+          const [],
     );
   }
 
@@ -39,11 +42,23 @@ class Plot {
     return {
       if (id != null) 'id': id,
       'plot_name': plotName,
-      'acreage': acreage,
-      'soil_type': soilType,
-      'water_source': waterSource,
+      if (acreage != null) 'acreage': acreage,
+      if (areaHa != null) 'area_ha': areaHa,
+      if (soilType != null) 'soil_type': soilType,
+      if (waterSource != null) 'water_source': waterSource,
       if (latitude != null) 'latitude': latitude,
       if (longitude != null) 'longitude': longitude,
+      'crops_currently_grown': cropsCurrentlyGrown,
+    };
+  }
+
+  /// Serializes strictly to backend `PlotInputSchema` for `POST /api/v1/onboarding/farm`.
+  Map<String, dynamic> toOnboardingJson() {
+    return {
+      'plot_name': plotName,
+      'acreage': acreage,
+      'soil_type': soilType ?? '',
+      'water_source': waterSource ?? '',
       'crops_currently_grown': cropsCurrentlyGrown,
     };
   }
@@ -189,3 +204,211 @@ class FarmPortfolio {
     };
   }
 }
+
+class SavedSoilHealthCard {
+  final int id;
+  final int? plotId;
+  final String? shcNumber;
+  final double? phLevel;
+  final double? organicCarbonPercent;
+  final String? nitrogenStatus;
+  final String? phosphorusStatus;
+  final String? potassiumStatus;
+  final String? testingLabName;
+  final DateTime? issueDate;
+
+  const SavedSoilHealthCard({
+    required this.id,
+    this.plotId,
+    this.shcNumber,
+    this.phLevel,
+    this.organicCarbonPercent,
+    this.nitrogenStatus,
+    this.phosphorusStatus,
+    this.potassiumStatus,
+    this.testingLabName,
+    this.issueDate,
+  });
+
+  factory SavedSoilHealthCard.fromJson(Map<String, dynamic> json) {
+    final rawDate = json['issue_date']?.toString();
+    return SavedSoilHealthCard(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      plotId: (json['plot_id'] as num?)?.toInt(),
+      shcNumber: json['shc_number'] as String?,
+      phLevel: (json['ph_level'] as num?)?.toDouble(),
+      organicCarbonPercent: (json['organic_carbon_percent'] as num?)?.toDouble(),
+      nitrogenStatus: json['nitrogen_status'] as String?,
+      phosphorusStatus: json['phosphorus_status'] as String?,
+      potassiumStatus: json['potassium_status'] as String?,
+      testingLabName: json['testing_lab_name'] as String?,
+      issueDate: rawDate != null && rawDate.isNotEmpty ? DateTime.tryParse(rawDate) : null,
+    );
+  }
+}
+
+class SavedFarmProfile {
+  final int farmerProfileId;
+  final String? state;
+  final String? district;
+  final String? subDistrict;
+  final String? village;
+  final double? latitude;
+  final double? longitude;
+  final dynamic voicePreference;
+  final List<Plot> plots;
+  final List<Livestock> livestock;
+  final List<Poultry> poultry;
+  final List<Aquaculture> aquaculture;
+  final double? totalAcreage;
+  final double? totalAreaHa;
+  final bool farmAreaComplete;
+  final List<String> warnings;
+  final String? defaultSoilType;
+  final String? defaultWaterSource;
+  final bool? irrigationAvailableInferred;
+  final SavedSoilHealthCard? latestSoilHealthCard;
+  final Map<String, int> unitCounts;
+
+  const SavedFarmProfile({
+    required this.farmerProfileId,
+    this.state,
+    this.district,
+    this.subDistrict,
+    this.village,
+    this.latitude,
+    this.longitude,
+    this.voicePreference,
+    this.plots = const [],
+    this.livestock = const [],
+    this.poultry = const [],
+    this.aquaculture = const [],
+    this.totalAcreage,
+    this.totalAreaHa,
+    this.farmAreaComplete = true,
+    this.warnings = const [],
+    this.defaultSoilType,
+    this.defaultWaterSource,
+    this.irrigationAvailableInferred,
+    this.latestSoilHealthCard,
+    this.unitCounts = const {},
+  });
+
+  bool get hasLocation =>
+      (state?.trim().isNotEmpty ?? false) && (district?.trim().isNotEmpty ?? false);
+
+  factory SavedFarmProfile.fromJson(Map<String, dynamic> json) {
+    final rawPlots = json['plots'] as List<dynamic>? ?? const [];
+    final rawLivestock = json['livestock'] as List<dynamic>? ?? const [];
+    final rawPoultry = json['poultry'] as List<dynamic>? ?? const [];
+    final rawAqua = json['aquaculture'] as List<dynamic>? ?? const [];
+    final rawWarnings = json['warnings'] as List<dynamic>? ?? const [];
+    final rawCounts = json['unit_counts'] as Map<String, dynamic>? ?? const {};
+    final rawShc = json['latest_soil_health_card'] as Map<String, dynamic>?;
+
+    final parsedCounts = <String, int>{};
+    for (final entry in rawCounts.entries) {
+      final v = entry.value;
+      if (v is num) {
+        parsedCounts[entry.key] = v.toInt();
+      }
+    }
+
+    return SavedFarmProfile(
+      farmerProfileId: (json['farmer_profile_id'] as num?)?.toInt() ?? 0,
+      state: json['state'] as String?,
+      district: json['district'] as String?,
+      subDistrict: json['sub_district'] as String?,
+      village: json['village'] as String?,
+      latitude: (json['latitude'] as num?)?.toDouble(),
+      longitude: (json['longitude'] as num?)?.toDouble(),
+      voicePreference: json['voice_preference'],
+      plots: rawPlots
+          .whereType<Map<String, dynamic>>()
+          .map(Plot.fromJson)
+          .toList(),
+      livestock: rawLivestock
+          .whereType<Map<String, dynamic>>()
+          .map(Livestock.fromJson)
+          .toList(),
+      poultry: rawPoultry
+          .whereType<Map<String, dynamic>>()
+          .map(Poultry.fromJson)
+          .toList(),
+      aquaculture: rawAqua
+          .whereType<Map<String, dynamic>>()
+          .map(Aquaculture.fromJson)
+          .toList(),
+      totalAcreage: (json['total_acreage'] as num?)?.toDouble(),
+      totalAreaHa: (json['total_area_ha'] as num?)?.toDouble(),
+      farmAreaComplete: json['farm_area_complete'] as bool? ?? true,
+      warnings: rawWarnings.map((w) => w.toString()).toList(),
+      defaultSoilType: json['default_soil_type'] as String?,
+      defaultWaterSource: json['default_water_source'] as String?,
+      irrigationAvailableInferred: json['irrigation_available_inferred'] as bool?,
+      latestSoilHealthCard:
+          rawShc != null ? SavedSoilHealthCard.fromJson(rawShc) : null,
+      unitCounts: parsedCounts,
+    );
+  }
+}
+
+class FarmOnboardingRequestDto {
+  final String state;
+  final String district;
+  final double? latitude;
+  final double? longitude;
+  final List<Plot> plots;
+  final List<Livestock>? livestock;
+  final List<Poultry>? poultry;
+  final List<Aquaculture>? aquaculture;
+
+  const FarmOnboardingRequestDto({
+    required this.state,
+    required this.district,
+    this.latitude,
+    this.longitude,
+    this.plots = const [],
+    this.livestock,
+    this.poultry,
+    this.aquaculture,
+  });
+
+  Map<String, dynamic> toJson() {
+    return {
+      'state': state,
+      'district': district,
+      if (latitude != null) 'latitude': latitude,
+      if (longitude != null) 'longitude': longitude,
+      'plots': plots.map((p) => p.toOnboardingJson()).toList(),
+      if (livestock != null) 'livestock': livestock!.map((l) => l.toJson()).toList(),
+      if (poultry != null) 'poultry': poultry!.map((p) => p.toJson()).toList(),
+      if (aquaculture != null) 'aquaculture': aquaculture!.map((a) => a.toJson()).toList(),
+    };
+  }
+}
+
+class FarmOnboardingResult {
+  final String status;
+  final int farmerProfileId;
+  final List<String> configuredUnits;
+  final String summaryMessage;
+
+  const FarmOnboardingResult({
+    required this.status,
+    required this.farmerProfileId,
+    this.configuredUnits = const [],
+    this.summaryMessage = '',
+  });
+
+  factory FarmOnboardingResult.fromJson(Map<String, dynamic> json) {
+    final rawUnits = json['configured_units'] as List<dynamic>? ?? const [];
+    return FarmOnboardingResult(
+      status: json['status'] as String? ?? 'success',
+      farmerProfileId: (json['farmer_profile_id'] as num?)?.toInt() ?? 0,
+      configuredUnits: rawUnits.map((e) => e.toString()).toList(),
+      summaryMessage: json['summary_message'] as String? ?? '',
+    );
+  }
+}
+

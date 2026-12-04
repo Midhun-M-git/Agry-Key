@@ -494,22 +494,15 @@ class AgriculturalDataService:
             if ctx[k] is not None:
                 ctx["provenance"][k] = DataQuality.FARMER_PROVIDED.value
 
-        # Infer irrigation boolean only when explicit water_source was provided
-        if ctx["irrigation_available"] is None and ctx["water_source"] is not None:
-            ws = ctx["water_source"]
-            if ws in ("RAINFED", "NONE", "DRY"):
-                ctx["irrigation_available"] = False
-                ctx["provenance"]["irrigation_available"] = DataQuality.FARMER_PROVIDED.value
-            elif ws in ("CANAL", "BOREWELL", "WELL", "OPEN_WELL", "DRIP", "SPRINKLER", "RIVER", "IRRIGATED", "POND"):
-                ctx["irrigation_available"] = True
-                ctx["provenance"]["irrigation_available"] = DataQuality.FARMER_PROVIDED.value
+        # Descriptive water_source strings (Canal, Well, Pond, Rainfed) must never
+        # manufacture an operational irrigation_available assertion or claim FARMER_PROVIDED.
 
-        # 1. Optional Farmer Soil Health Card lookup from DB
+        # 1. Optional Farmer Soil Health Card lookup from DB (dated cards take precedence, ties broken by newest id)
         if db is not None and farmer_profile_id is not None:
             shc = (
                 db.query(FarmerSoilHealthCard)
                 .filter(FarmerSoilHealthCard.farmer_profile_id == farmer_profile_id)
-                .order_by(FarmerSoilHealthCard.issue_date.desc())
+                .order_by(FarmerSoilHealthCard.issue_date.desc().nulls_last(), FarmerSoilHealthCard.id.desc())
                 .first()
             )
             if shc:

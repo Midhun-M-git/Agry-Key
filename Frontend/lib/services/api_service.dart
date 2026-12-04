@@ -1,68 +1,239 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import 'token_service.dart';
 
+class ApiException implements Exception {
+  final int? statusCode;
+  final String message;
+  final List<String> validationErrors;
+  final bool isNetworkError;
+  final bool isAuthenticationError;
+
+  const ApiException({
+    this.statusCode,
+    required this.message,
+    this.validationErrors = const [],
+    this.isNetworkError = false,
+    this.isAuthenticationError = false,
+  });
+
+  bool get isNotFound => statusCode == 404;
+  bool get isForbidden => statusCode == 403;
+  bool get isConflict => statusCode == 409;
+  bool get isValidationError => statusCode == 422;
+
+  @override
+  String toString() => message;
+}
+
 class ApiService {
+  static const Duration defaultTimeout = Duration(seconds: 15);
+  static const Duration decisionPlanningTimeout = Duration(seconds: 30);
+
+  /// Optional HTTP client override for unit tests.
+  static http.Client? clientOverride;
+
+  /// Optional callback invoked when session refresh fails and user must re-authenticate.
+  static void Function()? onSessionExpired;
+
+  /// Optional mock hook used by legacy onboarding widget tests.
   static Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)? mockSaveFarmOnboarding;
-  /// Core HTTP client interceptor handling automated JWT token refresh on 401.
+
+  static http.Client _client() => clientOverride ?? http.Client();
+
+  static void _closeIfOwned(http.Client client) {
+    if (clientOverride == null) {
+      client.close();
+    }
+  }
+
+  /// Core HTTP client interceptor handling configurable timeouts and automated JWT token refresh on 401.
   static Future<http.Response> requestWithAuth({
     required String method,
     required Uri uri,
     Map<String, String>? headers,
     dynamic body,
+    Duration timeout = defaultTimeout,
   }) async {
-    headers ??= {};
-    headers['Content-Type'] ??= 'application/json';
+    final reqHeaders = <String, String>{...(headers ?? {})};
+    reqHeaders['Content-Type'] ??= 'application/json';
 
-    String? token = await TokenService.getAccessToken();
+    final token = await TokenService.getAccessToken();
     if (token != null && token.isNotEmpty) {
-      headers['Authorization'] = 'Bearer $token';
+      reqHeaders['Authorization'] = 'Bearer $token';
     }
 
-    http.Response response;
-    try {
-      response = await _sendRaw(method, uri, headers, body);
-    } catch (e) {
-      rethrow;
-    }
+    http.Response response = await _sendRaw(method, uri, reqHeaders, body, timeout: timeout);
 
-    // Intercept 401 Unauthorized for token refresh
+    // Intercept 401 Unauthorized for single-flight token refresh and retry exactly once
     if (response.statusCode == 401) {
       final newToken = await TokenService.refreshTokens();
       if (newToken != null && newToken.isNotEmpty) {
-        headers['Authorization'] = 'Bearer $newToken';
-        // Retry the original request with the fresh access token
-        response = await _sendRaw(method, uri, headers, body);
+        reqHeaders['Authorization'] = 'Bearer $newToken';
+        response = await _sendRaw(method, uri, reqHeaders, body, timeout: timeout);
+        if (response.statusCode == 401) {
+          await TokenService.logout();
+          onSessionExpired?.call();
+        }
       } else {
-        // Refresh token expired or revoked - user session terminated
         await TokenService.logout();
+        onSessionExpired?.call();
       }
     }
 
     return response;
   }
 
+  /// Sends an authenticated JSON request and parses FastAPI / Pydantic errors into [ApiException].
+  /// HTTP 200 domain outcomes (e.g., INFEASIBLE, INSUFFICIENT_DATA, SOLVER_ERROR) are returned normally.
+  static Future<Map<String, dynamic>> requestJson({
+    required String method,
+    required String endpoint,
+    Map<String, String>? headers,
+    dynamic body,
+    Duration timeout = defaultTimeout,
+  }) async {
+    final uri = Uri.parse('${ApiConfig.baseUrl}$endpoint');
+    final http.Response response;
+    try {
+      response = await requestWithAuth(
+        method: method,
+        uri: uri,
+        headers: headers,
+        body: body,
+        timeout: timeout,
+      );
+    } on TimeoutException {
+      throw const ApiException(
+        message: 'Request timed out while contacting the Agry-Key server. Please try again.',
+        isNetworkError: true,
+      );
+    } on SocketException {
+      throw const ApiException(
+        message: 'Unable to reach the Agry-Key server. Please check your internet connection.',
+        isNetworkError: true,
+      );
+    } on http.ClientException catch (e) {
+      throw ApiException(
+        message: 'Network communication error: ${e.message}',
+        isNetworkError: true,
+      );
+    }
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          return decoded;
+        }
+        throw ApiException(
+          statusCode: response.statusCode,
+          message: 'Unexpected server response format.',
+        );
+      } catch (e) {
+        if (e is ApiException) rethrow;
+        throw ApiException(
+          statusCode: response.statusCode,
+          message: 'Failed to parse server response.',
+        );
+      }
+    }
+
+    throw parseHttpError(response);
+  }
+
+  /// Parses FastAPI HTTP errors and Pydantic 422 validation arrays into a typed [ApiException].
+  static ApiException parseHttpError(http.Response response) {
+    final status = response.statusCode;
+    final validationErrors = <String>[];
+    String message = _defaultMessageForStatus(status);
+
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) {
+        final detail = decoded['detail'];
+        if (detail is String && detail.trim().isNotEmpty) {
+          message = detail.trim();
+        } else if (detail is List) {
+          for (final item in detail) {
+            if (item is Map<String, dynamic>) {
+              final locRaw = item['loc'];
+              final locList = locRaw is List
+                  ? locRaw.where((e) => e != 'body').map((e) => e.toString()).toList()
+                  : <String>[];
+              final msg = item['msg']?.toString() ?? 'Invalid value';
+              final formatted = locList.isNotEmpty ? '${locList.join('.')}: $msg' : msg;
+              validationErrors.add(formatted);
+            } else if (item != null) {
+              validationErrors.add(item.toString());
+            }
+          }
+          if (validationErrors.isNotEmpty) {
+            message = validationErrors.join('\n');
+          }
+        } else if (decoded['message'] is String && (decoded['message'] as String).trim().isNotEmpty) {
+          message = (decoded['message'] as String).trim();
+        }
+      }
+    } catch (_) {
+      if (response.body.trim().isNotEmpty && status >= 500) {
+        message = _defaultMessageForStatus(status);
+      }
+    }
+
+    return ApiException(
+      statusCode: status,
+      message: message,
+      validationErrors: validationErrors,
+      isAuthenticationError: status == 401,
+    );
+  }
+
+  static String _defaultMessageForStatus(int statusCode) {
+    switch (statusCode) {
+      case 401:
+        return 'Your session has expired. Please sign in again.';
+      case 403:
+        return 'You do not have permission to access farmer decision features.';
+      case 404:
+        return 'Requested farm profile was not found.';
+      case 409:
+        return 'Existing farm records conflict with this update.';
+      case 422:
+        return 'Please check the highlighted input fields and try again.';
+      default:
+        return statusCode >= 500
+            ? 'Server error ($statusCode). Please try again later.'
+            : 'Request failed with status $statusCode.';
+    }
+  }
+
   static Future<http.Response> _sendRaw(
     String method,
     Uri uri,
     Map<String, String> headers,
-    dynamic body,
-  ) {
+    dynamic body, {
+    Duration timeout = defaultTimeout,
+  }) async {
     final encodedBody = (body != null && body is! String) ? jsonEncode(body) : body as String?;
-    const timeout = Duration(seconds: 20);
-
-    switch (method.toUpperCase()) {
-      case 'POST':
-        return http.post(uri, headers: headers, body: encodedBody).timeout(timeout);
-      case 'PUT':
-        return http.put(uri, headers: headers, body: encodedBody).timeout(timeout);
-      case 'DELETE':
-        return http.delete(uri, headers: headers, body: encodedBody).timeout(timeout);
-      case 'GET':
-      default:
-        return http.get(uri, headers: headers).timeout(timeout);
+    final client = _client();
+    try {
+      switch (method.toUpperCase()) {
+        case 'POST':
+          return await client.post(uri, headers: headers, body: encodedBody).timeout(timeout);
+        case 'PUT':
+          return await client.put(uri, headers: headers, body: encodedBody).timeout(timeout);
+        case 'DELETE':
+          return await client.delete(uri, headers: headers, body: encodedBody).timeout(timeout);
+        case 'GET':
+        default:
+          return await client.get(uri, headers: headers).timeout(timeout);
+      }
+    } finally {
+      _closeIfOwned(client);
     }
   }
 

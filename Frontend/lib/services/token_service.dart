@@ -144,6 +144,46 @@ class TokenService {
   }
 
   static Future<String?>? _ongoingRefresh;
+  static http.Client? clientOverride;
+
+  static Future<String?> _performRefresh() async {
+    final refreshToken = await getRefreshToken();
+    if (refreshToken == null || refreshToken.isEmpty) {
+      await logout();
+      return null;
+    }
+
+    final client = clientOverride ?? http.Client();
+    try {
+      final response = await client.post(
+        Uri.parse('${ApiConfig.baseUrl}/api/v1/auth/refresh'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'refresh_token': refreshToken}),
+      ).timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final newAccessToken = data['access_token'] as String?;
+        final newRefreshToken = data['refresh_token'] as String?;
+
+        if (newAccessToken != null && newRefreshToken != null) {
+          await saveTokens(
+            accessToken: newAccessToken,
+            refreshToken: newRefreshToken,
+          );
+          return newAccessToken;
+        }
+      }
+    } catch (_) {
+    } finally {
+      if (clientOverride == null) {
+        client.close();
+      }
+    }
+
+    await logout();
+    return null;
+  }
 
   static Future<StoredSession> loadSession() async {
     final prefs = await SharedPreferences.getInstance();
@@ -214,39 +254,6 @@ class TokenService {
     } finally {
       _ongoingRefresh = null;
     }
-  }
-
-  static Future<String?> _performRefresh() async {
-    final refreshToken = await getRefreshToken();
-    if (refreshToken == null || refreshToken.isEmpty) {
-      await logout();
-      return null;
-    }
-
-    try {
-      final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/v1/auth/refresh'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'refresh_token': refreshToken}),
-      );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
-        final newAccessToken = data['access_token'] as String?;
-        final newRefreshToken = data['refresh_token'] as String?;
-
-        if (newAccessToken != null && newRefreshToken != null) {
-          await saveTokens(
-            accessToken: newAccessToken,
-            refreshToken: newRefreshToken,
-          );
-          return newAccessToken;
-        }
-      }
-    } catch (_) {}
-
-    await logout();
-    return null;
   }
 
   static Future<void> logout() async {
