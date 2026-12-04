@@ -1,0 +1,630 @@
+"""Application orchestration service for Agry-Key Phase 2 Decision Planning.
+
+Bridges versioned REST DTOs (`app.schemas.decision`) to Milestone 1-4 domain
+engines (`MCDACropRankingEngine` and `FarmAllocationEngine`) cleanly:
+- Converts caller units strictly via M1 helpers (`units.py`)
+- Preserves explicit `ProvenanceObservation` metadata and `ObservationAreaScope`
+- Never coerces missing rainfall/water/budget/soil/price/cost inputs to zero
+- Executes MCDA ranking first and passes `ranking_response` directly to allocation
+- Enforces server-resolved `authorized_farmer_profile_id` ownership semantics
+"""
+
+import logging
+from typing import Any, Dict, List, Optional
+from sqlalchemy.orm import Session
+
+from app.intelligence.constants import DataQuality
+from app.intelligence.decision.allocation import FarmAllocationEngine, farm_allocation_engine
+from app.intelligence.decision.allocation_models import CropAreaBound, FarmAllocationResponse
+from app.intelligence.decision.models import (
+    BudgetConstraint,
+    ClimateObservationScope,
+    ClimateWindowInput,
+    FarmerRiskPreference,
+    FarmProfileSpec,
+    LandAvailability,
+    MissingDataStatus,
+    ObservationAreaScope,
+    ProvenanceObservation,
+    WaterAvailability,
+    missing_observation,
+)
+from app.intelligence.decision.ranking import MCDACropRankingEngine, mcda_crop_ranking_engine
+from app.intelligence.decision.ranking_models import CropRankingResponse
+from app.intelligence.decision.units import (
+    CanonicalUnit,
+    area_to_hectares,
+    millimetres_to_m3_per_ha,
+    resolve_water_supply_observation,
+)
+from app.schemas.decision import (
+    ClimateObservationInput,
+    DecisionPlanRequest,
+    DecisionPlanResponse,
+    FarmContextSummary,
+)
+from app.services.agricultural_data_service import AgriculturalDataService, agricultural_data_service
+
+logger = logging.getLogger(__name__)
+
+
+def _dedupe_preserve_order(items: List[str]) -> List[str]:
+    seen: set[str] = set()
+    out: List[str] = []
+    for item in items:
+        if item and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _convert_climate_window(
+    obs: Optional[ClimateObservationInput],
+    default_scope: ClimateObservationScope,
+) -> Optional[ClimateWindowInput]:
+    if obs is None:
+        return None
+    if (
+        obs.temperature_c is None
+        and obs.rainfall_mm is None
+        and obs.humidity_pct is None
+        and obs.period_label is None
+        and obs.source is None
+        and obs.observation_date is None
+    ):
+        return None
+    return ClimateWindowInput(
+        scope=obs.scope or default_scope,
+        temperature_c=obs.temperature_c,
+        rainfall_mm=obs.rainfall_mm,
+        humidity_pct=obs.humidity_pct,
+        period_label=obs.period_label,
+        source=obs.source or "Caller / API Request",
+        observation_date=obs.observation_date,
+    )
+
+
+class DecisionOrchestrationService:
+    """Thin, deterministic orchestration layer around M1-M4 decision engines."""
+
+    def __init__(
+        self,
+        *,
+        ranking_engine: Optional[MCDACropRankingEngine] = None,
+        allocation_engine: Optional[FarmAllocationEngine] = None,
+        data_service: Optional[AgriculturalDataService] = None,
+    ):
+        self.ranking_engine = ranking_engine or mcda_crop_ranking_engine
+        self.allocation_engine = allocation_engine or farm_allocation_engine
+        self.data_service = data_service or agricultural_data_service
+
+    def _resolve_target_crops(self, requested_crops: Optional[List[str]]) -> List[str]:
+        if requested_crops is None:
+            return [p.crop_name for p in self.data_service.list_supported_crops()]
+        resolved: List[str] = []
+        seen_ids: set[str] = set()
+        for raw_crop in requested_crops:
+            profile = self.data_service.get_crop_profile(raw_crop)
+            if profile is None:
+                supported = ", ".join(p.crop_id for p in self.data_service.list_supported_crops())
+                raise ValueError(f"Unsupported crop '{raw_crop}'. Supported crops: {supported}.")
+            if profile.crop_id not in seen_ids:
+                seen_ids.add(profile.crop_id)
+                resolved.append(profile.crop_name)
+        return resolved
+
+    def _build_land_availability(
+        self,
+        request: DecisionPlanRequest,
+        *,
+        region: str,
+    ) -> LandAvailability:
+        farm_area_ha = area_to_hectares(request.farm_area, request.area_unit)
+        total_land_obs = ProvenanceObservation[float](
+            value=farm_area_ha,
+            unit=CanonicalUnit.HECTARE.value,
+            source="Caller / API Request",
+            region=region,
+            applicable_season=request.season,
+            observation_date=request.observation_date,
+            data_quality=DataQuality.FARMER_PROVIDED,
+            missing_status=MissingDataStatus.AVAILABLE,
+            original_value=request.farm_area,
+            original_unit=request.area_unit,
+            conversion_method="area_to_hectares",
+        )
+
+        irrigable_obs: Optional[ProvenanceObservation[float]] = None
+        if request.irrigable_area is not None:
+            irr_unit = request.irrigable_area_unit or request.area_unit
+            irr_ha = 0.0 if request.irrigable_area == 0.0 else area_to_hectares(request.irrigable_area, irr_unit)
+            irrigable_obs = ProvenanceObservation[float](
+                value=irr_ha,
+                unit=CanonicalUnit.HECTARE.value,
+                source="Caller / API Request",
+                region=region,
+                applicable_season=request.season,
+                observation_date=request.observation_date,
+                data_quality=DataQuality.FARMER_PROVIDED,
+                missing_status=MissingDataStatus.AVAILABLE,
+                original_value=request.irrigable_area,
+                original_unit=irr_unit,
+                conversion_method="area_to_hectares",
+            )
+
+        min_viable_ha: Optional[float] = None
+        if request.farmer_min_viable_area is not None:
+            min_unit = request.farmer_min_viable_area_unit or request.area_unit
+            min_viable_ha = area_to_hectares(request.farmer_min_viable_area, min_unit)
+
+        return LandAvailability(
+            total_available_ha=total_land_obs,
+            irrigable_ha=irrigable_obs,
+            farmer_min_viable_area_ha=min_viable_ha,
+        )
+
+    def _build_water_availability(
+        self,
+        request: DecisionPlanRequest,
+        *,
+        region: str,
+    ) -> WaterAvailability:
+        w = request.water
+        source_label = w.source or "Caller / API Request"
+        obs_date = w.observation_date or request.observation_date
+
+        if w.irrigation_available is None:
+            irrigation_obs: ProvenanceObservation[bool] = missing_observation(
+                unit="boolean",
+                missing_status=MissingDataStatus.NOT_PROVIDED,
+                source=source_label if w.source else None,
+                region=region,
+                applicable_season=request.season,
+                notes="Irrigation availability not provided by caller.",
+            )
+        else:
+            irrigation_obs = ProvenanceObservation[bool](
+                value=w.irrigation_available,
+                unit="boolean",
+                source=source_label,
+                region=region,
+                applicable_season=request.season,
+                observation_date=obs_date,
+                data_quality=DataQuality.FARMER_PROVIDED,
+                missing_status=MissingDataStatus.AVAILABLE,
+            )
+
+        resolved_scope = w.water_area_scope
+        if w.available_water is not None:
+            if not w.water_unit:
+                raise ValueError("water_unit is required when available_water is supplied.")
+            w_mode, w_norm_val, _ = resolve_water_supply_observation(w.available_water, w.water_unit)
+            if w_mode == "total":
+                resolved_scope = ObservationAreaScope.TOTAL_FARM
+                water_vol_obs = ProvenanceObservation[float](
+                    value=w_norm_val,
+                    unit=CanonicalUnit.CUBIC_METRE.value,
+                    source=source_label,
+                    region=region,
+                    applicable_season=request.season,
+                    observation_date=obs_date,
+                    data_quality=DataQuality.FARMER_PROVIDED,
+                    missing_status=MissingDataStatus.AVAILABLE,
+                    original_value=w.available_water,
+                    original_unit=w.water_unit,
+                    conversion_method="resolve_water_supply_observation",
+                )
+            else:
+                if resolved_scope not in (
+                    ObservationAreaScope.PER_TOTAL_FARM_HA,
+                    ObservationAreaScope.PER_CULTIVATED_HA,
+                ):
+                    raise ValueError(
+                        f"Per-hectare water unit '{w.water_unit}' requires explicit water_area_scope."
+                    )
+                water_vol_obs = ProvenanceObservation[float](
+                    value=w_norm_val,
+                    unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                    source=source_label,
+                    region=region,
+                    applicable_season=request.season,
+                    observation_date=obs_date,
+                    data_quality=DataQuality.FARMER_PROVIDED,
+                    missing_status=MissingDataStatus.AVAILABLE,
+                    original_value=w.available_water,
+                    original_unit=w.water_unit,
+                    conversion_method="resolve_water_supply_observation",
+                    notes=f"Per-hectare irrigation water observation (scope={resolved_scope.value}).",
+                )
+        else:
+            water_vol_obs = missing_observation(
+                unit=CanonicalUnit.CUBIC_METRE,
+                missing_status=MissingDataStatus.NOT_PROVIDED,
+                source=source_label if w.source else None,
+                region=region,
+                applicable_season=request.season,
+                notes="Available irrigation water volume/depth not provided by caller.",
+            )
+
+        if w.effective_rainfall_mm is not None:
+            eff_rain_m3_ha = millimetres_to_m3_per_ha(w.effective_rainfall_mm)
+            eff_rain_obs = ProvenanceObservation[float](
+                value=eff_rain_m3_ha,
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                source=source_label,
+                region=region,
+                applicable_season=request.season,
+                observation_date=obs_date,
+                data_quality=DataQuality.FARMER_PROVIDED,
+                missing_status=MissingDataStatus.AVAILABLE,
+                original_value=w.effective_rainfall_mm,
+                original_unit="mm",
+                conversion_method="millimetres_to_m3_per_ha (1 mm * 1 ha = 10 m3)",
+            )
+        else:
+            eff_rain_obs = missing_observation(
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA,
+                missing_status=MissingDataStatus.NOT_PROVIDED,
+                source=source_label if w.source else None,
+                region=region,
+                applicable_season=request.season,
+                notes="Effective crop-cycle rainfall contribution not provided.",
+            )
+
+        if w.soil_moisture_contribution_mm is not None:
+            sm_m3_ha = millimetres_to_m3_per_ha(w.soil_moisture_contribution_mm)
+            soil_moisture_obs = ProvenanceObservation[float](
+                value=sm_m3_ha,
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                source=source_label,
+                region=region,
+                applicable_season=request.season,
+                observation_date=obs_date,
+                data_quality=DataQuality.FARMER_PROVIDED,
+                missing_status=MissingDataStatus.AVAILABLE,
+                original_value=w.soil_moisture_contribution_mm,
+                original_unit="mm",
+                conversion_method="millimetres_to_m3_per_ha (1 mm * 1 ha = 10 m3)",
+            )
+        else:
+            soil_moisture_obs = missing_observation(
+                unit=CanonicalUnit.CUBIC_METRE_PER_HA,
+                missing_status=MissingDataStatus.NOT_PROVIDED,
+                source=source_label if w.source else None,
+                region=region,
+                applicable_season=request.season,
+                notes="Initial soil moisture contribution not provided.",
+            )
+
+        return WaterAvailability(
+            irrigation_available=irrigation_obs,
+            water_source=w.water_source,
+            water_budget_enforced=w.water_budget_enforced,
+            water_area_scope=resolved_scope,
+            available_water_m3=water_vol_obs,
+            effective_rainfall_m3_per_ha=eff_rain_obs,
+            soil_moisture_contribution_m3_per_ha=soil_moisture_obs,
+        )
+
+    def _build_budget_constraint(
+        self,
+        request: DecisionPlanRequest,
+        *,
+        region: str,
+    ) -> Optional[BudgetConstraint]:
+        b = request.budget
+        if b is None:
+            return None
+
+        source_label = b.source or "Caller / API Request"
+        obs_date = b.observation_date or request.observation_date
+        b_unit_norm = (b.budget_unit or "INR").strip().lower().replace("₹", "inr").replace("rs", "inr")
+        is_per_ha = b_unit_norm in ("inr/ha", "inr/hectare")
+        resolved_scope = b.budget_area_scope
+
+        if b.available_budget is not None:
+            val = round(float(b.available_budget), 2)
+            if is_per_ha:
+                if resolved_scope not in (
+                    ObservationAreaScope.PER_TOTAL_FARM_HA,
+                    ObservationAreaScope.PER_CULTIVATED_HA,
+                ):
+                    raise ValueError(
+                        f"Per-hectare budget unit '{b.budget_unit}' requires explicit budget_area_scope."
+                    )
+                canon_unit = CanonicalUnit.INR_PER_HA.value
+            else:
+                resolved_scope = ObservationAreaScope.TOTAL_FARM
+                canon_unit = CanonicalUnit.INR.value
+
+            budget_obs = ProvenanceObservation[float](
+                value=val,
+                unit=canon_unit,
+                source=source_label,
+                region=region,
+                applicable_season=request.season,
+                observation_date=obs_date,
+                data_quality=DataQuality.FARMER_PROVIDED,
+                missing_status=MissingDataStatus.AVAILABLE,
+                original_value=b.available_budget,
+                original_unit=b.budget_unit,
+                conversion_method="direct_canonical_inr",
+                notes=(
+                    f"Per-hectare working-capital budget (scope={resolved_scope.value})."
+                    if is_per_ha
+                    else "Total-farm working-capital budget limit (INR)."
+                ),
+            )
+        else:
+            budget_obs = missing_observation(
+                unit=CanonicalUnit.INR_PER_HA if is_per_ha else CanonicalUnit.INR,
+                missing_status=MissingDataStatus.NOT_PROVIDED,
+                source=source_label if b.source else None,
+                region=region,
+                applicable_season=request.season,
+                notes="Working-capital budget amount not provided by caller.",
+            )
+
+        return BudgetConstraint(
+            enforced=b.enforced,
+            budget_area_scope=resolved_scope,
+            available_budget_inr=budget_obs,
+        )
+
+    def _build_farm_profile_spec(
+        self,
+        request: DecisionPlanRequest,
+        *,
+        authorized_farmer_profile_id: Optional[int],
+    ) -> FarmProfileSpec:
+        region = f"{request.state}/{request.district}"
+        land = self._build_land_availability(request, region=region)
+        water = self._build_water_availability(request, region=region)
+        budget = self._build_budget_constraint(request, region=region)
+
+        soil = request.soil_info
+        climate = request.climate
+        current_w = (
+            _convert_climate_window(climate.current_weather, ClimateObservationScope.CURRENT_WEATHER)
+            if climate is not None
+            else None
+        )
+        seasonal_w = (
+            _convert_climate_window(
+                climate.seasonal_climate_normal,
+                ClimateObservationScope.HISTORICAL_SEASONAL_NORMAL,
+            )
+            if climate is not None
+            else None
+        )
+        forecast_w = (
+            _convert_climate_window(
+                climate.crop_cycle_forecast,
+                ClimateObservationScope.CROP_CYCLE_FORECAST,
+            )
+            if climate is not None
+            else None
+        )
+
+        return FarmProfileSpec(
+            farmer_profile_id=authorized_farmer_profile_id,
+            state=request.state,
+            district=request.district,
+            taluk=request.taluk,
+            season=request.season,
+            planting_month=request.planting_month,
+            max_duration_days=request.max_duration_days,
+            land=land,
+            water=water,
+            budget=budget,
+            risk_preference=FarmerRiskPreference(
+                preference=request.preferences.risk_preference,
+                max_acceptable_loss_pct=request.preferences.max_acceptable_loss_pct,
+            ),
+            soil_type=soil.soil_type if soil else None,
+            soil_ph=soil.soil_ph if soil else None,
+            nitrogen_kg_ha=soil.nitrogen_kg_ha if soil else None,
+            phosphorus_kg_ha=soil.phosphorus_kg_ha if soil else None,
+            potassium_kg_ha=soil.potassium_kg_ha if soil else None,
+            organic_carbon_pct=soil.organic_carbon_pct if soil else None,
+            drainage=soil.drainage if soil else None,
+            current_weather=current_w,
+            seasonal_climate_normal=seasonal_w,
+            crop_cycle_forecast=forecast_w,
+            use_regional_soil_estimate=soil.use_regional_soil_estimate if soil else False,
+        )
+
+    def _normalize_crop_inputs(
+        self,
+        request: DecisionPlanRequest,
+    ) -> tuple[
+        Dict[str, CropAreaBound],
+        Dict[str, List[Dict[str, Any]]],
+        Dict[str, Dict[str, Any]],
+    ]:
+        crop_bounds: Dict[str, CropAreaBound] = {}
+        if request.crop_bounds:
+            for raw_crop, bnd in request.crop_bounds.items():
+                profile = self.data_service.get_crop_profile(raw_crop)
+                if profile is None:
+                    raise ValueError(f"Unsupported crop '{raw_crop}' in crop_bounds.")
+                crop_bounds[profile.crop_id] = CropAreaBound(
+                    min_area_ha=bnd.normalized_min_ha(),
+                    max_area_ha=bnd.normalized_max_ha(),
+                    must_plant=bnd.must_plant,
+                    source=bnd.source or "Caller / API Request",
+                )
+
+        farmer_costs: Dict[str, List[Dict[str, Any]]] = {}
+        if request.farmer_costs_by_crop:
+            for raw_crop, items in request.farmer_costs_by_crop.items():
+                profile = self.data_service.get_crop_profile(raw_crop)
+                if profile is None:
+                    raise ValueError(f"Unsupported crop '{raw_crop}' in farmer_costs_by_crop.")
+                farmer_costs[profile.crop_name] = [item.model_dump() for item in items]
+
+        farmer_prices: Dict[str, Dict[str, Any]] = {}
+        if request.farmer_prices_by_crop:
+            for raw_crop, price_obj in request.farmer_prices_by_crop.items():
+                profile = self.data_service.get_crop_profile(raw_crop)
+                if profile is None:
+                    raise ValueError(f"Unsupported crop '{raw_crop}' in farmer_prices_by_crop.")
+                farmer_prices[profile.crop_name] = price_obj.model_dump()
+
+        return crop_bounds, farmer_costs, farmer_prices
+
+    def _collect_input_provenance(self, farm: FarmProfileSpec) -> Dict[str, ProvenanceObservation[Any]]:
+        region = f"{farm.state}/{farm.district}"
+        provenance: Dict[str, ProvenanceObservation[Any]] = {
+            "total_available_ha": farm.land.total_available_ha,
+            "irrigation_available": farm.water.irrigation_available,
+            "available_water": farm.water.available_water_m3,
+            "effective_rainfall": farm.water.effective_rainfall_m3_per_ha,
+            "soil_moisture_contribution": farm.water.soil_moisture_contribution_m3_per_ha,
+        }
+        if farm.land.irrigable_ha is not None:
+            provenance["irrigable_ha"] = farm.land.irrigable_ha
+        if farm.budget is not None:
+            provenance["available_budget"] = farm.budget.available_budget_inr
+        else:
+            provenance["available_budget"] = missing_observation(
+                unit=CanonicalUnit.INR,
+                missing_status=MissingDataStatus.NOT_PROVIDED,
+                region=region,
+                applicable_season=farm.season,
+                notes="Optional budget constraint not configured.",
+            )
+        return provenance
+
+    def plan_farm_decisions(
+        self,
+        request: DecisionPlanRequest,
+        *,
+        db: Optional[Session] = None,
+        authorized_farmer_profile_id: Optional[int] = None,
+    ) -> DecisionPlanResponse:
+        """Runs validated M1-M4 feasibility, MCDA crop ranking, and LP/MILP farm allocation."""
+        if authorized_farmer_profile_id is not None and authorized_farmer_profile_id <= 0:
+            raise ValueError("authorized_farmer_profile_id must be a positive integer.")
+
+        target_crops = self._resolve_target_crops(request.crops)
+        farm_spec = self._build_farm_profile_spec(
+            request,
+            authorized_farmer_profile_id=authorized_farmer_profile_id,
+        )
+        crop_bounds, farmer_costs, farmer_prices = self._normalize_crop_inputs(request)
+        prefs = request.preferences
+
+        try:
+            ranking_res: CropRankingResponse = self.ranking_engine.rank_crops(
+                farm=farm_spec,
+                crops=target_crops,
+                weights=prefs.mcda_weights,
+                farmer_costs_by_crop=farmer_costs or None,
+                farmer_prices_by_crop=farmer_prices or None,
+                allow_scale_of_finance_estimates=prefs.allow_scale_of_finance_estimates,
+                allow_validated_forecast=prefs.allow_validated_forecast,
+                preferred_market=prefs.preferred_market,
+                mandi_distance_km=prefs.mandi_distance_km,
+                marketable_yield_pct=prefs.marketable_yield_pct,
+                additional_selling_cost_inr=prefs.additional_selling_cost_inr,
+                min_viable_area_override_ha=farm_spec.land.farmer_min_viable_area_ha,
+                run_sensitivity=prefs.run_sensitivity,
+                db=db,
+            )
+
+            alloc_res: FarmAllocationResponse = self.allocation_engine.allocate_land(
+                farm=farm_spec,
+                crops=target_crops,
+                crop_bounds=crop_bounds or None,
+                include_conditional_crops=prefs.include_conditional_crops,
+                mcda_weights=prefs.mcda_weights,
+                farmer_costs_by_crop=farmer_costs or None,
+                farmer_prices_by_crop=farmer_prices or None,
+                allow_scale_of_finance_estimates=prefs.allow_scale_of_finance_estimates,
+                allow_validated_forecast=prefs.allow_validated_forecast,
+                preferred_market=prefs.preferred_market,
+                mandi_distance_km=prefs.mandi_distance_km,
+                marketable_yield_pct=prefs.marketable_yield_pct,
+                additional_selling_cost_inr=prefs.additional_selling_cost_inr,
+                min_viable_area_override_ha=farm_spec.land.farmer_min_viable_area_ha,
+                run_sensitivity=prefs.run_sensitivity,
+                ranking_response=ranking_res,
+                db=db,
+            )
+        except Exception:
+            logger.exception(
+                "Decision orchestration failed for state=%s district=%s season=%s crops=%d",
+                request.state,
+                request.district,
+                request.season,
+                len(target_crops),
+            )
+            raise
+
+        climate_scopes_provided: List[str] = []
+        if farm_spec.current_weather is not None:
+            climate_scopes_provided.append(farm_spec.current_weather.scope.value)
+        if farm_spec.seasonal_climate_normal is not None:
+            climate_scopes_provided.append(farm_spec.seasonal_climate_normal.scope.value)
+        if farm_spec.crop_cycle_forecast is not None:
+            climate_scopes_provided.append(farm_spec.crop_cycle_forecast.scope.value)
+
+        input_provenance = self._collect_input_provenance(farm_spec)
+
+        collected_missing: List[str] = list(alloc_res.missing_inputs)
+        if farm_spec.seasonal_climate_normal is None and farm_spec.crop_cycle_forecast is None:
+            collected_missing.append("seasonal_climate_normal_or_crop_cycle_forecast")
+        for rec in list(ranking_res.primary_ranked_crops) + list(ranking_res.conditional_ranked_crops):
+            collected_missing.extend(rec.missing_inputs)
+        for ex in ranking_res.excluded_crops:
+            collected_missing.extend(ex.missing_inputs)
+
+        collected_warnings: List[str] = list(alloc_res.warnings)
+        for rec in list(ranking_res.primary_ranked_crops) + list(ranking_res.conditional_ranked_crops):
+            collected_warnings.extend(rec.qualification_warnings)
+
+        farm_context = FarmContextSummary(
+            authorized_farmer_profile_id=authorized_farmer_profile_id,
+            state=farm_spec.state,
+            district=farm_spec.district,
+            taluk=farm_spec.taluk,
+            season=farm_spec.season,
+            planting_month=farm_spec.planting_month,
+            max_duration_days=farm_spec.max_duration_days,
+            farm_area_ha=farm_spec.land.total_available_ha.value or 0.0,
+            original_farm_area=request.farm_area,
+            original_area_unit=request.area_unit,
+            evaluated_crops=target_crops,
+            risk_preference=farm_spec.risk_preference.preference,
+            allow_scale_of_finance_estimates=prefs.allow_scale_of_finance_estimates,
+            allow_validated_forecast=prefs.allow_validated_forecast,
+            include_conditional_crops=prefs.include_conditional_crops,
+            water_scope=farm_spec.water.water_area_scope,
+            budget_scope=(
+                farm_spec.budget.budget_area_scope
+                if farm_spec.budget is not None
+                else ObservationAreaScope.UNSPECIFIED
+            ),
+            climate_scopes_provided=climate_scopes_provided,
+        )
+
+        return DecisionPlanResponse(
+            ranking_engine_version=ranking_res.ranking_engine_version,
+            allocation_engine_version=alloc_res.allocation_engine_version,
+            plan_status=alloc_res.solver_status.value,
+            farm_context=farm_context,
+            recommended_crop_id=ranking_res.recommended_crop_id,
+            ranking=ranking_res,
+            allocation=alloc_res,
+            input_provenance=input_provenance,
+            missing_inputs=_dedupe_preserve_order(collected_missing),
+            warnings=_dedupe_preserve_order(collected_warnings),
+            disclaimers=[
+                ranking_res.disclaimer,
+                alloc_res.disclaimer,
+            ],
+        )
+
+
+decision_orchestration_service = DecisionOrchestrationService()
