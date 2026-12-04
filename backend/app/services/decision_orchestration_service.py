@@ -37,11 +37,14 @@ from app.intelligence.decision.units import (
     millimetres_to_m3_per_ha,
     resolve_water_supply_observation,
 )
+from app.models.soil import FarmerSoilHealthCard
 from app.schemas.decision import (
     ClimateObservationInput,
     DecisionPlanRequest,
     DecisionPlanResponse,
     FarmContextSummary,
+    SoilObservationInput,
+    WaterPlanInput,
 )
 from app.services.agricultural_data_service import AgriculturalDataService, agricultural_data_service
 
@@ -661,3 +664,288 @@ class DecisionOrchestrationService:
 
 
 decision_orchestration_service = DecisionOrchestrationService()
+
+
+_IRRIGATED_SOURCE_KEYWORDS = (
+    "canal",
+    "borewell",
+    "bore well",
+    "tubewell",
+    "tube well",
+    "open well",
+    "well",
+    "river",
+    "drip",
+    "sprinkler",
+    "tank",
+    "pond",
+    "lift",
+    "irrigat",
+)
+
+_RAINFED_SOURCE_KEYWORDS = (
+    "rainfed",
+    "rain-fed",
+    "rain fed",
+    "dryland",
+    "dry land",
+    "monsoon",
+    "unirrigated",
+    "none",
+)
+
+
+def infer_irrigation_from_water_source(water_source: Optional[str]) -> Optional[bool]:
+    """Conservatively infer irrigation availability only for unambiguous source labels."""
+    if not water_source:
+        return None
+    normalized = water_source.strip().lower()
+    if not normalized:
+        return None
+    # Check rainfed before irrigated so 'unirrigated' never matches 'irrigat'
+    if any(tok in normalized for tok in _RAINFED_SOURCE_KEYWORDS):
+        return False
+    if any(tok in normalized for tok in _IRRIGATED_SOURCE_KEYWORDS):
+        return True
+    return None
+
+
+def _pick_authoritative_plot_attribute(
+    plots: List[Any],
+    attr_name: str,
+    label: str,
+) -> tuple[Optional[str], Optional[str]]:
+    """Resolve a single authoritative attribute across plots; warn cleanly when plots diverge."""
+    candidates: List[tuple[float, str]] = []
+    seen_lower: Dict[str, str] = {}
+    for plot in plots:
+        raw = getattr(plot, attr_name, None)
+        cleaned = raw.strip() if isinstance(raw, str) else ""
+        if not cleaned:
+            continue
+        acreage_val = getattr(plot, "acreage", None)
+        weight = float(acreage_val) if acreage_val is not None and acreage_val > 0 else 0.0
+        candidates.append((weight, cleaned))
+        seen_lower.setdefault(cleaned.lower(), cleaned)
+
+    if not candidates:
+        return None, None
+    if len(seen_lower) == 1:
+        return next(iter(seen_lower.values())), None
+
+    # Multiple distinct values across plots -> pick largest-acreage plot's value (first on tie)
+    best_weight, best_value = max(candidates, key=lambda item: item[0])
+    _ = best_weight
+    distinct_list = ", ".join(seen_lower.values())
+    warning = (
+        f"Saved farm plots specify multiple {label} values ({distinct_list}); "
+        f"using primary plot {label} '{best_value}'."
+    )
+    return best_value, warning
+
+
+def summarize_saved_plots(plots: List[Any]) -> Dict[str, Any]:
+    """Summarize persisted AgriculturalPlot rows into canonical area and farm-level attributes."""
+    total_acreage = 0.0
+    plot_summaries: List[Dict[str, Any]] = []
+    for plot in plots:
+        raw_acreage = getattr(plot, "acreage", None)
+        acreage_val = float(raw_acreage) if raw_acreage is not None else None
+        area_ha: Optional[float] = None
+        if acreage_val is not None:
+            if acreage_val > 0:
+                total_acreage += acreage_val
+                area_ha = round(area_to_hectares(acreage_val, "acres"), 6)
+            elif acreage_val == 0:
+                area_ha = 0.0
+        plot_summaries.append(
+            {
+                "id": plot.id,
+                "plot_name": plot.plot_name,
+                "acreage": acreage_val,
+                "area_ha": area_ha,
+                "soil_type": getattr(plot, "soil_type", None),
+                "water_source": getattr(plot, "water_source", None),
+                "latitude": getattr(plot, "latitude", None),
+                "longitude": getattr(plot, "longitude", None),
+            }
+        )
+
+    total_area_ha = round(area_to_hectares(total_acreage, "acres"), 6) if total_acreage > 0 else 0.0
+    default_soil_type, soil_warn = _pick_authoritative_plot_attribute(plots, "soil_type", "soil_type")
+    default_water_source, water_warn = _pick_authoritative_plot_attribute(
+        plots, "water_source", "water_source"
+    )
+    irrigation_inferred = infer_irrigation_from_water_source(default_water_source)
+
+    warnings: List[str] = []
+    if soil_warn:
+        warnings.append(soil_warn)
+    if water_warn:
+        warnings.append(water_warn)
+
+    return {
+        "plots": plot_summaries,
+        "total_acreage": round(total_acreage, 6),
+        "total_area_ha": total_area_ha,
+        "default_soil_type": default_soil_type,
+        "default_water_source": default_water_source,
+        "irrigation_available_inferred": irrigation_inferred,
+        "warnings": warnings,
+    }
+
+
+def get_latest_soil_health_card(db: Session, farmer_profile_id: int) -> Optional[FarmerSoilHealthCard]:
+    """Return the most recent Soil Health Card owned by farmer_profile_id, if any."""
+    return (
+        db.query(FarmerSoilHealthCard)
+        .filter(FarmerSoilHealthCard.farmer_profile_id == farmer_profile_id)
+        .order_by(FarmerSoilHealthCard.issue_date.desc(), FarmerSoilHealthCard.id.desc())
+        .first()
+    )
+
+
+def apply_authoritative_farm_profile(
+    request: DecisionPlanRequest,
+    *,
+    profile: Any,
+    db: Session,
+) -> tuple[DecisionPlanRequest, List[str]]:
+    """Overlay persisted FarmerProfile, plot, and Soil Health Card authority onto a request.
+
+    Preserves missing DB attributes cleanly without fabricating synthetic data and
+    re-validates area-dependent constraints against the authoritative farm area.
+    """
+    notes: List[str] = []
+    plots = list(getattr(profile, "plots", None) or [])
+    plot_summary = summarize_saved_plots(plots)
+    notes.extend(plot_summary["warnings"])
+
+    latest_shc = get_latest_soil_health_card(db, profile.id)
+
+    payload = request.model_dump()
+    req_fields = set(request.model_fields_set)
+
+    # 1. Geographic location authority (persisted profile wins over conflicting request values)
+    persisted_state = (getattr(profile, "state", None) or "").strip()
+    if persisted_state:
+        if "state" in req_fields and request.state.strip().lower() != persisted_state.lower():
+            notes.append(
+                f"Persisted farmer profile state '{persisted_state}' overrode request state '{request.state}'."
+            )
+        payload["state"] = persisted_state
+
+    persisted_district = (getattr(profile, "district", None) or "").strip()
+    if persisted_district:
+        if "district" in req_fields and request.district.strip().lower() != persisted_district.lower():
+            notes.append(
+                f"Persisted farmer profile district '{persisted_district}' overrode request district '{request.district}'."
+            )
+        payload["district"] = persisted_district
+
+    persisted_taluk = (getattr(profile, "sub_district", None) or "").strip()
+    if persisted_taluk:
+        if (
+            "taluk" in req_fields
+            and request.taluk
+            and request.taluk.strip().lower() != persisted_taluk.lower()
+        ):
+            notes.append(
+                f"Persisted farmer profile sub_district '{persisted_taluk}' overrode request taluk '{request.taluk}'."
+            )
+        payload["taluk"] = persisted_taluk
+
+    # 2. Land area authority (positive persisted plot sum wins over request farm_area)
+    total_acreage = plot_summary["total_acreage"]
+    if total_acreage > 0.0:
+        req_farm_ha = request.normalized_farm_area_ha()
+        persisted_ha = plot_summary["total_area_ha"]
+        if abs(req_farm_ha - persisted_ha) > 1e-4:
+            notes.append(
+                f"Persisted farm plot area ({total_acreage:.4f} acres / {persisted_ha:.4f} ha) "
+                f"overrode request farm_area ({request.farm_area} {request.area_unit})."
+            )
+        payload["farm_area"] = total_acreage
+        payload["area_unit"] = "acres"
+    else:
+        notes.append(
+            "No persisted positive plot acreage found for farmer profile; using request farm_area."
+        )
+
+    # 3. Soil authority (saved plot soil_type + latest Soil Health Card pH/OC)
+    soil_payload: Optional[Dict[str, Any]] = dict(payload["soil_info"]) if payload.get("soil_info") else None
+    saved_soil_type = plot_summary["default_soil_type"]
+    if saved_soil_type:
+        if soil_payload is None:
+            soil_payload = {}
+        elif soil_payload.get("soil_type") and soil_payload["soil_type"].strip().lower() != saved_soil_type.lower():
+            notes.append(
+                f"Persisted plot soil_type '{saved_soil_type}' overrode request soil_type '{soil_payload['soil_type']}'."
+            )
+        soil_payload["soil_type"] = saved_soil_type
+
+    if latest_shc is not None:
+        if soil_payload is None:
+            soil_payload = {}
+        if latest_shc.ph_level is not None:
+            if (
+                soil_payload.get("soil_ph") is not None
+                and abs(float(soil_payload["soil_ph"]) - float(latest_shc.ph_level)) > 1e-3
+            ):
+                notes.append(
+                    f"Persisted Soil Health Card soil_ph ({latest_shc.ph_level}) overrode request soil_ph ({soil_payload['soil_ph']})."
+                )
+            soil_payload["soil_ph"] = float(latest_shc.ph_level)
+        if latest_shc.organic_carbon_percent is not None:
+            if (
+                soil_payload.get("organic_carbon_pct") is not None
+                and abs(float(soil_payload["organic_carbon_pct"]) - float(latest_shc.organic_carbon_percent)) > 1e-3
+            ):
+                notes.append(
+                    f"Persisted Soil Health Card organic_carbon_pct ({latest_shc.organic_carbon_percent}) "
+                    f"overrode request organic_carbon_pct ({soil_payload['organic_carbon_pct']})."
+                )
+            soil_payload["organic_carbon_pct"] = float(latest_shc.organic_carbon_percent)
+        if not soil_payload.get("source"):
+            soil_payload["source"] = f"Persisted FarmerSoilHealthCard #{latest_shc.id}"
+        if soil_payload.get("observation_date") is None and latest_shc.issue_date is not None:
+            soil_payload["observation_date"] = latest_shc.issue_date
+
+    if soil_payload is not None:
+        # Validate constructed SoilObservationInput cleanly
+        SoilObservationInput.model_validate(soil_payload)
+        payload["soil_info"] = soil_payload
+
+    # 4. Water source & irrigation authority (persisted plot water_source)
+    water_payload: Dict[str, Any] = dict(payload.get("water") or {})
+    saved_water_source = plot_summary["default_water_source"]
+    inferred_irrig = plot_summary["irrigation_available_inferred"]
+    if saved_water_source:
+        req_ws = water_payload.get("water_source")
+        if req_ws and req_ws.strip().lower() != saved_water_source.lower():
+            notes.append(
+                f"Persisted plot water_source '{saved_water_source}' overrode request water_source '{req_ws}'."
+            )
+        water_payload["water_source"] = saved_water_source
+        if water_payload.get("irrigation_available") is None and inferred_irrig is not None:
+            water_payload["irrigation_available"] = inferred_irrig
+            notes.append(
+                f"Inferred irrigation_available={inferred_irrig} from persisted water_source '{saved_water_source}'."
+            )
+        elif (
+            inferred_irrig is not None
+            and water_payload.get("irrigation_available") is not None
+            and bool(water_payload["irrigation_available"]) != bool(inferred_irrig)
+        ):
+            notes.append(
+                f"Persisted plot water_source '{saved_water_source}' overrode request irrigation_available="
+                f"{water_payload['irrigation_available']} with {inferred_irrig}."
+            )
+            water_payload["irrigation_available"] = inferred_irrig
+    WaterPlanInput.model_validate(water_payload)
+    payload["water"] = water_payload
+
+    # Re-validate full DecisionPlanRequest against authoritative farm_area (raises ValueError -> HTTP 422 on mismatch)
+    effective_request = DecisionPlanRequest.model_validate(payload)
+    return effective_request, _dedupe_preserve_order(notes)
+

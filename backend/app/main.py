@@ -14,6 +14,7 @@ from app.routers import (
     community,
     crops,
     data_quality,
+    decision,
     financial,
     geo,
     health,
@@ -156,6 +157,7 @@ app.include_router(community.router, prefix=settings.API_V1_STR)
 app.include_router(soil.router, prefix=settings.API_V1_STR)
 app.include_router(services.router, prefix=settings.API_V1_STR)
 app.include_router(crops.router, prefix=settings.API_V1_STR)
+app.include_router(decision.router, prefix=settings.API_V1_STR)
 app.include_router(financial.router, prefix=settings.API_V1_STR)
 app.include_router(data_quality.router, prefix=settings.API_V1_STR)
 app.include_router(model_routes.router, prefix=settings.API_V1_STR)
