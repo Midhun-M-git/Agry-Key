@@ -106,6 +106,8 @@ class CropAllocationItem(BaseModel):
 
     forecast_status: str
     forecast_model_version: Optional[str] = None
+    portfolio_dependent: bool = False
+    portfolio_dependency_reasons: List[str] = Field(default_factory=list)
     allocation_explanation: str
     data_provenance: Dict[str, Any] = Field(default_factory=dict)
 
@@ -247,6 +249,7 @@ class FarmAllocationResponse(BaseModel):
     solver_runtime_ms: float = Field(ge=0.0)
     uses_binary_variables: bool = False
     is_conditional_scenario: bool = False
+    uses_portfolio_blending: bool = False
 
     objective_definition: str = (
         "Maximize sum_i (x_i * expected_net_return_per_ha_inr_i) subject to verified land, budget, water, "

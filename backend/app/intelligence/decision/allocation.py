@@ -72,6 +72,9 @@ class CandidateOptSpec:
     min_area_basis: Optional[str] = None
     conservative_return_per_ha_inr: Optional[float] = None
     optimistic_return_per_ha_inr: Optional[float] = None
+    portfolio_dependent: bool = False
+    portfolio_dependency_constraints: tuple[str, ...] = ()
+    portfolio_dependency_reasons: tuple[str, ...] = ()
 
     def with_return(self, new_return_per_ha_inr: float) -> "CandidateOptSpec":
         return replace(self, expected_return_per_ha_inr=new_return_per_ha_inr)
@@ -653,6 +656,7 @@ class FarmAllocationEngine:
             ))
 
         candidate_recs: List[RankedCropRecommendation] = list(ranking.primary_ranked_crops)
+        portfolio_meta_by_id: Dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
         is_conditional_run = False
         if include_conditional_crops and ranking.conditional_ranked_crops:
             is_conditional_run = True
@@ -662,17 +666,38 @@ class FarmAllocationEngine:
             )
             for cre in ranking.conditional_ranked_crops:
                 warnings.extend(f"[{cre.crop_name}] {w}" for w in cre.feasibility.reasons)
+                prov_c = tuple((cre.feasibility.data_provenance or {}).get("portfolio_dependent_constraints") or ())
+                if prov_c:
+                    portfolio_meta_by_id[cre.crop_id] = (
+                        prov_c,
+                        tuple(
+                            c.reason
+                            for c in cre.feasibility.conditional_requirements
+                            if c.constraint_name in prov_c
+                        ),
+                    )
         else:
             for cre in ranking.conditional_ranked_crops:
-                conditional_sep_out.append(ExcludedAllocationCrop(
-                    crop_id=cre.crop_id,
-                    crop_name=cre.crop_name,
-                    feasibility_status=cre.feasibility_status.value,
-                    allocated_area_ha=0.0,
-                    exclusion_category="CONDITIONAL_SEPARATED",
-                    reasons=list(cre.feasibility.reasons) + list(cre.qualification_warnings),
-                    missing_inputs=list(cre.missing_inputs),
-                ))
+                # Narrow portfolio-blending exception: permit candidates whose ONLY blocking
+                # conditionals are active PER_CULTIVATED_HA average budget/water caps.
+                p_ok, p_names, p_reasons = self._classify_portfolio_blending_eligibility(
+                    cre,
+                    budget_spec=budget_spec,
+                    water_spec=candidate_water_spec,
+                )
+                if p_ok:
+                    candidate_recs.append(cre)
+                    portfolio_meta_by_id[cre.crop_id] = (p_names, p_reasons)
+                else:
+                    conditional_sep_out.append(ExcludedAllocationCrop(
+                        crop_id=cre.crop_id,
+                        crop_name=cre.crop_name,
+                        feasibility_status=cre.feasibility_status.value,
+                        allocated_area_ha=0.0,
+                        exclusion_category="CONDITIONAL_SEPARATED",
+                        reasons=list(cre.feasibility.reasons) + list(cre.qualification_warnings),
+                        missing_inputs=list(cre.missing_inputs),
+                    ))
 
         bounds_lookup = {k.strip().lower(): v for k, v in (crop_bounds or {}).items()}
         # Validate no bound exceeds or conflicts before filtering crops
@@ -835,6 +860,7 @@ class FarmAllocationEngine:
                 else None
             )
 
+            p_deps, p_reasons = portfolio_meta_by_id.get(rec.crop_id, ((), ()))
             rec_by_id[rec.crop_id] = rec
             opt_specs.append(CandidateOptSpec(
                 crop_id=rec.crop_id,
@@ -848,6 +874,9 @@ class FarmAllocationEngine:
                 min_area_basis=", ".join(min_basis_parts) if min_basis_parts else None,
                 conservative_return_per_ha_inr=cons_per_ha,
                 optimistic_return_per_ha_inr=opt_per_ha,
+                portfolio_dependent=bool(p_deps),
+                portfolio_dependency_constraints=p_deps,
+                portfolio_dependency_reasons=p_reasons,
             ))
 
         # 6. Resolve whether irrigation water constraint is legally enforceable
@@ -901,6 +930,28 @@ class FarmAllocationEngine:
             water_omission_reason = (
                 "Farm available irrigation water volume not configured; water constraint omitted (not treated as zero or unlimited verified water)."
             )
+
+        # Ensure water-portfolio-dependent candidates never enter LP when the per_cultivated_ha water constraint was omitted
+        if not include_conditional_crops and (
+            enforced_water_spec is None or enforced_water_spec.scope != "per_cultivated_ha"
+        ):
+            filtered_for_water_cap: List[CandidateOptSpec] = []
+            for sp in opt_specs:
+                if "actual_irrigation_water_balance" in sp.portfolio_dependency_constraints:
+                    rec = rec_by_id[sp.crop_id]
+                    conditional_sep_out.append(ExcludedAllocationCrop(
+                        crop_id=sp.crop_id,
+                        crop_name=sp.crop_name,
+                        feasibility_status=rec.feasibility_status.value,
+                        allocated_area_ha=0.0,
+                        exclusion_category="CONDITIONAL_SEPARATED",
+                        reasons=list(sp.portfolio_dependency_reasons)
+                        + ["Excluded from portfolio blending because the per_cultivated_ha water constraint is not active/enforced."],
+                        missing_inputs=list(rec.missing_inputs),
+                    ))
+                else:
+                    filtered_for_water_cap.append(sp)
+            opt_specs = filtered_for_water_cap
 
         if not opt_specs:
             return self._insufficient_response(
@@ -1039,6 +1090,11 @@ class FarmAllocationEngine:
                 budget_limit_inr=budget_spec,
                 water_limit_m3=enforced_water_spec,
             )
+            if sp.portfolio_dependent and x_i > AREA_SOLVER_TOLERANCE:
+                warnings.append(
+                    f"[{sp.crop_name}] Allocated {x_i:.4f} ha via multi-crop portfolio blending; "
+                    f"crop does not independently satisfy the per_cultivated_ha cap ({'; '.join(sp.portfolio_dependency_reasons)})."
+                )
             crop_items.append(CropAllocationItem(
                 crop_id=sp.crop_id,
                 crop_name=sp.crop_name,
@@ -1064,6 +1120,8 @@ class FarmAllocationEngine:
                 optimistic_total_net_return_inr=opt_tot,
                 forecast_status=fin.forecast_status,
                 forecast_model_version=fin.forecast_model_version,
+                portfolio_dependent=sp.portfolio_dependent,
+                portfolio_dependency_reasons=list(sp.portfolio_dependency_reasons),
                 allocation_explanation=expl,
                 data_provenance=rec.data_provenance,
             ))
@@ -1227,6 +1285,16 @@ class FarmAllocationEngine:
                 solve_fn=self.solver_fn,
             )
 
+        uses_portfolio_blending = any(
+            item.portfolio_dependent and item.allocated_area_ha > AREA_SOLVER_TOLERANCE
+            for item in crop_items
+        )
+        if total_alloc <= AREA_SOLVER_TOLERANCE and any(item.portfolio_dependent for item in crop_items):
+            warnings.append(
+                "No crop received a positive allocation (0.00 ha planted): portfolio-dependent candidate(s) "
+                "exceeded the per_cultivated_ha cap without compensating lower-intensity companion crops."
+            )
+
         active_parts = [
             f"{item.crop_name}: {item.allocated_area_ha:.2f} ha ({item.allocated_pct_of_farm:.1f}%)"
             for item in crop_items
@@ -1237,6 +1305,8 @@ class FarmAllocationEngine:
             f"[{', '.join(active_parts) if active_parts else '0.00 ha planted'}]; "
             f"modeled expected net return ₹{round(exp_total_acc, 2):,.2f}."
         )
+        if uses_portfolio_blending:
+            summary_str = f"[PORTFOLIO-BLENDED PER_CULTIVATED_HA] {summary_str}"
         if is_conditional_run:
             summary_str = f"[CONDITIONAL SCENARIO] {summary_str}"
 
@@ -1248,6 +1318,7 @@ class FarmAllocationEngine:
             solver_runtime_ms=solve_res.runtime_ms,
             uses_binary_variables=solve_res.uses_binary,
             is_conditional_scenario=is_conditional_run,
+            uses_portfolio_blending=uses_portfolio_blending,
             objective_value_inr=round(float(solve_res.objective_inr), 2) if solve_res.objective_inr is not None else None,
             farm_area_ha=round(farm_area_ha, 6),
             allocated_area_ha=round(total_alloc, 6),
@@ -1275,6 +1346,55 @@ class FarmAllocationEngine:
         )
 
     @staticmethod
+    def _classify_portfolio_blending_eligibility(
+        rec: RankedCropRecommendation,
+        *,
+        budget_spec: Optional[ResourceLimitSpec],
+        water_spec: Optional[ResourceLimitSpec],
+    ) -> tuple[bool, tuple[str, ...], tuple[str, ...]]:
+        """Grants optimization eligibility when every conditional blocker is an active PER_CULTIVATED_HA portfolio cap."""
+        feas = rec.feasibility
+        if rec.feasibility_status != FeasibilityStatus.CONDITIONALLY_FEASIBLE:
+            return (False, (), ())
+        if feas.hard_failures or feas.unknown_constraints:
+            return (False, (), ())
+
+        fin = rec.financial_summary
+        if (
+            fin.financial_status != "complete"
+            or fin.expected_net_return_per_ha_inr is None
+            or not math.isfinite(float(fin.expected_net_return_per_ha_inr))
+            or fin.total_costs_inr is None
+            or fin.cost_per_ha_inr is None
+            or not math.isfinite(float(fin.total_costs_inr))
+            or float(fin.total_costs_inr) < 0
+        ):
+            return (False, (), ())
+
+        prov_tags = list((feas.data_provenance or {}).get("portfolio_dependent_constraints") or [])
+        allowed_portfolio_names = {"budget_inr", "actual_irrigation_water_balance"}
+        if not prov_tags or any(name not in allowed_portfolio_names for name in prov_tags):
+            return (False, (), ())
+        if not feas.conditional_requirements:
+            return (False, (), ())
+
+        cond_names = {c.constraint_name for c in feas.conditional_requirements}
+        if not cond_names.issubset(set(prov_tags)):
+            return (False, (), ())
+
+        if "budget_inr" in cond_names and (
+            budget_spec is None or budget_spec.scope != "per_cultivated_ha"
+        ):
+            return (False, (), ())
+        if "actual_irrigation_water_balance" in cond_names and (
+            water_spec is None or water_spec.scope != "per_cultivated_ha"
+        ):
+            return (False, (), ())
+
+        reasons = tuple(c.reason for c in feas.conditional_requirements)
+        return (True, tuple(sorted(cond_names)), reasons)
+
+    @staticmethod
     def _explain_crop_decision(
         *,
         spec: CandidateOptSpec,
@@ -1285,6 +1405,12 @@ class FarmAllocationEngine:
         water_limit_m3: Optional[Union[float, ResourceLimitSpec]],
     ) -> str:
         if x_i <= AREA_SOLVER_TOLERANCE:
+            if spec.portfolio_dependent:
+                return (
+                    "Allocated 0.00 ha (not planted): exceeds the per_cultivated_ha cap individually "
+                    "and lacked compensating companion crops or marginal return in the portfolio "
+                    f"({'; '.join(spec.portfolio_dependency_reasons)})."
+                )
             if spec.expected_return_per_ha_inr <= 0:
                 return (
                     f"Allocated 0.00 ha because modeled expected net return is non-positive "
@@ -1300,12 +1426,19 @@ class FarmAllocationEngine:
                 f"{'/budget' if budget_limit_inr is not None else ''}"
                 f"{'/water' if water_limit_m3 is not None else ''} limits (expected ₹{spec.expected_return_per_ha_inr:,.2f}/ha)."
             )
-        return (
+        base = (
             f"Allocated {x_i:.4f} ha ({pct_farm:.1f}% of farm) earning modeled ₹{spec.expected_return_per_ha_inr:,.2f}/ha "
             f"(outlay ₹{spec.cost_per_ha_inr:,.2f}/ha"
             + (f", net irrigation {spec.net_irrigation_m3_per_ha:.1f} m3/ha" if spec.net_irrigation_m3_per_ha is not None else "")
             + ")."
         )
+        if spec.portfolio_dependent:
+            return (
+                f"{base} Eligibility depended on combined multi-crop portfolio blending satisfying the "
+                "per_cultivated_ha cap (crop does NOT independently satisfy the cap standalone: "
+                f"{'; '.join(spec.portfolio_dependency_reasons)})."
+            )
+        return base
 
     def _infeasible_bounds_response(
         self,

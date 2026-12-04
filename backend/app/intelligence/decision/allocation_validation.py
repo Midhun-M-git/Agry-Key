@@ -255,7 +255,18 @@ def validate_allocation_solution(
             detail="Water constraint omitted (verified volumetric balance or area denominator unavailable).",
         ))
 
-    # 5. Crop eligibility verification (infeasible/insufficient always 0; conditional separated unless enabled)
+    # 5. Crop eligibility verification (infeasible/insufficient always 0; conditional separated unless enabled
+    #    or explicitly authorized via verified PER_CULTIVATED_HA portfolio blending constraints)
+    budget_per_cult_ok = (
+        available_budget_inr is not None
+        and available_budget_inr.scope == "per_cultivated_ha"
+        and budget_ok
+    )
+    water_per_cult_ok = (
+        available_water_m3 is not None
+        and available_water_m3.scope == "per_cultivated_ha"
+        and w_ok
+    )
     elig_ok = True
     elig_issues: List[str] = []
     allowed_statuses = (
@@ -264,7 +275,16 @@ def validate_allocation_solution(
         else {FeasibilityStatus.FEASIBLE.value}
     )
     for item in crop_allocations:
-        if item.allocated_area_ha > area_tol and item.feasibility_status not in allowed_statuses:
+        is_valid_portfolio_blend = (
+            item.portfolio_dependent
+            and item.feasibility_status == FeasibilityStatus.CONDITIONALLY_FEASIBLE.value
+            and (budget_per_cult_ok or water_per_cult_ok)
+        )
+        if (
+            item.allocated_area_ha > area_tol
+            and item.feasibility_status not in allowed_statuses
+            and not is_valid_portfolio_blend
+        ):
             elig_ok = False
             elig_issues.append(
                 f"Crop '{item.crop_id}' has status {item.feasibility_status} and non-zero allocation {item.allocated_area_ha:.4f} ha."

@@ -531,15 +531,31 @@ def test_budget_inr_per_ha_scopes_total_vs_cultivated():
     assert res_cult_ok.status == FeasibilityStatus.FEASIBLE
     assert any(p.constraint_name == "budget_inr" and p.unit == "INR/ha" for p in res_cult_ok.passed_constraints)
 
-    res_cult_fail = crop_feasibility_engine.evaluate_crop(
+    # 4. PER_CULTIVATED_HA positive cap below cost -> portfolio-dependent CONDITIONALLY_FEASIBLE (never INFEASIBLE or FEASIBLE)
+    res_cult_portfolio = crop_feasibility_engine.evaluate_crop(
         crop_name="Paddy",
         farm=_farm_with_budget(40000.0, CanonicalUnit.INR_PER_HA, ObservationAreaScope.PER_CULTIVATED_HA),
         cost_per_ha_inr=45000.0,
     )
-    assert res_cult_fail.status == FeasibilityStatus.INFEASIBLE
-    assert any(f.constraint_name == "budget_inr" and f.unit == "INR/ha" for f in res_cult_fail.hard_failures)
+    assert res_cult_portfolio.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert any(
+        c.constraint_name == "budget_inr"
+        and c.unit == "INR/ha"
+        and "Portfolio-dependent" in c.reason
+        for c in res_cult_portfolio.conditional_requirements
+    )
+    assert "budget_inr" in res_cult_portfolio.data_provenance["portfolio_dependent_constraints"]
 
-    # 4. UNSPECIFIED scope with INR/ha refuses to assume farm area
+    # 5. PER_CULTIVATED_HA zero cap -> hard FAIL / INFEASIBLE (cannot be blended meaningfully)
+    res_cult_zero = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=_farm_with_budget(0.0, CanonicalUnit.INR_PER_HA, ObservationAreaScope.PER_CULTIVATED_HA),
+        cost_per_ha_inr=45000.0,
+    )
+    assert res_cult_zero.status == FeasibilityStatus.INFEASIBLE
+    assert any(f.constraint_name == "budget_inr" and f.unit == "INR/ha" for f in res_cult_zero.hard_failures)
+
+    # 6. UNSPECIFIED scope with INR/ha refuses to assume farm area
     res_unspec = crop_feasibility_engine.evaluate_crop(
         crop_name="Paddy",
         farm=_farm_with_budget(60000.0, CanonicalUnit.INR_PER_HA, ObservationAreaScope.UNSPECIFIED),
@@ -547,3 +563,60 @@ def test_budget_inr_per_ha_scopes_total_vs_cultivated():
     )
     assert res_unspec.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
     assert "budget_area_scope" in res_unspec.missing_inputs
+
+
+def test_water_per_cultivated_ha_portfolio_dependent_vs_hard_fail():
+    def _farm_with_water(val: float, scope: ObservationAreaScope) -> FarmProfileSpec:
+        base = _make_farm(
+            season="PUNCHA",
+            planting_month=1,
+            soil_type="RED_LOAMY",
+            soil_ph=6.4,
+            drainage="WELL_DRAINED",
+            seasonal_rainfall_mm=650.0,
+            effective_rainfall_m3_per_ha=2000.0,  # Groundnut net req = 4250 - 2000 = 2250 m3/ha
+            water_budget_enforced=True,
+            omit_budget_object=True,
+        )
+        return base.model_copy(
+            update={
+                "water": base.water.model_copy(
+                    update={
+                        "water_area_scope": scope,
+                        "available_water_m3": _avail(val, CanonicalUnit.CUBIC_METRE_PER_HA),
+                    }
+                )
+            }
+        )
+
+    # 1. PER_CULTIVATED_HA above requirement -> FEASIBLE
+    res_ok = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_farm_with_water(3000.0, ObservationAreaScope.PER_CULTIVATED_HA),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_ok.status == FeasibilityStatus.FEASIBLE
+
+    # 2. PER_CULTIVATED_HA below requirement (> 0) -> portfolio-dependent CONDITIONALLY_FEASIBLE
+    res_port = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_farm_with_water(1500.0, ObservationAreaScope.PER_CULTIVATED_HA),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_port.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "actual_irrigation_water_balance" in res_port.data_provenance["portfolio_dependent_constraints"]
+
+    # 3. Zero cap or PER_TOTAL_FARM_HA below requirement -> remains hard INFEASIBLE
+    res_zero = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_farm_with_water(0.0, ObservationAreaScope.PER_CULTIVATED_HA),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_zero.status == FeasibilityStatus.INFEASIBLE
+
+    res_farm_scope = crop_feasibility_engine.evaluate_crop(
+        crop_name="Groundnut",
+        farm=_farm_with_water(1500.0, ObservationAreaScope.PER_TOTAL_FARM_HA),
+        cost_per_ha_inr=50000.0,
+    )
+    assert res_farm_scope.status == FeasibilityStatus.INFEASIBLE

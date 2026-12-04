@@ -230,6 +230,7 @@ class CropFeasibilityEngine:
         passed: List[ConstraintEvaluation] = []
         unknowns: List[ConstraintEvaluation] = []
         missing_inputs: List[str] = list(suit_res.get("missing_inputs", []))
+        portfolio_dependent_constraints: List[str] = []
         core_checks_observed = 0
         feasible_max_area: Optional[float] = area_ha
 
@@ -734,20 +735,54 @@ class CropFeasibilityEngine:
             ))
         elif net_irrig_obs.is_available and net_irrig_obs.value is not None and net_irrig_obs.value > 0 and avail_irrig_per_ha_m3 is not None:
             net_req = net_irrig_obs.value
-            if avail_irrig_per_ha_m3 < net_req:
+            if avail_irrig_per_ha_m3 <= 0:
                 record(ConstraintEvaluation(
                     constraint_name="actual_irrigation_water_balance",
                     category=ConstraintCategory.RESOURCE_LIMIT,
                     outcome="FAIL",
                     reason=(
-                        f"Per-hectare irrigation supply ({avail_irrig_per_ha_m3:.1f} m3/ha) is below crop "
-                        f"net irrigation requirement ({net_req:.1f} m3/ha)."
+                        f"Per-hectare irrigation supply ({avail_irrig_per_ha_m3:.1f} m3/ha) is non-positive "
+                        f"and cannot meet crop net irrigation requirement ({net_req:.1f} m3/ha)."
                     ),
                     observed_value=avail_irrig_per_ha_m3,
                     threshold=round(net_req, 2),
                     unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
                     source=net_irrig_obs.source,
                 ))
+            elif avail_irrig_per_ha_m3 < net_req:
+                if farm.water.water_area_scope == ObservationAreaScope.PER_CULTIVATED_HA:
+                    # Portfolio-dependent cap: sum(x_i * net_req_i) <= cap * sum(x_i).
+                    # Crop exceeds the average cap individually, so it cannot pass standalone,
+                    # but may participate in a blended portfolio with lower-water companion crops.
+                    record(ConstraintEvaluation(
+                        constraint_name="actual_irrigation_water_balance",
+                        category=ConstraintCategory.RESOURCE_LIMIT,
+                        outcome="CONDITIONAL",
+                        reason=(
+                            f"Portfolio-dependent eligibility: crop net irrigation requirement ({net_req:.1f} m3/ha) "
+                            f"exceeds per-cultivated-hectare water cap ({avail_irrig_per_ha_m3:.1f} m3/ha) individually "
+                            "and can only participate if companion lower-water crops compensate in a multi-crop portfolio."
+                        ),
+                        observed_value=avail_irrig_per_ha_m3,
+                        threshold=round(net_req, 2),
+                        unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                        source=net_irrig_obs.source,
+                    ))
+                    portfolio_dependent_constraints.append("actual_irrigation_water_balance")
+                else:
+                    record(ConstraintEvaluation(
+                        constraint_name="actual_irrigation_water_balance",
+                        category=ConstraintCategory.RESOURCE_LIMIT,
+                        outcome="FAIL",
+                        reason=(
+                            f"Per-hectare irrigation supply ({avail_irrig_per_ha_m3:.1f} m3/ha) is below crop "
+                            f"net irrigation requirement ({net_req:.1f} m3/ha)."
+                        ),
+                        observed_value=avail_irrig_per_ha_m3,
+                        threshold=round(net_req, 2),
+                        unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
+                        source=net_irrig_obs.source,
+                    ))
             else:
                 record(ConstraintEvaluation(
                     constraint_name="actual_irrigation_water_balance",
@@ -1232,20 +1267,39 @@ class CropFeasibilityEngine:
                         source=cost_source_label,
                     ))
             elif budget_mode == "per_cultivated_ha" and per_cultivated_ha_budget_inr is not None:
-                if per_cultivated_ha_budget_inr <= 0 or resolved_cost_per_ha > per_cultivated_ha_budget_inr:
+                if per_cultivated_ha_budget_inr <= 0:
                     record(ConstraintEvaluation(
                         constraint_name="budget_inr",
                         category=ConstraintCategory.RESOURCE_LIMIT,
                         outcome="FAIL",
                         reason=(
-                            f"Per-cultivated-hectare budget allowance (₹{per_cultivated_ha_budget_inr:,.2f}/ha) is below "
-                            f"crop cultivation cost (₹{resolved_cost_per_ha:,.2f}/ha)."
+                            f"Per-cultivated-hectare budget allowance (₹{per_cultivated_ha_budget_inr:,.2f}/ha) is non-positive "
+                            f"and cannot fund crop cultivation cost (₹{resolved_cost_per_ha:,.2f}/ha)."
                         ),
                         observed_value=per_cultivated_ha_budget_inr,
                         threshold=round(resolved_cost_per_ha, 2),
                         unit=CanonicalUnit.INR_PER_HA.value,
                         source=cost_source_label,
                     ))
+                elif resolved_cost_per_ha > per_cultivated_ha_budget_inr:
+                    # Portfolio-dependent cap: sum(x_i * cost_i) <= budget_rate * sum(x_i).
+                    # Crop exceeds the average cap individually (cannot pass standalone),
+                    # but may participate in a blended portfolio with lower-cost companion crops.
+                    record(ConstraintEvaluation(
+                        constraint_name="budget_inr",
+                        category=ConstraintCategory.RESOURCE_LIMIT,
+                        outcome="CONDITIONAL",
+                        reason=(
+                            f"Portfolio-dependent eligibility: crop cultivation cost (₹{resolved_cost_per_ha:,.2f}/ha) "
+                            f"exceeds per-cultivated-hectare budget cap (₹{per_cultivated_ha_budget_inr:,.2f}/ha) individually "
+                            "and can only participate if companion lower-cost crops compensate in a multi-crop portfolio."
+                        ),
+                        observed_value=per_cultivated_ha_budget_inr,
+                        threshold=round(resolved_cost_per_ha, 2),
+                        unit=CanonicalUnit.INR_PER_HA.value,
+                        source=cost_source_label,
+                    ))
+                    portfolio_dependent_constraints.append("budget_inr")
                 else:
                     record(ConstraintEvaluation(
                         constraint_name="budget_inr",
@@ -1333,6 +1387,7 @@ class CropFeasibilityEngine:
                 "environmental_context_provenance": context.get("provenance", {}),
                 "evidence_sources": suit_res.get("evidence_sources", []),
                 "crop_catalog_citations": list(crop.agronomic_requirements.source_citations),
+                "portfolio_dependent_constraints": list(dict.fromkeys(portfolio_dependent_constraints)),
             },
             engine_version=self.ENGINE_VERSION,
         )
