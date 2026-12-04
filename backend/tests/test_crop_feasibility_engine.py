@@ -49,9 +49,12 @@ def _make_farm(
     drainage: str | None = "MODERATE",
     irrigation_available: bool | None = True,
     available_water_m3: float | None = 20000.0,
+    water_budget_enforced: bool = False,
     effective_rainfall_m3_per_ha: float | None = 8000.0,
     soil_moisture_m3_per_ha: float | None = None,
     available_budget_inr: float | None = 250000.0,
+    budget_enforced: bool = False,
+    omit_budget_object: bool = False,
     seasonal_temperature_c: float | None = 28.0,
     seasonal_rainfall_mm: float | None = 1400.0,
     current_temperature_c: float | None = None,
@@ -104,6 +107,14 @@ def _make_farm(
         if current_temperature_c is not None or current_rainfall_mm is not None
         else None
     )
+    budget_obj = (
+        None
+        if omit_budget_object
+        else BudgetConstraint(
+            enforced=budget_enforced,
+            available_budget_inr=budget_obs,
+        )
+    )
     return FarmProfileSpec(
         state=state,
         district=district,
@@ -116,11 +127,12 @@ def _make_farm(
         ),
         water=WaterAvailability(
             irrigation_available=irrig_obs,
+            water_budget_enforced=water_budget_enforced,
             available_water_m3=water_obs,
             effective_rainfall_m3_per_ha=eff_rain_obs,
             soil_moisture_contribution_m3_per_ha=soil_moist_obs,
         ),
-        budget=BudgetConstraint(available_budget_inr=budget_obs),
+        budget=budget_obj,
         soil_type=soil_type,
         soil_ph=soil_ph,
         drainage=drainage,
@@ -247,6 +259,86 @@ def test_missing_crop_water_requirement_never_assumed_zero():
     assert res.water_balance.actual_irrigation_requirement_m3_per_ha.value is None
     assert "total_crop_water_demand_m3_per_ha" in res.missing_inputs
     assert not any(p.constraint_name == "actual_irrigation_water_balance" for p in res.passed_constraints)
+
+
+def test_optional_unconfigured_constraints_do_not_block_feasible_while_configured_missing_do():
+    # 1. Farm with NO configured budget, NO volumetric water cap, and NO duration deadline
+    # should still reach FEASIBLE when core agronomy + seasonal climate pass.
+    unconfigured_farm = _make_farm(
+        omit_budget_object=True,
+        available_budget_inr=None,
+        available_water_m3=None,
+        water_budget_enforced=False,
+        effective_rainfall_m3_per_ha=None,
+        max_duration_days=None,
+    )
+    res_unconf = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=unconfigured_farm,
+        cost_per_ha_inr=None,
+    )
+    assert res_unconf.status == FeasibilityStatus.FEASIBLE
+    assert "budget_inr" in res_unconf.optional_unconfigured_constraints
+    assert "volumetric_water_budget" in res_unconf.optional_unconfigured_constraints
+
+    # 2. Budget configured/enforced WITHOUT INR amount -> CONDITIONALLY_FEASIBLE, never FEASIBLE
+    enforced_missing_budget = _make_farm(
+        budget_enforced=True,
+        available_budget_inr=None,
+        available_water_m3=None,
+        effective_rainfall_m3_per_ha=None,
+    )
+    res_enf_missing = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=enforced_missing_budget,
+        cost_per_ha_inr=120000.0,
+    )
+    assert res_enf_missing.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "available_budget_inr" in res_enf_missing.missing_inputs
+
+    # 3. Budget configured with INR amount, but crop cost is missing -> CONDITIONALLY_FEASIBLE
+    budget_without_cost = _make_farm(
+        available_budget_inr=250000.0,
+        available_water_m3=None,
+        effective_rainfall_m3_per_ha=None,
+    )
+    res_no_cost = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=budget_without_cost,
+        cost_per_ha_inr=None,
+    )
+    assert res_no_cost.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "cultivation_cost_per_ha_inr" in res_no_cost.missing_inputs
+
+    # 4. Volumetric water budget configured/enforced WITHOUT farm water volume -> CONDITIONALLY_FEASIBLE
+    water_enforced_missing = _make_farm(
+        omit_budget_object=True,
+        available_water_m3=None,
+        water_budget_enforced=True,
+    )
+    res_water_missing = crop_feasibility_engine.evaluate_crop(
+        crop_name="Paddy",
+        farm=water_enforced_missing,
+    )
+    assert res_water_missing.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert "available_irrigation_water_m3" in res_water_missing.missing_inputs
+
+    # 5. Rainfed farm with positive net irrigation deficit -> CONDITIONALLY_FEASIBLE
+    rainfed_deficit = _make_farm(
+        omit_budget_object=True,
+        season="PUNCHA",
+        planting_month=1,
+        soil_type="RED_LOAMY",
+        soil_ph=6.4,
+        drainage="WELL_DRAINED",
+        seasonal_rainfall_mm=650.0,
+        irrigation_available=False,
+        available_water_m3=None,
+        effective_rainfall_m3_per_ha=2000.0,  # Groundnut 4250 - 2000 = 2250 m3/ha deficit
+    )
+    res_deficit = crop_feasibility_engine.evaluate_crop(crop_name="Groundnut", farm=rainfed_deficit)
+    assert res_deficit.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+    assert any(c.constraint_name == "actual_irrigation_water_balance" for c in res_deficit.conditional_requirements)
 
 
 def test_current_weather_vs_seasonal_climate_distinction():

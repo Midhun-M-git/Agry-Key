@@ -142,7 +142,26 @@ class CropFeasibilityEngine:
         area_ha = farm.land.total_available_ha.value
         irrig_avail = farm.water.irrigation_available.value
         avail_irrig_water_m3 = farm.water.available_water_m3.value
-        avail_budget_inr = farm.budget.available_budget_inr.value
+        water_budget_configured = farm.water.is_water_budget_configured
+        budget_configured = farm.budget is not None and farm.budget.is_configured
+        avail_budget_inr = farm.budget.available_budget_inr.value if farm.budget is not None else None
+        duration_configured = farm.max_duration_days is not None
+
+        configured_constraints: List[str] = ["agronomy", "climate", "land_availability_ha"]
+        if water_budget_configured:
+            configured_constraints.append("volumetric_water_budget")
+        if duration_configured:
+            configured_constraints.append("cultivation_duration_days")
+        if budget_configured:
+            configured_constraints.append("budget_inr")
+
+        optional_unconfigured: List[str] = []
+        if not water_budget_configured:
+            optional_unconfigured.append("volumetric_water_budget")
+        if not duration_configured:
+            optional_unconfigured.append("cultivation_duration_days")
+        if not budget_configured:
+            optional_unconfigured.append("budget_inr")
 
         seasonal_climate, snapshot_climate = self._resolve_climate_sources(farm, {})
         primary_temp_for_suit = (
@@ -649,23 +668,29 @@ class CropFeasibilityEngine:
         )
 
         # Evaluate volumetric irrigation feasibility cleanly
-        if demand_val is None:
+        if demand_val is None and water_budget_configured:
             record_unknown(
                 "total_crop_water_demand_m3_per_ha",
-                f"Total volumetric crop water demand (m3/ha) is unverified for {crop.crop_name}; not assumed to be zero.",
+                f"Volumetric water budget is configured, but total crop water demand (m3/ha) is unverified for {crop.crop_name}; not assumed zero.",
                 unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
                 source=water_spec.total_crop_water_demand_m3_per_ha.source,
             )
-        if not eff_rain_obs.is_available:
+        elif demand_val is None:
+            missing_inputs.append("total_crop_water_demand_m3_per_ha")
+
+        if not eff_rain_obs.is_available and water_budget_configured:
             record_unknown(
                 "effective_rainfall_m3_per_ha",
-                "Effective seasonal rainfall (m3/ha) is unavailable; actual irrigation requirement cannot be derived from total crop water demand.",
+                "Volumetric water budget is configured, but effective seasonal rainfall (m3/ha) is unavailable; net irrigation requirement cannot be derived.",
                 unit=CanonicalUnit.CUBIC_METRE_PER_HA.value,
             )
-        if avail_irrig_water_m3 is None and (resolved_irrig is True or water_spec.irrigation_essential):
+        elif not eff_rain_obs.is_available:
+            missing_inputs.append("effective_rainfall_m3_per_ha")
+
+        if avail_irrig_water_m3 is None and water_budget_configured:
             record_unknown(
                 "available_irrigation_water_m3",
-                "Farm available irrigation water volume (m3) not provided.",
+                "Volumetric water budget is enabled, but farm available irrigation water volume (m3) is missing.",
                 unit=CanonicalUnit.CUBIC_METRE.value,
             )
 
@@ -681,7 +706,7 @@ class CropFeasibilityEngine:
                 unit=CanonicalUnit.CUBIC_METRE.value,
                 source=net_irrig_obs.source,
             ))
-        elif net_irrig_obs.is_available and net_irrig_obs.value is not None and avail_irrig_water_m3 is not None:
+        elif net_irrig_obs.is_available and net_irrig_obs.value is not None and net_irrig_obs.value > 0 and avail_irrig_water_m3 is not None:
             net_req = net_irrig_obs.value
             max_irrig_area = round(avail_irrig_water_m3 / net_req, 4)
             if avail_irrig_water_m3 <= 0 or (hard_min_area_for_res is not None and avail_irrig_water_m3 < hard_min_area_for_res * net_req):
@@ -729,6 +754,20 @@ class CropFeasibilityEngine:
                     unit=CanonicalUnit.CUBIC_METRE.value,
                     source=net_irrig_obs.source,
                 ))
+        elif net_irrig_obs.is_available and net_irrig_obs.value is not None and net_irrig_obs.value > 0 and resolved_irrig is False:
+            record(ConstraintEvaluation(
+                constraint_name="actual_irrigation_water_balance",
+                category=ConstraintCategory.RESOURCE_LIMIT,
+                outcome="CONDITIONAL",
+                reason=(
+                    f"Rainfed plot has an unmet net irrigation requirement of {net_irrig_obs.value:.1f} m3/ha "
+                    "beyond effective rainfall and soil moisture; supplemental irrigation or drought tolerance is needed."
+                ),
+                observed_value=0.0,
+                threshold=round((area_ha or 1.0) * net_irrig_obs.value, 2),
+                unit=CanonicalUnit.CUBIC_METRE.value,
+                source=net_irrig_obs.source,
+            ))
         elif demand_val is not None and not eff_rain_obs.is_available and avail_irrig_water_m3 is not None:
             # Never reject based on unadjusted gross crop demand when effective rainfall is unknown
             max_zero_rain_area = round(avail_irrig_water_m3 / demand_val, 4) if demand_val > 0 else None
@@ -902,13 +941,15 @@ class CropFeasibilityEngine:
                     ))
 
         # 9. Cultivation duration constraint (days)
-        if not req.duration_days.is_available:
+        if not req.duration_days.is_available and duration_configured:
             record_unknown(
                 "crop_duration_days",
-                f"Standardized crop duration (days) is unavailable for {crop.crop_name}.",
+                f"Duration constraint ({farm.max_duration_days} days) is configured, but standardized crop duration is unavailable for {crop.crop_name}.",
                 unit=CanonicalUnit.DAYS.value,
                 source=req.duration_days.source,
             )
+        elif not req.duration_days.is_available:
+            missing_inputs.append("crop_duration_days")
         if farm.max_duration_days is not None:
             if req.duration_days_min is None:
                 record(ConstraintEvaluation(
@@ -966,10 +1007,11 @@ class CropFeasibilityEngine:
                     source=req.duration_days.source,
                 ))
 
-        # 10. Budget vs verified cultivation cost (INR) — NEVER treat missing cost as 0
+        # 10. Budget vs verified cultivation cost (INR) — evaluated when budget constraint is configured;
+        # NEVER forces unconfigured optional budget on FEASIBLE, and NEVER treats missing cost/budget as 0 when configured.
         resolved_cost_per_ha = cost_per_ha_inr
         cost_source_label = "Farmer / Caller Provided Cost" if cost_per_ha_inr is not None else None
-        if resolved_cost_per_ha is None and db is not None:
+        if budget_configured and resolved_cost_per_ha is None and db is not None:
             cost_res = self.cost_service.estimate_cost(
                 crop_name=crop.crop_name,
                 state=context["state"],
@@ -989,16 +1031,24 @@ class CropFeasibilityEngine:
                 resolved_cost_per_ha = float(cost_val)
                 cost_source_label = f"CultivationCostService ({cost_res.get('status')})"
 
-        if avail_budget_inr is None:
-            record_unknown("available_budget_inr", "Available working-capital budget (INR) is unknown.", unit=CanonicalUnit.INR.value)
-        if resolved_cost_per_ha is None:
-            record_unknown(
-                "cultivation_cost_per_ha_inr",
-                f"Verified per-hectare cultivation cost is unavailable for {crop.crop_name}; not assumed to be ₹0.",
-                unit=CanonicalUnit.INR_PER_HA.value,
-            )
+        if budget_configured:
+            if avail_budget_inr is None:
+                record_unknown(
+                    "available_budget_inr",
+                    "Budget constraint is enabled, but available working-capital budget (INR) is missing.",
+                    unit=CanonicalUnit.INR.value,
+                )
+            if resolved_cost_per_ha is None:
+                record_unknown(
+                    "cultivation_cost_per_ha_inr",
+                    f"Budget constraint is enabled, but verified per-hectare cultivation cost is unavailable for {crop.crop_name}; not assumed to be ₹0.",
+                    unit=CanonicalUnit.INR_PER_HA.value,
+                )
+        else:
+            if resolved_cost_per_ha is None:
+                missing_inputs.append("cultivation_cost_per_ha_inr")
 
-        if avail_budget_inr is not None and resolved_cost_per_ha is not None and resolved_cost_per_ha > 0:
+        if budget_configured and avail_budget_inr is not None and resolved_cost_per_ha is not None and resolved_cost_per_ha > 0:
             max_budget_area = round(avail_budget_inr / resolved_cost_per_ha, 4)
             min_budget_req = (hard_min_area_for_res * resolved_cost_per_ha) if hard_min_area_for_res else None
             if avail_budget_inr <= 0 or (min_budget_req is not None and avail_budget_inr < min_budget_req):
@@ -1045,29 +1095,34 @@ class CropFeasibilityEngine:
                 ))
 
         # 11. Determine final deterministic feasibility status
-        # Any missing material constraint (season, soil, pH, water balance, budget/cost, duration, seasonal climate)
-        # prevents returning an unqualified FEASIBLE verdict.
+        # Core agronomic + climate checks are always material; resource/budget/duration checks are
+        # material when configured/relevant, while unconfigured optional constraints never force missing-data penalties.
         material_unknown_names = {
             "growing_season",
             "soil_type",
             "soil_ph",
             "drainage",
             "irrigation_available",
-            "total_crop_water_demand_m3_per_ha",
-            "effective_rainfall_m3_per_ha",
-            "available_irrigation_water_m3",
             "seasonal_climate_temperature_c",
             "seasonal_climate_rainfall_mm",
-            "crop_duration_days",
-            "available_budget_inr",
-            "cultivation_cost_per_ha_inr",
         }
-        # Note: if crop requires NO irrigation (e.g. rainfed groundnut/tapioca) and irrigation_available=False,
-        # missing available_irrigation_water_m3 alone is not an irrigation constraint blocker if seasonal rainfall covers it.
+        if water_budget_configured:
+            material_unknown_names.update({
+                "total_crop_water_demand_m3_per_ha",
+                "effective_rainfall_m3_per_ha",
+                "available_irrigation_water_m3",
+            })
+        if duration_configured:
+            material_unknown_names.add("crop_duration_days")
+        if budget_configured:
+            material_unknown_names.update({
+                "available_budget_inr",
+                "cultivation_cost_per_ha_inr",
+            })
+
         active_material_unknowns = [
             u for u in unknowns if u.constraint_name in material_unknown_names
         ]
-        # Exclude volumetric demand/eff_rain unknowns ONLY if neither irrigation nor rainfed water balance is relevant? No, water balance is always material.
 
         dedup_missing = list(dict.fromkeys(missing_inputs))
         if hard_failures:
@@ -1097,6 +1152,8 @@ class CropFeasibilityEngine:
             conditional_requirements=conditionals,
             passed_constraints=passed,
             unknown_constraints=unknowns,
+            configured_constraints=configured_constraints,
+            optional_unconfigured_constraints=optional_unconfigured,
             missing_inputs=dedup_missing,
             reasons=reasons,
             suitability_score=suit_res.get("suitability_score"),

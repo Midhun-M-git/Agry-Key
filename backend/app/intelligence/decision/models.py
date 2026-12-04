@@ -379,7 +379,14 @@ class WaterAvailability(BaseModel):
 
     irrigation_available: ProvenanceObservation[bool]
     water_source: Optional[str] = None
-    available_water_m3: ProvenanceObservation[float]
+    water_budget_enforced: bool = False
+    available_water_m3: ProvenanceObservation[float] = Field(
+        default_factory=lambda: missing_observation(
+            unit=CanonicalUnit.CUBIC_METRE,
+            missing_status=MissingDataStatus.NOT_PROVIDED,
+            notes="Optional volumetric irrigation water cap (m3) not configured.",
+        )
+    )
     effective_rainfall_m3_per_ha: ProvenanceObservation[float] = Field(
         default_factory=lambda: missing_observation(
             unit=CanonicalUnit.CUBIC_METRE_PER_HA,
@@ -395,13 +402,28 @@ class WaterAvailability(BaseModel):
         )
     )
 
+    @property
+    def is_water_budget_configured(self) -> bool:
+        return self.water_budget_enforced or self.available_water_m3.is_available
+
 
 class BudgetConstraint(BaseModel):
-    """Canonical working-capital budget constraint in INR."""
+    """Canonical working-capital budget constraint in INR (optional unless configured/enforced)."""
 
     model_config = ConfigDict(frozen=True)
 
-    available_budget_inr: ProvenanceObservation[float]
+    enforced: bool = False
+    available_budget_inr: ProvenanceObservation[float] = Field(
+        default_factory=lambda: missing_observation(
+            unit=CanonicalUnit.INR,
+            missing_status=MissingDataStatus.NOT_PROVIDED,
+            notes="Working-capital budget limit (INR) not provided.",
+        )
+    )
+
+    @property
+    def is_configured(self) -> bool:
+        return self.enforced or self.available_budget_inr.is_available
 
     @model_validator(mode="after")
     def validate_non_negative_budget(self) -> "BudgetConstraint":
@@ -447,7 +469,7 @@ class FarmProfileSpec(BaseModel):
     max_duration_days: Optional[int] = Field(default=None, gt=0, le=1825)
     land: LandAvailability
     water: WaterAvailability
-    budget: BudgetConstraint
+    budget: Optional[BudgetConstraint] = None
     risk_preference: FarmerRiskPreference = Field(default_factory=FarmerRiskPreference)
 
     soil_type: Optional[str] = None
@@ -498,6 +520,8 @@ class CropFeasibilityResult(BaseModel):
     conditional_requirements: List[ConstraintEvaluation] = Field(default_factory=list)
     passed_constraints: List[ConstraintEvaluation] = Field(default_factory=list)
     unknown_constraints: List[ConstraintEvaluation] = Field(default_factory=list)
+    configured_constraints: List[str] = Field(default_factory=list)
+    optional_unconfigured_constraints: List[str] = Field(default_factory=list)
     missing_inputs: List[str] = Field(default_factory=list)
     reasons: List[str] = Field(default_factory=list)
     suitability_score: Optional[float] = None
