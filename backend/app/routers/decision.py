@@ -14,6 +14,7 @@ from app.schemas.decision import (
     AutoAlternativeCropItem,
     AutoDecisionRequest,
     AutoDecisionResponse,
+    BudgetPlanInput,
     ClimateObservationInput,
     ClimatePlanInput,
     DecisionPlanRequest,
@@ -151,6 +152,15 @@ async def auto_recommend_crops_endpoint(
         soil_info=soil_input,
         climate=ClimatePlanInput(current_weather=climate_input) if climate_input is not None else None,
         water=WaterPlanInput(irrigation_available=request.irrigation_available),
+        budget=(
+            BudgetPlanInput(
+                enforced=True,
+                available_budget=request.budget_inr,
+                budget_unit="INR",
+            )
+            if request.budget_inr is not None
+            else None
+        ),
         preferences=DecisionPreferencesInput(
             risk_preference=request.risk_preference,
             mcda_weights=profit_weights,
@@ -204,49 +214,59 @@ async def auto_recommend_crops_endpoint(
     mandis = loc_ctx["market"].get("mandis") or []
     market_avail = f"{len(mandis)} mandis ({', '.join(mandis[:2])})" if mandis else "No local mandi records cached"
 
-    alt_items: list[AutoAlternativeCropItem] = []
+    alt_items_with_sort: list[tuple[tuple, AutoAlternativeCropItem]] = []
     for item in ranked_items:
         crop_prof = agricultural_data_service.get_crop_profile(item.crop_id)
         yield_rng = item.risk_assessment.yield_range_t_ha or {}
-        exp_yield = yield_rng.get("mid") or yield_rng.get("expected")
+        exp_yield = yield_rng.get("expected") or yield_rng.get("mid")
         net_p = item.financial_summary.expected_net_return_inr
+        inv_req = item.financial_summary.cultivation_investment_inr
+        within_budget = (
+            request.budget_inr is None
+            or inv_req is None
+            or inv_req <= request.budget_inr
+        )
+        if not within_budget:
+            continue
         diff = (
             round(net_p - orig_net_profit, 2)
             if (net_p is not None and orig_net_profit is not None)
             else None
         )
-        alt_items.append(
-            AutoAlternativeCropItem(
-                crop_id=item.crop_id,
-                crop_name=item.crop_name,
-                suitability_status=item.feasibility_status.value,
-                expected_yield_t_ha=exp_yield,
-                expected_price_inr_per_tonne=item.financial_summary.expected_price_inr_per_tonne,
-                total_cultivation_cost_inr=item.financial_summary.total_costs_inr,
-                expected_net_profit_inr=net_p,
-                profit_difference_vs_original_inr=diff,
-                investment_requirement_inr=item.financial_summary.cultivation_investment_inr,
-                crop_duration_days=(
-                    getattr(crop_prof, "growing_duration_days", None)
-                    or getattr(crop_prof, "duration_days_max", None)
-                    or getattr(crop_prof, "max_duration_days", None)
-                ) if crop_prof else None,
-                market_availability=market_avail,
-                main_risks=list(item.risks)[:3],
-                confidence_level=item.evidence_quality,
-                data_quality=loc_ctx["market"].get("data_quality") or "UNAVAILABLE",
-                explanation=item.rank_explanation,
-            )
+        risk_safety = item.risk_assessment.risk_safety_score or 0.0
+        alt_obj = AutoAlternativeCropItem(
+            crop_id=item.crop_id,
+            crop_name=item.crop_name,
+            suitability_status=item.feasibility_status.value,
+            expected_yield_t_ha=exp_yield,
+            expected_price_inr_per_tonne=item.financial_summary.expected_price_inr_per_tonne,
+            total_cultivation_cost_inr=item.financial_summary.total_costs_inr,
+            expected_net_profit_inr=net_p,
+            profit_difference_vs_original_inr=diff,
+            investment_requirement_inr=inv_req,
+            crop_duration_days=(
+                getattr(crop_prof, "growing_duration_days", None)
+                or getattr(crop_prof, "duration_days_max", None)
+                or getattr(crop_prof, "max_duration_days", None)
+            ) if crop_prof else None,
+            market_availability=market_avail,
+            main_risks=list(item.risks)[:3],
+            confidence_level=item.evidence_quality,
+            data_quality=loc_ctx["market"].get("data_quality") or "UNAVAILABLE",
+            explanation=item.rank_explanation,
         )
+        sort_key = (
+            1 if item.recommendation_tier == "PRIMARY_RANKED" else 0,
+            net_p is not None,
+            round(net_p, -1) if net_p is not None else float("-inf"),
+            risk_safety,
+            net_p if net_p is not None else float("-inf"),
+        )
+        alt_items_with_sort.append((sort_key, alt_obj))
 
-    # Sort primarily by expected net profit descending, preserving agronomic feasibility
-    alt_items.sort(
-        key=lambda x: (
-            x.expected_net_profit_inr is not None,
-            x.expected_net_profit_inr if x.expected_net_profit_inr is not None else float("-inf"),
-        ),
-        reverse=True,
-    )
+    # Sort primarily by expected net profit descending, breaking close ties by risk safety
+    alt_items_with_sort.sort(key=lambda pair: pair[0], reverse=True)
+    alt_items = [pair[1] for pair in alt_items_with_sort]
 
     last_updated_candidates = [
         loc_ctx["weather"].get("last_updated_at"),

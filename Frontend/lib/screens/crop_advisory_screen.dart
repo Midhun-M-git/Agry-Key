@@ -653,6 +653,14 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 ],
               ),
             ],
+            if (_autoRecommendResult != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Original Crop: ${_autoRecommendResult!['original_crop_id'] ?? 'Not specified'}'
+                '${_autoRecommendResult!['original_crop_net_profit_inr'] != null ? ' (Est. Net Profit: ₹${_autoRecommendResult!['original_crop_net_profit_inr']})' : ''}',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ],
             if (lastUpdated != null) ...[
               const SizedBox(height: 4),
               Text('Last updated: $lastUpdated', style: const TextStyle(fontSize: 11, color: Colors.black54)),
@@ -666,6 +674,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               Builder(builder: (_) {
                 final item = raw as Map<String, dynamic>;
                 final diff = item['profit_difference_vs_original_inr'];
+                final risks = (item['main_risks'] as List<dynamic>?) ?? const [];
                 return Container(
                   margin: const EdgeInsets.only(top: 8),
                   padding: const EdgeInsets.all(10),
@@ -682,9 +691,10 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Net Profit: ₹${item['expected_net_profit_inr'] ?? 'N/A'}'
+                        'Est. Net Profit: ₹${item['expected_net_profit_inr'] ?? 'N/A'}'
                         '${diff != null ? ' (Diff vs original: ₹$diff)' : ''}'
                         ' | Cost: ₹${item['total_cultivation_cost_inr'] ?? 'N/A'}'
+                        ' | Investment: ₹${item['investment_requirement_inr'] ?? 'N/A'}'
                         ' | Yield: ${item['expected_yield_t_ha'] ?? 'N/A'} t/ha'
                         ' | Price: ₹${item['expected_price_inr_per_tonne'] ?? 'N/A'}/t',
                         style: const TextStyle(fontSize: 12),
@@ -694,12 +704,21 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                         'Duration: ${item['crop_duration_days'] ?? 'N/A'}d | Market: ${item['market_availability']} | Data: ${item['data_quality']}',
                         style: const TextStyle(fontSize: 11, color: Colors.black54),
                       ),
+                      if (risks.isNotEmpty)
+                        Text('Main risks: ${risks.join("; ")}', style: const TextStyle(fontSize: 11, color: Colors.deepOrange)),
                       if (item['explanation'] != null)
                         Text('${item['explanation']}', style: const TextStyle(fontSize: 11)),
                     ],
                   ),
                 );
               }),
+            if (_autoRecommendResult != null) ...[
+              const SizedBox(height: 6),
+              const Text(
+                'Note: Estimated profits and yields are scenario-based projections, not guaranteed returns.',
+                style: TextStyle(fontSize: 10, fontStyle: FontStyle.italic, color: Colors.black54),
+              ),
+            ],
           ],
         ),
       ),
