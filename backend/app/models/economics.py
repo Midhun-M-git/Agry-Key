@@ -15,7 +15,7 @@ Sources:
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from sqlalchemy import Boolean, Date, DateTime, Float, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, Date, DateTime, Float, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -47,7 +47,11 @@ class FuelPriceIndex(Base):
     district: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
     diesel_rate_per_liter: Mapped[float] = mapped_column(Float, nullable=False)
     petrol_rate_per_liter: Mapped[float] = mapped_column(Float, nullable=False)
+    effective_date: Mapped[date | None] = mapped_column(Date, index=True, nullable=True)
     official_source: Mapped[str] = mapped_column(String(100), default="PPAC Portal")
+    source_record_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    data_quality: Mapped[str] = mapped_column(String(24), default="HISTORICAL", index=True)
+    dedupe_key: Mapped[str | None] = mapped_column(String(128), unique=True, index=True, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
@@ -172,6 +176,7 @@ class CultivationCostRecord(Base):
     unit: Mapped[str] = mapped_column(String(32), nullable=False)
     state: Mapped[str] = mapped_column(String(60), index=True, nullable=False)
     district: Mapped[str] = mapped_column(String(60), index=True, nullable=False)
+    season: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
     effective_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
     source: Mapped[str] = mapped_column(String(150), nullable=False)
     data_quality: Mapped[str] = mapped_column(String(24), default="HISTORICAL", index=True)
@@ -218,5 +223,35 @@ class CropCost(Base):
     source_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
     last_updated: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class DistrictCropProduction(Base):
+    """Official government district-season-year crop area, production, and yield statistics."""
+    __tablename__ = "district_crop_productions"
+    __table_args__ = (
+        Index("ix_crop_prod_crop_dist_year", "crop_name", "district", "agricultural_year"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    state: Mapped[str] = mapped_column(String(60), index=True, nullable=False)
+    district: Mapped[str] = mapped_column(String(60), index=True, nullable=False)
+    crop_name: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
+    season: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    agricultural_year: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
+    cultivated_area_ha: Mapped[float] = mapped_column(Float, nullable=False)
+    production_tonnes: Mapped[float] = mapped_column(Float, nullable=False)
+    reported_yield_t_ha: Mapped[float | None] = mapped_column(Float, nullable=True)
+    calculated_yield_t_ha: Mapped[float] = mapped_column(Float, nullable=False)
+    yield_unit: Mapped[str] = mapped_column(String(32), default="tonnes/hectare", nullable=False)
+    official_source: Mapped[str] = mapped_column(String(150), index=True, nullable=False)
+    source_record_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    publication_date: Mapped[date | None] = mapped_column(Date, index=True, nullable=True)
+    data_quality: Mapped[str] = mapped_column(String(24), default="HISTORICAL", index=True, nullable=False)
+    validation_status: Mapped[str] = mapped_column(String(20), default="VALID", index=True, nullable=False)
+    validation_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dedupe_key: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

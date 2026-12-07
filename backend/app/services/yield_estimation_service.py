@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from app.intelligence.forecasting.yield_forecaster import yield_forecaster
 from app.services.agricultural_data_service import (
     AgriculturalDataService,
     CropAgronomicProfile,
@@ -193,6 +194,41 @@ class YieldEstimationService:
                 "max": round(exp_high * area_ha, 2),
             }
 
+        # Optional supervised ML yield prediction (only used if strictly validated > baseline)
+        ml_yield_pred: Dict[str, Any] = {
+            "status": "UNAVAILABLE",
+            "reason": "Database session not provided.",
+            "model_name": None,
+            "predicted_yield_t_ha": None,
+        }
+        yield_model_status = "DETERMINISTIC_BASELINE_FALLBACK"
+        if db is not None:
+            ml_yield_pred = yield_forecaster.predict_crop_yield(
+                db,
+                crop_name=profile.crop_name,
+                district=context["district"],
+                season=context.get("season"),
+                area_ha=area_ha,
+            )
+            if ml_yield_pred.get("status") == "ML_VALIDATED" and ml_yield_pred.get("predicted_yield_t_ha") is not None:
+                yield_model_status = "ML_VALIDATED"
+                exp_point = float(ml_yield_pred["predicted_yield_t_ha"])
+                interval = ml_yield_pred.get("prediction_interval")
+                if interval:
+                    exp_low = float(interval["min"])
+                    exp_high = float(interval["max"])
+                if area_ha is not None and area_ha > 0:
+                    total_prod = {
+                        "min": round(exp_low * area_ha, 2),
+                        "expected": round(exp_point * area_ha, 2),
+                        "max": round(exp_high * area_ha, 2),
+                    }
+                evidence_sources.append({
+                    "source_id": "ml_yield_forecaster",
+                    "name": f"Supervised Yield Model ({ml_yield_pred.get('model_version')})",
+                    "url": "",
+                })
+
         # Yield confidence accounts for BOTH input evidence availability AND baseline data sufficiency
         suit_conf = suitability["confidence_level"]
         if profile.yield_data_sufficiency == "PARTIAL":
@@ -238,6 +274,8 @@ class YieldEstimationService:
             "adjustment_factors": adjustment_factors,
             "combined_adjustment_multiplier": clamped_mult,
             "confidence_level": confidence,
+            "yield_model_status": yield_model_status,
+            "ml_yield_prediction": ml_yield_pred,
             "evidence_sources": evidence_sources,
             "missing_inputs": suitability["missing_inputs"],
             "limiting_factors": limiting_factors,

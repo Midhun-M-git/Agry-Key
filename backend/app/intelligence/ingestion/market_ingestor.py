@@ -724,5 +724,34 @@ class MarketIngestor:
             )
         )
 
+    def ingest_historical_csv(
+        self,
+        db: Session,
+        csv_path: str,
+        source_name: str = "AGMARKNET Historical Export",
+    ) -> IngestionRun:
+        """Ingests historical AGMARKNET/official market CSV rows with arrival quantities preserved."""
+        import csv
+
+        with open(csv_path, "r", encoding="utf-8-sig") as fp:
+            reader = csv.DictReader(fp)
+            rows: List[Dict[str, Any]] = []
+            for row in reader:
+                mapped = self.fetcher.adapter.map_record(
+                    row,
+                    fetched_at=datetime.now(timezone.utc),
+                    resource_id="historical_csv",
+                )
+                mapped["official_source"] = row.get("official_source") or source_name
+                mapped["is_live"] = False
+                mapped["data_quality"] = DataQuality.HISTORICAL.value
+                rows.append(mapped)
+        return self.ingest_records(
+            db,
+            rows,
+            job_name="market_historical_csv_ingestion",
+            resource_id="historical_csv",
+        )
+
 
 market_ingestor = MarketIngestor()

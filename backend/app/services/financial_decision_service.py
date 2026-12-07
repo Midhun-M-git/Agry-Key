@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.evaluation.model_metrics import compute_forecast_metrics
 from app.intelligence.forecasting.price_forecaster import price_forecaster_service
+from app.intelligence.ingestion.fuel_ingestor import calculate_transport_cost, fuel_ingestor
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.models.economics import MarketPriceTrend
 from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
@@ -463,6 +464,11 @@ class FinancialDecisionService:
         allow_scale_of_finance_estimates: bool = False,
         preferred_market: Optional[str] = None,
         mandi_distance_km: Optional[float] = None,
+        vehicle_efficiency_km_per_litre: Optional[float] = None,
+        vehicle_capacity_tonnes: Optional[float] = None,
+        tolls_inr: float = 0.0,
+        driver_charges_inr: float = 0.0,
+        loading_unloading_inr: float = 0.0,
         farmer_price_per_unit: Optional[float] = None,
         farmer_price_unit: str = "quintal",
         marketable_yield_pct: Optional[float] = None,
@@ -693,20 +699,49 @@ class FinancialDecisionService:
                 "inside cultivation expenses and excluded from additional selling expenses to avoid double-counting."
             )
         elif mandi_distance_km is not None and total_prod_tonnes_dict is not None:
-            # Compute post-harvest freight strictly on marketable quintals only if transport wasn't in cultivation costs
-            marketable_qtl = convert_tonnes_to_price_unit(
-                Decimal(str(total_prod_tonnes_dict["expected"])) * (mkt_pct / Decimal("100")),
-                "quintal",
-            )
-            if marketable_qtl is not None and marketable_qtl > 0:
-                freight = FinancialCropOptimizer.calculate_freight_cost(
-                    Decimal(str(mandi_distance_km)), marketable_qtl
+            # Compute post-harvest freight strictly on marketable tonnes only if transport wasn't in cultivation costs
+            marketable_tonnes = Decimal(str(total_prod_tonnes_dict["expected"])) * (mkt_pct / Decimal("100"))
+            fuel_row = fuel_ingestor.get_latest_diesel_rate(db, norm_state, norm_district) if db is not None else None
+            used_fuel_model = False
+            if (
+                fuel_row is not None
+                and fuel_row.diesel_rate_per_liter > 0
+                and vehicle_efficiency_km_per_litre is not None
+                and vehicle_capacity_tonnes is not None
+                and marketable_tonnes > 0
+            ):
+                tc = calculate_transport_cost(
+                    one_way_distance_km=float(mandi_distance_km),
+                    diesel_price_inr_per_litre=float(fuel_row.diesel_rate_per_liter),
+                    quantity_tonnes=float(marketable_tonnes),
+                    cultivated_area_ha=float(resolved_ha),
+                    vehicle_efficiency_km_per_litre=vehicle_efficiency_km_per_litre,
+                    vehicle_capacity_tonnes=vehicle_capacity_tonnes,
+                    tolls_inr=tolls_inr,
+                    driver_charges_inr=driver_charges_inr,
+                    loading_unloading_inr=loading_unloading_inr,
                 )
-                freight_cost = Decimal(str(freight["total_freight_cost"]))
-                selling_exp_dec += freight_cost
-                selling_exp_notes.append(
-                    f"Post-harvest mandi freight ({mandi_distance_km} km on {float(marketable_qtl):.2f} Q marketable): ₹{float(freight_cost):,.2f}"
-                )
+                if tc["status"] == "ESTIMATED" and tc["total_transport_cost_inr"] is not None:
+                    freight_cost = Decimal(str(tc["total_transport_cost_inr"]))
+                    selling_exp_dec += freight_cost
+                    selling_exp_notes.append(
+                        f"Post-harvest fuel-indexed transport ({mandi_distance_km} km, "
+                        f"{float(marketable_tonnes):.2f} t, {tc['number_of_trips']} trip(s), "
+                        f"diesel ₹{fuel_row.diesel_rate_per_liter:.2f}/L): ₹{float(freight_cost):,.2f}"
+                    )
+                    used_fuel_model = True
+
+            if not used_fuel_model:
+                marketable_qtl = convert_tonnes_to_price_unit(marketable_tonnes, "quintal")
+                if marketable_qtl is not None and marketable_qtl > 0:
+                    freight = FinancialCropOptimizer.calculate_freight_cost(
+                        Decimal(str(mandi_distance_km)), marketable_qtl
+                    )
+                    freight_cost = Decimal(str(freight["total_freight_cost"]))
+                    selling_exp_dec += freight_cost
+                    selling_exp_notes.append(
+                        f"Post-harvest mandi freight ({mandi_distance_km} km on {float(marketable_qtl):.2f} Q marketable): ₹{float(freight_cost):,.2f}"
+                    )
 
         cult_inv_dec = (
             Decimal(str(cost_res["total_investment_inr"]))
@@ -892,6 +927,11 @@ class FinancialDecisionService:
         allow_scale_of_finance_estimates: bool = False,
         preferred_market: Optional[str] = None,
         mandi_distance_km: Optional[float] = None,
+        vehicle_efficiency_km_per_litre: Optional[float] = None,
+        vehicle_capacity_tonnes: Optional[float] = None,
+        tolls_inr: float = 0.0,
+        driver_charges_inr: float = 0.0,
+        loading_unloading_inr: float = 0.0,
         farmer_prices_by_crop: Optional[Dict[str, Dict[str, Any]]] = None,
         marketable_yield_pct: Optional[float] = None,
         additional_selling_cost_inr: float = 0.0,

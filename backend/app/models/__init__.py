@@ -15,10 +15,11 @@ from app.models.economics import (
     CultivationCostRecord,
     CropSuitability,
     CropCost,
+    DistrictCropProduction,
 )
 from app.models.ingestion import IngestionCheckpoint, IngestionRun, DataQualityReport
 from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
-from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard
+from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard, SoilSpatialEstimate
 from app.models.blockchain import (
     OfficialFertilizerMRP,
     VerifiedProduceStock,
@@ -61,6 +62,7 @@ __all__ = [
     "CultivationCostRecord",
     "CropSuitability",
     "CropCost",
+    "DistrictCropProduction",
     "IngestionCheckpoint",
     "IngestionRun",
     "DataQualityReport",
@@ -68,6 +70,7 @@ __all__ = [
     "PriceForecastHistory",
     "DistrictSoilSurvey",
     "FarmerSoilHealthCard",
+    "SoilSpatialEstimate",
     "OfficialFertilizerMRP",
     "VerifiedProduceStock",
     "BlockchainLedgerBlock",

@@ -348,6 +348,9 @@ def validate_cost_record(raw: Dict[str, Any]) -> ValidationResult:
     if dq not in {q.value for q in DataQuality}:
         dq = DataQuality.HISTORICAL.value
 
+    raw_season = normalize_market_name(raw.get("season"))
+    season = raw_season.upper() if raw_season else None
+
     status = ValidationStatus.FLAGGED if flag_reasons else ValidationStatus.VALID
     normalized = {
         "crop": crop,
@@ -356,6 +359,7 @@ def validate_cost_record(raw: Dict[str, Any]) -> ValidationResult:
         "unit": unit,
         "state": state or "Unknown",
         "district": district,
+        "season": season,
         "effective_date": eff_date,
         "source": source,
         "data_quality": dq,

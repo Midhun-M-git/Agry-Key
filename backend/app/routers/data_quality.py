@@ -10,8 +10,14 @@ from app.core.database import get_db
 from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.ingestion.dataset_adapters import FUTURE_DATASET_ADAPTERS, redact_secrets
 from app.models.climate import WeatherObservation
-from app.models.economics import CultivationCostRecord, MarketPriceTrend
+from app.models.economics import (
+    CultivationCostRecord,
+    DistrictCropProduction,
+    FuelPriceIndex,
+    MarketPriceTrend,
+)
 from app.models.ingestion import IngestionCheckpoint, IngestionRun
+from app.models.soil import FarmerSoilHealthCard, SoilSpatialEstimate
 from app.services.agmarknet_fetcher import agmarknet_fetcher
 
 router = APIRouter(prefix="/data-quality", tags=["Data Quality"])
@@ -111,6 +117,16 @@ def build_data_quality_status(db: Session) -> Dict[str, Any]:
             "market_prices": _dataset_summary(db, MarketPriceTrend, "observation_date"),
             "weather_observations": _dataset_summary(db, WeatherObservation, "observation_date"),
             "cultivation_costs": _dataset_summary(db, CultivationCostRecord, "effective_date"),
+            "crop_productions": _dataset_summary(db, DistrictCropProduction, "publication_date"),
+            "soil_spatial_estimates": _dataset_summary(db, SoilSpatialEstimate, "fetched_at"),
+            "fuel_prices": {
+                "data_quality": DataQuality.HISTORICAL.value if db.query(FuelPriceIndex).count() > 0 else DataQuality.UNAVAILABLE.value,
+                "total_records": db.query(FuelPriceIndex).count(),
+            },
+            "farmer_soil_health_cards": {
+                "data_quality": DataQuality.FARMER_PROVIDED.value if db.query(FarmerSoilHealthCard).count() > 0 else DataQuality.UNAVAILABLE.value,
+                "total_records": db.query(FarmerSoilHealthCard).count(),
+            },
         },
         "checkpoints": [
             {

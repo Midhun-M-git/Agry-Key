@@ -169,15 +169,12 @@ def build_cost_dedupe_key(
     district: str,
     effective_date: date,
     source: str,
+    season: Optional[str] = None,
 ) -> str:
-    return _sha256_key(
-        crop,
-        cost_category,
-        unit,
-        district,
-        effective_date.isoformat(),
-        source,
-    )
+    parts = [crop, cost_category, unit, district, effective_date.isoformat(), source]
+    if season:
+        parts.append(season)
+    return _sha256_key(*parts)
 
 
 def compute_market_data_quality(

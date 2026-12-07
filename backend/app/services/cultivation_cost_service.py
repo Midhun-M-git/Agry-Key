@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from app.intelligence.constants import DataQuality, ValidationStatus
+from app.intelligence.ingestion.fuel_ingestor import calculate_transport_cost, fuel_ingestor
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.models.economics import CropCost, CultivationCostRecord, TransportCostIndex
 from app.services.agricultural_data_service import agricultural_data_service
@@ -368,6 +369,7 @@ class CultivationCostService:
         crop_names: List[str],
         state: str,
         district: str,
+        season: Optional[str] = None,
     ) -> Dict[str, Dict[str, Any]]:
         """Loads verified category benchmarks from CultivationCostRecord and CropCost tables."""
         benchmarks: Dict[str, Dict[str, Any]] = {}
@@ -386,9 +388,28 @@ class CultivationCostService:
             .all()
         )
         lower_names = {n.lower() for n in crop_names if n}
+        target_season = season.strip().upper() if season else None
+        # Sort so exact season matches come before season-agnostic (None); skip mismatched seasons
+        def _season_rank(r: CultivationCostRecord) -> Optional[int]:
+            r_season = r.season.strip().upper() if r.season else None
+            if target_season:
+                if r_season == target_season:
+                    return 0
+                if r_season is None:
+                    return 1
+                return None
+            return 0 if r_season is None else 1
+
+        ranked_rows: List[Tuple[int, CultivationCostRecord]] = []
         for r in rows:
             if r.crop.strip().lower() not in lower_names:
                 continue
+            rank = _season_rank(r)
+            if rank is not None:
+                ranked_rows.append((rank, r))
+        ranked_rows.sort(key=lambda item: item[0])
+
+        for _, r in ranked_rows:
             std_cat = normalize_cost_category(r.cost_category)
             if not std_cat or std_cat in benchmarks:
                 continue
@@ -406,6 +427,7 @@ class CultivationCostService:
                     "publication_date": r.effective_date.isoformat() if r.effective_date else None,
                     "geographic_applicability": f"{r.district}, {r.state}",
                     "crop": r.crop,
+                    "season": r.season,
                     "cost_category": std_cat,
                     "unit": r.unit,
                     "reference_period": r.effective_date.isoformat() if r.effective_date else "Recorded observation",
@@ -473,6 +495,12 @@ class CultivationCostService:
         farmer_costs: Optional[List[Dict[str, Any]]] = None,
         mandi_distance_km: Optional[float] = None,
         expected_yield_t_ha: Optional[float] = None,
+        vehicle_efficiency_km_per_litre: Optional[float] = None,
+        vehicle_capacity_tonnes: Optional[float] = None,
+        tolls_inr: float = 0.0,
+        driver_charges_inr: float = 0.0,
+        loading_unloading_inr: float = 0.0,
+        season: Optional[str] = None,
         allow_scale_of_finance_estimates: bool = False,
         scale_variant_multiplier: float = 1.0,
         db: Optional[Session] = None,
@@ -534,7 +562,7 @@ class CultivationCostService:
                 f"Supported categories: {', '.join(COST_CATEGORIES)}"
             )
 
-        db_benchmarks = self._load_db_category_benchmarks(db, lookup_names, norm_state, norm_district)
+        db_benchmarks = self._load_db_category_benchmarks(db, lookup_names, norm_state, norm_district, season=season)
 
         # Optional DB TransportCostIndex or Freight Model estimate for 'transportation' when yield known
         freight_estimate: Optional[Dict[str, Any]] = None
@@ -573,12 +601,56 @@ class CultivationCostService:
                         },
                     }
             if "transportation" not in db_benchmarks and mandi_distance_km is not None:
-                freight_res = FinancialCropOptimizer.calculate_freight_cost(
-                    Decimal(str(mandi_distance_km)), quintals_per_acre
-                )
-                f_per_acre = Decimal(str(freight_res["total_freight_cost"]))
-                f_per_acre, f_per_ha = convert_to_per_acre_and_ha(f_per_acre, "INR/acre")
-                freight_estimate = {
+                fuel_row = fuel_ingestor.get_latest_diesel_rate(db, norm_state, norm_district) if db is not None else None
+                eff_area_ha = float(ha_dec) if (ha_dec is not None and ha_dec > 0) else 1.0
+                if (
+                    fuel_row is not None
+                    and fuel_row.diesel_rate_per_liter > 0
+                    and vehicle_efficiency_km_per_litre is not None
+                    and vehicle_capacity_tonnes is not None
+                ):
+                    tc = calculate_transport_cost(
+                        one_way_distance_km=float(mandi_distance_km),
+                        diesel_price_inr_per_litre=float(fuel_row.diesel_rate_per_liter),
+                        predicted_yield_t_per_ha=float(expected_yield_t_ha),
+                        cultivated_area_ha=eff_area_ha,
+                        vehicle_efficiency_km_per_litre=vehicle_efficiency_km_per_litre,
+                        vehicle_capacity_tonnes=vehicle_capacity_tonnes,
+                        tolls_inr=tolls_inr,
+                        driver_charges_inr=driver_charges_inr,
+                        loading_unloading_inr=loading_unloading_inr,
+                    )
+                    if tc["status"] == "ESTIMATED" and tc["transport_cost_per_ha_inr"] is not None:
+                        f_per_ha = Decimal(str(tc["transport_cost_per_ha_inr"]))
+                        f_per_acre, f_per_ha = convert_to_per_acre_and_ha(f_per_ha, "INR/hectare")
+                        freight_estimate = {
+                            "category": "transportation",
+                            "label": COST_CATEGORY_LABELS["transportation"],
+                            "per_acre_inr": f_per_acre,
+                            "per_hectare_inr": f_per_ha,
+                            "provenance_type": "ESTIMATED_BENCHMARK",
+                            "metadata": {
+                                "source": (
+                                    f"{fuel_row.official_source} (Diesel INR {fuel_row.diesel_rate_per_liter:.2f}/L, "
+                                    f"{mandi_distance_km} km, {tc['number_of_trips']} trip(s))"
+                                ),
+                                "publication_date": fuel_row.effective_date.isoformat() if fuel_row.effective_date else None,
+                                "geographic_applicability": f"{norm_district}, {norm_state}",
+                                "crop": resolved_crop_name,
+                                "cost_category": "transportation",
+                                "unit": "INR/hectare",
+                                "reference_period": "Per crop cycle",
+                                "data_quality": DataQuality.ESTIMATED.value,
+                                "transport_details": tc,
+                            },
+                        }
+                if freight_estimate is None:
+                    freight_res = FinancialCropOptimizer.calculate_freight_cost(
+                        Decimal(str(mandi_distance_km)), quintals_per_acre
+                    )
+                    f_per_acre = Decimal(str(freight_res["total_freight_cost"]))
+                    f_per_acre, f_per_ha = convert_to_per_acre_and_ha(f_per_acre, "INR/acre")
+                    freight_estimate = {
                     "category": "transportation",
                     "label": COST_CATEGORY_LABELS["transportation"],
                     "per_acre_inr": f_per_acre,
@@ -759,6 +831,39 @@ class CultivationCostService:
                 "(set allow_scale_of_finance_estimates=true or supply category costs for itemized totals)."
             )
 
+        # Structured crop-by-cost-category matrix (INR/ha) keeping transport separately identifiable
+        matrix_cultivation_rows: List[Dict[str, Any]] = []
+        cult_ha_dec = Decimal("0.00")
+        transport_ha_dec: Optional[Decimal] = None
+        for row in expense_breakdown:
+            if row["status"] == "MISSING" or row["cost_per_hectare_inr"] is None:
+                continue
+            amt_ha = Decimal(str(row["cost_per_hectare_inr"]))
+            if row["category"] == "transportation":
+                transport_ha_dec = amt_ha
+                continue
+            cult_ha_dec += amt_ha
+            meta = row.get("metadata") or {}
+            matrix_cultivation_rows.append({
+                "crop": resolved_crop_name,
+                "district": norm_district,
+                "season": season or "UNSPECIFIED",
+                "cost_category": row["category"],
+                "amount": float(amt_ha),
+                "unit": "INR/ha",
+                "effective_date": meta.get("publication_date"),
+                "source": meta.get("source"),
+                "status": row["status"],
+            })
+
+        total_cult_ha_out = float(_round_money(cult_ha_dec)) if matrix_cultivation_rows else None
+        total_trans_ha_out = float(_round_money(transport_ha_dec)) if transport_ha_dec is not None else None
+        total_combined_ha_out = (
+            float(_round_money(cult_ha_dec + (transport_ha_dec or Decimal("0.00"))))
+            if matrix_cultivation_rows or transport_ha_dec is not None
+            else None
+        )
+
         return {
             "crop_name": resolved_crop_name,
             "crop_id": crop_id,
@@ -770,6 +875,16 @@ class CultivationCostService:
                 "hectares": float(ha_dec.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)) if ha_dec is not None else None,
             },
             "expense_breakdown": expense_breakdown,
+            "cost_matrix": {
+                "crop": resolved_crop_name,
+                "district": norm_district,
+                "season": season or "UNSPECIFIED",
+                "unit": "INR/ha",
+                "cultivation_categories": matrix_cultivation_rows,
+                "total_cultivation_cost_per_ha": total_cult_ha_out,
+                "transport_cost_per_ha": total_trans_ha_out,
+                "total_cost_per_ha": total_combined_ha_out,
+            },
             "farmer_provided_costs": farmer_provided_costs,
             "official_benchmark_costs": official_benchmark_costs,
             "estimated_costs": estimated_costs,

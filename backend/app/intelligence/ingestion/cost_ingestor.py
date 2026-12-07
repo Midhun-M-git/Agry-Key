@@ -54,6 +54,7 @@ class CostIngestor:
                     district=norm["district"],
                     effective_date=norm["effective_date"],
                     source=norm["source"],
+                    season=norm.get("season"),
                 )
                 if dedupe_key in seen_keys:
                     skipped_dup += 1
@@ -80,6 +81,7 @@ class CostIngestor:
                         unit=norm["unit"],
                         state=norm["state"],
                         district=norm["district"],
+                        season=norm.get("season"),
                         effective_date=norm["effective_date"],
                         source=norm["source"],
                         data_quality=norm["data_quality"],

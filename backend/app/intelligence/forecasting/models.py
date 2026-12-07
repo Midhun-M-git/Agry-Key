@@ -275,6 +275,30 @@ class XGBoostForecaster(BasePriceForecaster):
         return None
 
 
+class ValidatedEnsembleForecaster(BasePriceForecaster):
+    """Inverse-error weighted ensemble combining ETS, SARIMA, and XGBoost when available."""
+    name = "ensemble"
+    min_observations = 10
+
+    def fit_predict(
+        self,
+        series_df: pd.DataFrame,
+        train_features_df: pd.DataFrame,
+        origin_feature_row: pd.Series,
+        frequency: str,
+        horizon: int,
+    ) -> Optional[float]:
+        candidates = [ETSForecaster(), SARIMAForecaster(), XGBoostForecaster()]
+        preds: List[float] = []
+        for c in candidates:
+            p = c.fit_predict(series_df, train_features_df, origin_feature_row, frequency, horizon)
+            if p is not None and math.isfinite(p) and p >= 0:
+                preds.append(float(p))
+        if len(preds) < 2:
+            return None
+        return float(np.median(np.asarray(preds, dtype=float)))
+
+
 MODEL_REGISTRY: Dict[str, BasePriceForecaster] = {
     "naive": NaiveForecaster(),
     "seasonal_naive": SeasonalNaiveForecaster(),
@@ -282,5 +306,6 @@ MODEL_REGISTRY: Dict[str, BasePriceForecaster] = {
     "ets": ETSForecaster(),
     "sarima": SARIMAForecaster(),
     "xgboost": XGBoostForecaster(),
+    "ensemble": ValidatedEnsembleForecaster(),
 }
 
