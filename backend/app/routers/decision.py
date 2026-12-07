@@ -215,19 +215,21 @@ async def auto_recommend_crops_endpoint(
     market_avail = f"{len(mandis)} mandis ({', '.join(mandis[:2])})" if mandis else "No local mandi records cached"
 
     alt_items_with_sort: list[tuple[tuple, AutoAlternativeCropItem]] = []
+    budget_excluded_unknown: list[str] = []
     for item in ranked_items:
+        if item.feasibility_status.value == "INFEASIBLE":
+            continue
         crop_prof = agricultural_data_service.get_crop_profile(item.crop_id)
         yield_rng = item.risk_assessment.yield_range_t_ha or {}
         exp_yield = yield_rng.get("expected") or yield_rng.get("mid")
         net_p = item.financial_summary.expected_net_return_inr
         inv_req = item.financial_summary.cultivation_investment_inr
-        within_budget = (
-            request.budget_inr is None
-            or inv_req is None
-            or inv_req <= request.budget_inr
-        )
-        if not within_budget:
-            continue
+        if request.budget_inr is not None:
+            if inv_req is None:
+                budget_excluded_unknown.append(item.crop_name)
+                continue
+            if inv_req > request.budget_inr:
+                continue
         diff = (
             round(net_p - orig_net_profit, 2)
             if (net_p is not None and orig_net_profit is not None)
@@ -274,6 +276,14 @@ async def auto_recommend_crops_endpoint(
     ]
     last_updated = max((t for t in last_updated_candidates if t), default=datetime.now(timezone.utc).isoformat())
 
+    extra_warnings = list(loc_ctx["stale_warnings"])
+    if budget_excluded_unknown:
+        extra_warnings.append(
+            "Excluded from budget-qualified recommendations due to unknown investment requirement: "
+            + ", ".join(budget_excluded_unknown)
+            + "."
+        )
+
     return AutoDecisionResponse(
         location_context=resolved_loc,
         data_collection_status={
@@ -302,6 +312,6 @@ async def auto_recommend_crops_endpoint(
         original_crop_net_profit_inr=orig_net_profit,
         recommended_alternatives=alt_items,
         decision_plan=plan_resp,
-        stale_warnings=loc_ctx["stale_warnings"],
+        stale_warnings=extra_warnings,
         last_updated_at=last_updated,
     )

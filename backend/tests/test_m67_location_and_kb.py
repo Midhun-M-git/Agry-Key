@@ -431,7 +431,7 @@ def test_profitability_math_and_ranking_scenarios(db_session):
         client = TestClient(app)
         token = create_access_token(subject=str(user.id))
 
-        # Scenario 1 & 3: Budget cap = 80,000 INR excludes high-cost Banana (~180,000 INR) while keeping Paddy (~45,000 INR)
+        # Case 1 (within budget), Case 2 (above budget), Case 3 (unknown investment excluded under budget)
         res = client.post(
             "/api/v1/decision/auto-recommend",
             headers={"Authorization": f"Bearer {token}"},
@@ -452,7 +452,37 @@ def test_profitability_math_and_ranking_scenarios(db_session):
         body = res.json()
         crop_ids = [c["crop_id"] for c in body["recommended_alternatives"]]
         assert "paddy" in crop_ids
-        assert "banana" not in crop_ids, [(c["crop_id"], c["investment_requirement_inr"]) for c in body["recommended_alternatives"]]
+        assert "banana" not in crop_ids
+        assert "ginger" not in crop_ids
+        assert any("unknown investment requirement" in w.lower() for w in body["stale_warnings"])
+
+        # Case 4 (no budget supplied): preserves existing behaviour & ranks known profits ahead of None
+        res_unbounded = client.post(
+            "/api/v1/decision/auto-recommend",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "latitude": 9.85,
+                "longitude": 76.97,
+                "district": "Idukki",
+                "state": "Kerala",
+                "original_crop": "paddy",
+                "season": "KHARIF",
+                "farm_area": 2.47105,
+                "area_unit": "acres",
+                "irrigation_available": True,
+            },
+        )
+        assert res_unbounded.status_code == 200, res_unbounded.text
+        unbounded_body = res_unbounded.json()
+        unbounded_ids = [c["crop_id"] for c in unbounded_body["recommended_alternatives"]]
+        assert "paddy" in unbounded_ids and "banana" in unbounded_ids
+        seen_none_profit = False
+        for item in unbounded_body["recommended_alternatives"]:
+            assert item["suitability_status"] != "INFEASIBLE"
+            if item["expected_net_profit_inr"] is None:
+                seen_none_profit = True
+            else:
+                assert not seen_none_profit
 
         # Verify numerical math on ranked crops in decision_plan: revenue - total_costs == net_return
         for rc in body["decision_plan"]["ranking"]["primary_ranked_crops"]:

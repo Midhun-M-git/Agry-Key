@@ -653,6 +653,13 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 ],
               ),
             ],
+            if (_autoRecommendResult != null && alts.isEmpty) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'No budget-qualified or data-complete crop alternatives matched your current constraints.',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+            ],
             if (_autoRecommendResult != null) ...[
               const SizedBox(height: 6),
               Text(
@@ -691,12 +698,12 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Est. Net Profit: ₹${item['expected_net_profit_inr'] ?? 'N/A'}'
+                        'Est. Net Profit: ${item['expected_net_profit_inr'] != null ? '₹${item['expected_net_profit_inr']}' : 'N/A'}'
                         '${diff != null ? ' (Diff vs original: ₹$diff)' : ''}'
-                        ' | Cost: ₹${item['total_cultivation_cost_inr'] ?? 'N/A'}'
-                        ' | Investment: ₹${item['investment_requirement_inr'] ?? 'N/A'}'
+                        ' | Cost: ${item['total_cultivation_cost_inr'] != null ? '₹${item['total_cultivation_cost_inr']}' : 'N/A'}'
+                        ' | Investment: ${item['investment_requirement_inr'] != null ? '₹${item['investment_requirement_inr']}' : 'N/A'}'
                         ' | Yield: ${item['expected_yield_t_ha'] ?? 'N/A'} t/ha'
-                        ' | Price: ₹${item['expected_price_inr_per_tonne'] ?? 'N/A'}/t',
+                        ' | Price: ${item['expected_price_inr_per_tonne'] != null ? '₹${item['expected_price_inr_per_tonne']}/t' : 'N/A'}',
                         style: const TextStyle(fontSize: 12),
                       ),
                       const SizedBox(height: 2),
@@ -712,6 +719,13 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   ),
                 );
               }),
+            if (_autoRecommendResult != null && alts.isEmpty) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'No budget-qualified or data-complete crop alternatives matched your current constraints.',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+            ],
             if (_autoRecommendResult != null) ...[
               const SizedBox(height: 6),
               const Text(
