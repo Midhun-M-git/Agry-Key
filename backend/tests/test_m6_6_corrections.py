@@ -22,18 +22,31 @@ from app.services.yield_estimation_service import yield_estimation_service
 @pytest.fixture()
 def db():
     session = SessionLocal()
+    existing = session.query(User).filter(User.phone_number == "+919900112233").first()
+    if existing:
+        p_ids = [p.id for p in session.query(FarmerProfile.id).filter(FarmerProfile.user_id == existing.id).all()]
+        if p_ids:
+            session.query(FarmerSoilHealthCard).filter(FarmerSoilHealthCard.farmer_profile_id.in_(p_ids)).delete(synchronize_session=False)
+        session.query(FarmerProfile).filter(FarmerProfile.user_id == existing.id).delete(synchronize_session=False)
+        session.delete(existing)
+        session.commit()
     try:
         yield session
     finally:
+        session.rollback()
+        u = session.query(User).filter(User.phone_number == "+919900112233").first()
+        if u:
+            p_ids = [p.id for p in session.query(FarmerProfile.id).filter(FarmerProfile.user_id == u.id).all()]
+            if p_ids:
+                session.query(FarmerSoilHealthCard).filter(FarmerSoilHealthCard.farmer_profile_id.in_(p_ids)).delete(synchronize_session=False)
+            session.query(FarmerProfile).filter(FarmerProfile.user_id == u.id).delete(synchronize_session=False)
+            session.delete(u)
         session.query(SoilSpatialEstimate).delete()
-        session.query(FarmerSoilHealthCard).delete()
         session.query(DistrictCropProduction).delete()
         session.query(CultivationCostRecord).delete()
         session.query(FuelPriceIndex).delete()
         session.query(DataQualityReport).delete()
         session.query(IngestionRun).delete()
-        session.query(FarmerProfile).delete()
-        session.query(User).delete()
         session.commit()
         session.close()
 

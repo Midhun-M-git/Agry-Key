@@ -10,23 +10,34 @@ from app.intelligence.ingestion.production_ingestor import production_ingestor
 from app.intelligence.ingestion.soil_ingestor import SoilIngestor
 from app.models.economics import DistrictCropProduction, FuelPriceIndex
 from app.models.ingestion import DataQualityReport, IngestionRun
-from app.models.soil import SoilSpatialEstimate
+from app.models.soil import FarmerSoilHealthCard, SoilSpatialEstimate
 from app.models.user import FarmerProfile, User
 
 
 @pytest.fixture()
 def db_session():
     db = SessionLocal()
+    existing = db.query(User).filter(User.phone_number == "+919999888877").first()
+    if existing:
+        db.query(FarmerSoilHealthCard).filter(FarmerSoilHealthCard.farmer_profile_id.in_(
+            db.query(FarmerProfile.id).filter(FarmerProfile.user_id == existing.id)
+        )).delete(synchronize_session=False)
+        db.query(FarmerProfile).filter(FarmerProfile.user_id == existing.id).delete(synchronize_session=False)
+        db.delete(existing)
+        db.commit()
     try:
         yield db
     finally:
+        db.rollback()
         db.query(SoilSpatialEstimate).delete()
         db.query(DistrictCropProduction).delete()
         db.query(FuelPriceIndex).delete()
         db.query(DataQualityReport).delete()
         db.query(IngestionRun).delete()
-        db.query(FarmerProfile).delete()
-        db.query(User).delete()
+        u = db.query(User).filter(User.phone_number == "+919999888877").first()
+        if u:
+            db.query(FarmerProfile).filter(FarmerProfile.user_id == u.id).delete(synchronize_session=False)
+            db.delete(u)
         db.commit()
         db.close()
 
