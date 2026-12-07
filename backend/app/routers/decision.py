@@ -94,11 +94,36 @@ async def auto_recommend_crops_endpoint(
         district=request.district or profile.district,
         sub_district=request.sub_district or profile.sub_district,
         village=request.village or profile.village,
+        geo_type=request.geo_type,
         location_source=request.location_source,
         farmer_profile=profile,
         allow_remote_soil=request.allow_remote_soil,
     )
     resolved_loc = loc_ctx["location"]
+    geo_res_dict = loc_ctx.get("geo_resolution") or {}
+    geo_status = str(resolved_loc.get("geo_resolution_status") or "UNRESOLVED")
+    geo_candidates = list(geo_res_dict.get("candidates") or [])
+
+    if geo_status == "AMBIGUOUS":
+        ambiguity_msg = (
+            geo_res_dict.get("reason")
+            or "Location matches multiple administrative entities. Please select the exact locality before planning."
+        )
+        return AutoDecisionResponse(
+            location_context=resolved_loc,
+            geo_resolution_status="AMBIGUOUS",
+            geo_candidates=geo_candidates,
+            data_collection_status={
+                "weather": {"status": "DEFERRED_AMBIGUOUS_LOCATION"},
+                "soil": {"status": "DEFERRED_AMBIGUOUS_LOCATION"},
+                "market": {"status": "DEFERRED_AMBIGUOUS_LOCATION"},
+            },
+            recommended_alternatives=[],
+            decision_plan=None,
+            stale_warnings=[ambiguity_msg],
+            last_updated_at=datetime.now(timezone.utc).isoformat(),
+        )
+
     eff_state = resolved_loc.get("state") or profile.state or "Kerala"
     eff_district = resolved_loc.get("district") or profile.district or "Palakkad"
 
@@ -146,6 +171,13 @@ async def auto_recommend_crops_endpoint(
         state=eff_state,
         district=eff_district,
         taluk=resolved_loc.get("sub_district"),
+        geo_id=resolved_loc.get("geo_id"),
+        geo_type=resolved_loc.get("geo_type"),
+        village=resolved_loc.get("village"),
+        panchayat=resolved_loc.get("panchayat"),
+        block=resolved_loc.get("block"),
+        geo_resolution_status=geo_status,
+        geo_match_method=resolved_loc.get("geo_match_method"),
         farm_area=eff_area,
         area_unit=eff_unit,
         season=request.season,
@@ -286,6 +318,8 @@ async def auto_recommend_crops_endpoint(
 
     return AutoDecisionResponse(
         location_context=resolved_loc,
+        geo_resolution_status=geo_status,
+        geo_candidates=geo_candidates,
         data_collection_status={
             "weather": {
                 "status": weather_ctx["status"],

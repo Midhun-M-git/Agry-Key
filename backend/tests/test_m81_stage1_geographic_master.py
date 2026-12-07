@@ -180,14 +180,81 @@ def test_alembic_upgrade_and_downgrade_e4f5a6b7c8d9(tmp_path, monkeypatch):
     cfg.set_main_option("sqlalchemy.url", db_url)
 
     command.upgrade(cfg, "e4f5a6b7c8d9")
-    from sqlalchemy import create_engine
+    from sqlalchemy import create_engine, text
 
     eng = create_engine(db_url)
     assert "geographic_locations" in inspect(eng).get_table_names()
+    with eng.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM geographic_locations")).scalar() == 8
 
     command.downgrade(cfg, "d3e4f5a6b7c8")
     assert "geographic_locations" not in inspect(eng).get_table_names()
 
     command.upgrade(cfg, "e4f5a6b7c8d9")
     assert "geographic_locations" in inspect(eng).get_table_names()
+    with eng.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM geographic_locations")).scalar() == 8
     eng.dispose()
+
+
+def test_b1_b2_b3_idempotent_seed_propagation_and_ambiguity_gate(db_session):
+    from fastapi.testclient import TestClient
+    from app.core.database import get_db
+    from app.core.security import create_access_token
+    from app.main import app
+    from app.models.user import FarmerProfile, User, UserRole
+
+    # B1: Repeated seeding is idempotent (0 new inserts, still 8 rows)
+    assert ensure_pilot_geographies_seeded(db_session) == 0
+    assert db_session.query(GeographicLocation).count() == 8
+
+    u = User(phone_number="+919876500888", full_name="Checkpoint 1 Farmer", role=UserRole.FARMER, is_active=True)
+    db_session.add(u)
+    db_session.flush()
+    prof = FarmerProfile(user_id=u.id, state="Kerala", district="Palakkad", village="Nalleppilly")
+    db_session.add(prof)
+    db_session.commit()
+
+    def _ov():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _ov
+    try:
+        client = TestClient(app)
+        tok = create_access_token(subject=str(u.id))
+
+        # B2: geo_id, geo_type, village, panchayat, block propagate into decision_plan.farm_context
+        res = client.post(
+            "/api/v1/decision/auto-recommend",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"village": "Nalleppilly", "district": "Palakkad", "state": "Kerala", "farm_area": 1.0, "area_unit": "acres"},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["geo_resolution_status"] == "RESOLVED"
+        fc = body["decision_plan"]["farm_context"]
+        assert fc["geo_id"] == "IN-KL-PKD-GP-221620"
+        assert fc["geo_type"] == "GRAMA_PANCHAYAT"
+        assert fc["panchayat"] == "Nallepilly Grama Panchayat"
+        assert fc["block"] == "Chittur Block Panchayat"
+        assert fc["village"] == "Nalleppilly"
+
+        # B3: Ambiguous 'Chittur' blocks district fallback and returns candidates
+        amb = client.post(
+            "/api/v1/decision/auto-recommend",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"village": "Chittur", "district": "Palakkad", "state": "Kerala", "farm_area": 1.0, "area_unit": "acres"},
+        )
+        assert amb.status_code == 200, amb.text
+        amb_body = amb.json()
+        assert amb_body["geo_resolution_status"] == "AMBIGUOUS"
+        assert amb_body["decision_plan"] is None
+        assert amb_body["recommended_alternatives"] == []
+        assert {c["geo_id"] for c in amb_body["geo_candidates"]} == {"IN-KL-PKD-BLK-6049", "IN-KL-PKD-MUN-252178"}
+    finally:
+        app.dependency_overrides.clear()
+        p_del = db_session.query(FarmerProfile).filter(FarmerProfile.user_id == u.id).first()
+        if p_del:
+            db_session.delete(p_del)
+        db_session.delete(u)
+        db_session.commit()

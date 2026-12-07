@@ -463,7 +463,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     TTSService.speak(msg);
   }
 
-  Future<void> _runAutoLocationRecommend() async {
+  Future<void> _runAutoLocationRecommend({String? overrideGeoType}) async {
     if (!mounted) return;
     setState(() {
       _isAutoRecommending = true;
@@ -499,6 +499,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
         subDistrict: loc?.subDistrict ?? farm?.subDistrict,
         district: useDistrict,
         state: useState,
+        geoType: overrideGeoType,
         locationSource: loc?.source ?? 'SAVED_FARM_PROFILE',
         originalCrop: AppState.mainCrop.isNotEmpty ? AppState.mainCrop : null,
         season: _selectedSeason,
@@ -605,6 +606,8 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     final staleWarnings = (_autoRecommendResult?['stale_warnings'] as List<dynamic>?) ?? const [];
     final dataStatus = _autoRecommendResult?['data_collection_status'] as Map<String, dynamic>?;
     final lastUpdated = _autoRecommendResult?['last_updated_at']?.toString();
+    final geoStatus = _autoRecommendResult?['geo_resolution_status']?.toString();
+    final geoCandidates = (_autoRecommendResult?['geo_candidates'] as List<dynamic>?) ?? const [];
 
     return Card(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -677,6 +680,29 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 padding: const EdgeInsets.only(top: 4),
                 child: Text('Warning: $w', style: const TextStyle(fontSize: 11, color: Colors.orange)),
               ),
+            if (geoStatus == 'AMBIGUOUS' && geoCandidates.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Multiple administrative localities match this name. Please select your exact locality:',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.deepOrange),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final rawCand in geoCandidates)
+                    ActionChip(
+                      label: Text('${(rawCand as Map<String, dynamic>)['official_name']} (${rawCand['geo_type']})'),
+                      onPressed: _isAutoRecommending
+                          ? null
+                          : () => _runAutoLocationRecommend(
+                                overrideGeoType: rawCand['geo_type']?.toString(),
+                              ),
+                    ),
+                ],
+              ),
+            ],
             for (final raw in alts.take(3))
               Builder(builder: (_) {
                 final item = raw as Map<String, dynamic>;

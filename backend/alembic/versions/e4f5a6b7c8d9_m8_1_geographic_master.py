@@ -50,6 +50,61 @@ def upgrade() -> None:
     op.create_index("ix_geo_state_district_type", "geographic_locations", ["state", "district", "geo_type"], unique=False)
     op.create_index("ix_geo_normalized_type", "geographic_locations", ["normalized_name", "geo_type"], unique=False)
 
+    # Controlled, idempotent seed of the 8 verified Palakkad pilot geographic nodes
+    from datetime import datetime, timezone
+    from alembic import context as alembic_context
+    from app.services.geographic_master_service import (
+        VERIFIED_PALAKKAD_PILOT_GEOGRAPHIES,
+        ensure_pilot_geographies_seeded,
+        normalize_geo_name,
+    )
+
+    if alembic_context.is_offline_mode():
+        import json
+
+        now = datetime.now(timezone.utc)
+        geo_table = sa.table(
+            "geographic_locations",
+            sa.column("geo_id", sa.String(length=64)),
+            sa.column("official_name", sa.String(length=120)),
+            sa.column("normalized_name", sa.String(length=120)),
+            sa.column("aliases", sa.Text()),
+            sa.column("geo_type", sa.String(length=32)),
+            sa.column("parent_geo_id", sa.String(length=64)),
+            sa.column("official_admin_code", sa.String(length=64)),
+            sa.column("state", sa.String(length=60)),
+            sa.column("district", sa.String(length=60)),
+            sa.column("centroid_lat", sa.Float()),
+            sa.column("centroid_lon", sa.Float()),
+            sa.column("boundary_geojson", sa.Text()),
+            sa.column("boundary_source", sa.String(length=160)),
+            sa.column("boundary_verified", sa.Boolean()),
+            sa.column("verification_status", sa.String(length=32)),
+            sa.column("source_reference", sa.String(length=255)),
+            sa.column("created_at", sa.DateTime(timezone=True)),
+            sa.column("updated_at", sa.DateTime(timezone=True)),
+        )
+        op.bulk_insert(
+            geo_table,
+            [
+                {
+                    **rec,
+                    "aliases": json.dumps(rec["aliases"]),
+                    "boundary_geojson": json.dumps(rec["boundary_geojson"]) if rec["boundary_geojson"] is not None else None,
+                    "normalized_name": normalize_geo_name(rec["official_name"]),
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                for rec in VERIFIED_PALAKKAD_PILOT_GEOGRAPHIES
+            ],
+        )
+    else:
+        from sqlalchemy.orm import Session
+
+        seed_session = Session(bind=op.get_bind())
+        ensure_pilot_geographies_seeded(seed_session)
+        seed_session.flush()
+
 
 def downgrade() -> None:
     op.drop_index("ix_geo_normalized_type", table_name="geographic_locations")

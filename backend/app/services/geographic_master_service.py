@@ -277,12 +277,26 @@ def _node_from_row(row: Any) -> GeographicNodeSummary:
 
 
 def ensure_pilot_geographies_seeded(db: Session) -> int:
-    """Idempotently seed verified Palakkad pilot geographic nodes into a database session."""
-    existing_ids = {r[0] for r in db.query(GeographicLocation.geo_id).all()}
+    """Idempotently seed or refresh verified Palakkad pilot geographic nodes in parent-first order."""
+    existing_by_id = {
+        r.geo_id: r for r in db.query(GeographicLocation).all()
+    }
     inserted = 0
     now = datetime.now(timezone.utc)
     for rec in VERIFIED_PALAKKAD_PILOT_GEOGRAPHIES:
-        if rec["geo_id"] in existing_ids:
+        existing = existing_by_id.get(rec["geo_id"])
+        if existing is not None:
+            existing.official_name = rec["official_name"]
+            existing.normalized_name = normalize_geo_name(rec["official_name"])
+            existing.aliases = list(rec["aliases"])
+            existing.geo_type = rec["geo_type"]
+            existing.parent_geo_id = rec["parent_geo_id"]
+            existing.official_admin_code = rec["official_admin_code"]
+            existing.state = rec["state"]
+            existing.district = rec["district"]
+            existing.verification_status = rec["verification_status"]
+            existing.source_reference = rec["source_reference"]
+            existing.updated_at = now
             continue
         db.add(
             GeographicLocation(
@@ -307,8 +321,7 @@ def ensure_pilot_geographies_seeded(db: Session) -> int:
             )
         )
         inserted += 1
-    if inserted:
-        db.flush()
+    db.flush()
     return inserted
 
 
@@ -328,9 +341,7 @@ class GeographicMasterService:
     @staticmethod
     def _load_nodes(db: Optional[Session]) -> List[Any]:
         if db is not None:
-            rows = db.query(GeographicLocation).all()
-            if rows:
-                return rows
+            return db.query(GeographicLocation).all()
         return list(VERIFIED_PALAKKAD_PILOT_GEOGRAPHIES)
 
     @staticmethod

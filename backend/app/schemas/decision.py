@@ -406,6 +406,13 @@ class DecisionPlanRequest(BaseModel):
     state: str = Field(default="Kerala", min_length=1, max_length=80)
     district: str = Field(default="Palakkad", min_length=1, max_length=80)
     taluk: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    geo_id: Optional[str] = Field(default=None, max_length=64)
+    geo_type: Optional[str] = Field(default=None, max_length=32)
+    village: Optional[str] = Field(default=None, max_length=80)
+    panchayat: Optional[str] = Field(default=None, max_length=120)
+    block: Optional[str] = Field(default=None, max_length=120)
+    geo_resolution_status: Optional[str] = Field(default=None, max_length=32)
+    geo_match_method: Optional[str] = Field(default=None, max_length=40)
     season: Optional[str] = Field(default=None, min_length=1, max_length=40)
     planting_month: Optional[int] = Field(default=None, ge=1, le=12)
     max_duration_days: Optional[int] = Field(default=None, gt=0, le=1825)
@@ -546,6 +553,13 @@ class FarmContextSummary(BaseModel):
     state: str
     district: str
     taluk: Optional[str] = None
+    geo_id: Optional[str] = None
+    geo_type: Optional[str] = None
+    village: Optional[str] = None
+    panchayat: Optional[str] = None
+    block: Optional[str] = None
+    geo_resolution_status: Optional[str] = None
+    geo_match_method: Optional[str] = None
     season: Optional[str] = None
     planting_month: Optional[int] = None
     max_duration_days: Optional[int] = None
@@ -595,6 +609,7 @@ class AutoDecisionRequest(BaseModel):
     sub_district: Optional[str] = None
     district: Optional[str] = None
     state: Optional[str] = None
+    geo_type: Optional[str] = None
     location_source: str = "GPS"
     original_crop: Optional[str] = None
     season: Optional[str] = None
@@ -634,10 +649,12 @@ class AutoDecisionResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     location_context: Dict[str, Any]
+    geo_resolution_status: str = "UNRESOLVED"
+    geo_candidates: List[Dict[str, Any]] = Field(default_factory=list)
     data_collection_status: Dict[str, Any]
     original_crop_id: Optional[str] = None
     original_crop_net_profit_inr: Optional[float] = None
     recommended_alternatives: List[AutoAlternativeCropItem] = Field(default_factory=list)
-    decision_plan: DecisionPlanResponse
+    decision_plan: Optional[DecisionPlanResponse] = None
     stale_warnings: List[str] = Field(default_factory=list)
     last_updated_at: Optional[str] = None

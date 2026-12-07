@@ -240,6 +240,7 @@ def resolve_location_agricultural_context(
     district: Optional[str] = None,
     sub_district: Optional[str] = None,
     village: Optional[str] = None,
+    geo_type: Optional[str] = None,
     location_source: str = "GPS",
     farmer_profile: Optional[FarmerProfile] = None,
     allow_remote_soil: bool = False,
@@ -252,6 +253,7 @@ def resolve_location_agricultural_context(
     geo_resolution = geographic_master_service.resolve_location(
         db,
         locality_name=village or sub_district,
+        geo_type=geo_type,
         district=resolved_district or None,
         state=resolved_state or None,
         latitude=latitude if is_valid_coordinates(latitude, longitude) else None,
@@ -353,6 +355,7 @@ def resolve_location_agricultural_context(
             "block": resolved_block,
             "panchayat": resolved_panchayat,
             "geo_id": geo_resolution.location.geo_id if geo_resolution.location else None,
+            "geo_type": geo_resolution.location.geo_type if geo_resolution.location else None,
             "geo_resolution_status": geo_resolution.status,
             "geo_match_method": geo_resolution.match_method,
             "district": resolved_district or None,
