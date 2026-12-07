@@ -17,7 +17,7 @@ config = context.config
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # add your model's MetaData object here
 # for 'autogenerate' support
@@ -68,10 +68,23 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
-    In this scenario we need to create an Engine
-    and associate a connection with the context.
-
+    If a caller (such as scripts/docker_start.py holding a PostgreSQL advisory
+    lock) provides `config.attributes["connection"]`, run migrations directly on
+    that shared connection so session-level locks remain intact for the entire
+    migration lifecycle.
     """
+    shared_connection = config.attributes.get("connection")
+    if shared_connection is not None:
+        context.configure(
+            connection=shared_connection,
+            target_metadata=target_metadata,
+            render_as_batch=True,
+        )
+
+        with context.begin_transaction():
+            context.run_migrations()
+        return
+
     ssl_args = build_ssl_connect_args(
         db_url,
         is_deployed=settings.is_deployed,
