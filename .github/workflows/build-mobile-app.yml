@@ -90,7 +90,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "Building explicit Play release variant..."
+          echo "Building explicit Play release variant (APK + AAB)..."
           flutter build apk --release --flavor play --android-skip-build-dependency-validation --dart-define=DISTRIBUTION=play
 
           PLAY_APK="build/app/outputs/flutter-apk/app-play-release.apk"
@@ -99,6 +99,15 @@ jobs:
             exit 1
           fi
           echo "Play release APK successfully generated: $(ls -lh "$PLAY_APK")"
+
+          flutter build appbundle --release --flavor play --android-skip-build-dependency-validation --dart-define=DISTRIBUTION=play
+
+          PLAY_AAB="build/app/outputs/bundle/playRelease/app-play-release.aab"
+          if [ ! -s "$PLAY_AAB" ]; then
+            echo "ERROR: Expected Play release AAB does not exist or is empty at: $PLAY_AAB"
+            exit 1
+          fi
+          echo "Play release AAB successfully generated: $(ls -lh "$PLAY_AAB")"
 
           # Locate and verify apkanalyzer from Android SDK
           if ! command -v apkanalyzer &> /dev/null; then
@@ -170,6 +179,13 @@ jobs:
         with:
           name: AgriKey-Android-Release-APK
           path: release-assets/
+          retention-days: 30
+
+      - name: Upload Play AAB as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgriKey-Android-Play-AAB
+          path: Frontend/build/app/outputs/bundle/playRelease/app-play-release.aab
           retention-days: 30
 
       - name: Automatically Publish to GitHub Releases
