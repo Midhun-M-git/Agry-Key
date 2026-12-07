@@ -192,19 +192,28 @@ def load_market_series(
 
 
 def load_weather_series_for_district(db: Session, district: str) -> pd.DataFrame:
-    """Loads valid historical weather observations for causal feature joining."""
+    """Loads valid historical (non-forecast) weather observations for causal feature joining."""
     norm_dist = normalize_district_name(district)
     rows = (
         db.query(WeatherObservation)
         .filter(
             WeatherObservation.district.ilike(norm_dist),
+            WeatherObservation.observation_type == "HISTORICAL_DAILY",
             WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
         )
         .order_by(WeatherObservation.observation_date.asc())
         .all()
     )
     if not rows:
-        return pd.DataFrame(columns=["observation_date", "rainfall_mm", "temp_mean_c", "et0_evapotranspiration_mm"])
+        return pd.DataFrame(
+            columns=[
+                "observation_date",
+                "rainfall_mm",
+                "temp_mean_c",
+                "et0_evapotranspiration_mm",
+                "soil_moisture_0_to_7cm",
+            ]
+        )
 
     df = pd.DataFrame([
         {
@@ -212,6 +221,7 @@ def load_weather_series_for_district(db: Session, district: str) -> pd.DataFrame
             "rainfall_mm": float(r.rainfall_mm) if r.rainfall_mm is not None else np.nan,
             "temp_mean_c": float(r.temp_mean_c) if r.temp_mean_c is not None else np.nan,
             "et0_evapotranspiration_mm": float(r.et0_evapotranspiration_mm) if r.et0_evapotranspiration_mm is not None else np.nan,
+            "soil_moisture_0_to_7cm": float(r.soil_moisture_0_to_7cm) if r.soil_moisture_0_to_7cm is not None else np.nan,
         }
         for r in rows
     ])
@@ -269,21 +279,61 @@ def build_causal_features(
     feat["kerala_season_code"] = [_kerala_season_code(m) for m in t_months]
     feat["origin_year"] = [od.year for od in feat["origin_date"]]
 
-    # Strictly causal historical weather features (window ending at origin period end, <= origin_date)
+    # Strictly causal historical weather features (windows ending at origin_date, <= origin_date)
     if weather_df is not None and not weather_df.empty:
         w = weather_df.copy()
         w["observation_date"] = pd.to_datetime(w["observation_date"])
-        rain_30, temp_30, et0_30 = [], [], []
+        rain_7, rain_30, rain_60, rain_90 = [], [], [], []
+        dry_30, temp_30, temp_anom_30, et0_30, balance_30, sm_14 = [], [], [], [], [], []
         for od in feat["origin_date"]:
             end_ts = pd.Timestamp(od)
-            start_ts = end_ts - pd.Timedelta(days=30)
-            sub = w[(w["observation_date"] > start_ts) & (w["observation_date"] <= end_ts)]
-            rain_30.append(float(sub["rainfall_mm"].sum()) if not sub.empty and sub["rainfall_mm"].notna().any() else np.nan)
-            temp_30.append(float(sub["temp_mean_c"].mean()) if not sub.empty and sub["temp_mean_c"].notna().any() else np.nan)
-            et0_30.append(float(sub["et0_evapotranspiration_mm"].mean()) if not sub.empty and sub["et0_evapotranspiration_mm"].notna().any() else np.nan)
+            sub7 = w[(w["observation_date"] > end_ts - pd.Timedelta(days=7)) & (w["observation_date"] <= end_ts)]
+            sub14 = w[(w["observation_date"] > end_ts - pd.Timedelta(days=14)) & (w["observation_date"] <= end_ts)]
+            sub30 = w[(w["observation_date"] > end_ts - pd.Timedelta(days=30)) & (w["observation_date"] <= end_ts)]
+            sub60 = w[(w["observation_date"] > end_ts - pd.Timedelta(days=60)) & (w["observation_date"] <= end_ts)]
+            sub90 = w[(w["observation_date"] > end_ts - pd.Timedelta(days=90)) & (w["observation_date"] <= end_ts)]
+            prior_all = w[w["observation_date"] <= end_ts]
+
+            r7 = float(sub7["rainfall_mm"].sum()) if not sub7.empty and sub7["rainfall_mm"].notna().any() else np.nan
+            r30 = float(sub30["rainfall_mm"].sum()) if not sub30.empty and sub30["rainfall_mm"].notna().any() else np.nan
+            r60 = float(sub60["rainfall_mm"].sum()) if not sub60.empty and sub60["rainfall_mm"].notna().any() else np.nan
+            r90 = float(sub90["rainfall_mm"].sum()) if not sub90.empty and sub90["rainfall_mm"].notna().any() else np.nan
+
+            d30 = float((sub30["rainfall_mm"].dropna() < 2.5).sum()) if not sub30.empty and sub30["rainfall_mm"].notna().any() else np.nan
+            t30 = float(sub30["temp_mean_c"].mean()) if not sub30.empty and sub30["temp_mean_c"].notna().any() else np.nan
+            t_base = float(prior_all["temp_mean_c"].mean()) if not prior_all.empty and prior_all["temp_mean_c"].notna().any() else np.nan
+            t_anom = (t30 - t_base) if (not math.isnan(t30) and not math.isnan(t_base)) else np.nan
+
+            e30_mean = float(sub30["et0_evapotranspiration_mm"].mean()) if not sub30.empty and sub30["et0_evapotranspiration_mm"].notna().any() else np.nan
+            e30_sum = float(sub30["et0_evapotranspiration_mm"].sum()) if not sub30.empty and sub30["et0_evapotranspiration_mm"].notna().any() else np.nan
+            bal30 = (r30 - e30_sum) if (not math.isnan(r30) and not math.isnan(e30_sum)) else np.nan
+
+            if "soil_moisture_0_to_7cm" in sub14.columns and sub14["soil_moisture_0_to_7cm"].notna().any():
+                sm_val = float(sub14["soil_moisture_0_to_7cm"].mean())
+            else:
+                sm_val = np.nan
+
+            rain_7.append(r7)
+            rain_30.append(r30)
+            rain_60.append(r60)
+            rain_90.append(r90)
+            dry_30.append(d30)
+            temp_30.append(t30)
+            temp_anom_30.append(t_anom)
+            et0_30.append(e30_mean)
+            balance_30.append(bal30)
+            sm_14.append(sm_val)
+
+        feat["weather_rain_sum_7d"] = rain_7
         feat["weather_rain_sum_30d"] = rain_30
+        feat["weather_rain_sum_60d"] = rain_60
+        feat["weather_rain_sum_90d"] = rain_90
+        feat["weather_dry_spell_days_30d"] = dry_30
         feat["weather_temp_mean_30d"] = temp_30
+        feat["weather_temp_anomaly_30d"] = temp_anom_30
         feat["weather_et0_mean_30d"] = et0_30
+        feat["weather_rain_et0_balance_30d"] = balance_30
+        feat["weather_soil_moisture_mean_14d"] = sm_14
 
     # Target at t+h (explicitly aligned; never used as an input feature)
     feat["target_price"] = prices.shift(-horizon)
@@ -314,8 +364,15 @@ FEATURE_COLUMNS_BASE: List[str] = [
 ]
 
 WEATHER_FEATURE_COLUMNS: List[str] = [
+    "weather_rain_sum_7d",
     "weather_rain_sum_30d",
+    "weather_rain_sum_60d",
+    "weather_rain_sum_90d",
+    "weather_dry_spell_days_30d",
     "weather_temp_mean_30d",
+    "weather_temp_anomaly_30d",
     "weather_et0_mean_30d",
+    "weather_rain_et0_balance_30d",
+    "weather_soil_moisture_mean_14d",
 ]
 

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.intelligence.forecasting.price_forecaster import price_forecaster_service
+from app.intelligence.forecasting.yield_forecaster import yield_forecaster
 from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
 from app.models.user import User, UserRole
 from app.routers.auth import get_current_user
@@ -184,4 +185,37 @@ def run_model_backtest(
         horizon=req.horizon,
         candidate_models=req.candidate_models,
     )
+
+
+@router.get("/forecast")
+def get_market_price_forecast(
+    commodity: str = Query(..., min_length=1),
+    district: str = Query(..., min_length=1),
+    market: Optional[str] = Query(default=None),
+    frequency: str = Query(default="daily"),
+    horizon: int = Query(default=7, ge=1, le=30),
+    allow_validated_candidate: bool = Query(default=True),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Generates a calibrated market price forecast (e.g. 7/14/30 days) or returns unavailable."""
+    return price_forecaster_service.forecast_harvest_price(
+        db=db,
+        commodity=commodity,
+        district=district,
+        market=market,
+        frequency=frequency,
+        horizon=horizon,
+        allow_validated_candidate=allow_validated_candidate,
+        persist_history=False,
+    )
+
+
+@router.get("/yield-evaluate")
+def evaluate_yield_models_endpoint(
+    crop: str = Query(..., min_length=1),
+    district: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """Evaluates supervised yield regression candidates against rolling-mean baseline."""
+    return yield_forecaster.evaluate_yield_models(db=db, crop_name=crop, district=district)
 

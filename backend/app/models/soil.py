@@ -8,7 +8,7 @@ Supports:
 
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -61,3 +61,39 @@ class FarmerSoilHealthCard(Base):
 
     testing_lab_name: Mapped[str] = mapped_column(String(100), nullable=False)
     issue_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SoilSpatialEstimate(Base):
+    """Spatial soil property estimates (e.g., SoilGrids v2.0 250m raster) cached by coordinate & depth.
+
+    Strictly separated from FarmerSoilHealthCard (laboratory) and DistrictSoilSurvey (ground survey).
+    """
+    __tablename__ = "soil_spatial_estimates"
+    __table_args__ = (
+        Index("ix_soil_spatial_lat_lon_depth", "latitude", "longitude", "depth_cm"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    state: Mapped[Optional[str]] = mapped_column(String(60), index=True, nullable=True)
+    district: Mapped[Optional[str]] = mapped_column(String(60), index=True, nullable=True)
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    depth_cm: Mapped[str] = mapped_column(String(20), default="0-5cm", nullable=False)
+
+    ph_level: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    organic_carbon_percent: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    nitrogen_kg_per_hectare: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    total_nitrogen_cg_per_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    total_nitrogen_unit: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    clay_percent: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sand_percent: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    soil_texture: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+
+    official_source: Mapped[str] = mapped_column(String(100), default="SoilGrids v2.0", nullable=False)
+    spatial_resolution: Mapped[str] = mapped_column(String(32), default="250m", nullable=False)
+    data_quality: Mapped[str] = mapped_column(String(24), default="ESTIMATED", index=True, nullable=False)
+    validation_status: Mapped[str] = mapped_column(String(20), default="VALID", index=True, nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )

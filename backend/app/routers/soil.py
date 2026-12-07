@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.regions import district_registry
+from app.intelligence.ingestion.soil_ingestor import soil_ingestor
 from app.models.farm import AgriculturalPlot
 from app.models.soil import FarmerSoilHealthCard
 from app.models.user import FarmerProfile, User, UserRole
@@ -219,3 +220,33 @@ def upload_soil_survey(
         "district": req.district,
         "taluks_count": len(req.panchayaths_and_taluks),
     }
+
+
+@router.get("/resolve")
+def resolve_farmer_soil_with_provenance(
+    plot_id: Optional[int] = Query(default=None),
+    allow_remote_soilgrids: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Resolves soil properties for the authenticated farmer's own farm profile using strict priority:
+      FarmerSoilHealthCard -> DistrictSoilSurvey / Regional Registry -> SoilGrids v2.0 -> INSUFFICIENT_DATA.
+    Never allows client-supplied farmer_profile_id.
+    """
+    profile = db.query(FarmerProfile).filter(FarmerProfile.user_id == current_user.id).first()
+    if not profile:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Farmer profile not found for current user.",
+        )
+    return soil_ingestor.resolve_soil_with_provenance(
+        db,
+        farmer_profile_id=profile.id,
+        plot_id=plot_id,
+        state=profile.state,
+        district=profile.district,
+        latitude=profile.latitude,
+        longitude=profile.longitude,
+        allow_remote_soilgrids=allow_remote_soilgrids,
+    )

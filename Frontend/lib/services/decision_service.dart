@@ -40,6 +40,25 @@ class DecisionService {
     );
     return DecisionPlanResponse.fromJson(json);
   }
+
+  /// Fetches live dataset coverage, freshness, and provenance status (M6.4).
+  Future<Map<String, dynamic>> getDataQualityStatus() async {
+    return ApiService.requestJson(
+      method: 'GET',
+      endpoint: '/api/v1/data-quality/status',
+      timeout: ApiService.defaultTimeout,
+    );
+  }
+
+  /// Resolves authenticated farmer's soil properties and provenance (SHC -> Survey -> SoilGrids).
+  Future<Map<String, dynamic>> getResolvedSoilProvenance({int? plotId}) async {
+    final query = plotId != null ? '?plot_id=$plotId' : '';
+    return ApiService.requestJson(
+      method: 'GET',
+      endpoint: '/api/v1/soil/resolve$query',
+      timeout: ApiService.defaultTimeout,
+    );
+  }
 }
 
 final decisionServiceProvider = Provider<DecisionService>((ref) {

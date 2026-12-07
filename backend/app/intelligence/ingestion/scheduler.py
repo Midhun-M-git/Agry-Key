@@ -8,9 +8,10 @@ from typing import Any, Dict, List, Optional
 
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.intelligence.constants import DataQuality, ValidationStatus
+from app.intelligence.constants import DISTRICT_CENTROIDS, DataQuality, ValidationStatus
 from app.intelligence.ingestion.cost_ingestor import cost_ingestor
 from app.intelligence.ingestion.market_ingestor import market_ingestor
+from app.intelligence.ingestion.soil_ingestor import soil_ingestor
 from app.intelligence.ingestion.weather_ingestor import weather_ingestor
 from app.models.economics import MarketPriceTrend
 from app.models.ingestion import DataQualityReport, IngestionRun
@@ -104,20 +105,78 @@ class DataIngestionScheduler:
         finally:
             db.close()
 
+    def run_forecast_weather_job(self, forecast_days: int = 7) -> List[Dict[str, Any]]:
+        db = SessionLocal()
+        results = []
+        try:
+            for district in self._priority_districts():
+                run = weather_ingestor.ingest_forecast_for_district(db, district=district, forecast_days=forecast_days)
+                results.append({"district": district, "status": run.status, "inserted": run.records_inserted})
+        finally:
+            db.close()
+        return results
+
+    def run_soil_spatial_job(self) -> List[Dict[str, Any]]:
+        db = SessionLocal()
+        results = []
+        try:
+            for district in self._priority_districts():
+                if district not in DISTRICT_CENTROIDS:
+                    continue
+                state, lat, lng = DISTRICT_CENTROIDS[district]
+                row = soil_ingestor.get_or_fetch_soilgrids(
+                    db, latitude=lat, longitude=lng, state=state, district=district, allow_remote=True
+                )
+                results.append({"district": district, "cached": row is not None})
+        finally:
+            db.close()
+        return results
+
+    def check_freshness_and_drift(self) -> Dict[str, Any]:
+        """Logs stale datasets and reconciles matured forecasts for drift detection."""
+        from app.services.financial_decision_service import reconcile_and_evaluate_forecasts
+
+        db = SessionLocal()
+        try:
+            stale_count = (
+                db.query(MarketPriceTrend)
+                .filter(MarketPriceTrend.data_quality == DataQuality.STALE.value)
+                .count()
+            )
+            recon = reconcile_and_evaluate_forecasts(db, persist_actuals=True)
+            drift_alert = False
+            metrics = recon.get("metrics") or {}
+            if recon.get("sufficient_evidence") and metrics.get("mape") is not None and metrics["mape"] > 25.0:
+                drift_alert = True
+                logger.warning(f"[DataIngestionScheduler] Forecast drift alert: MAPE={metrics['mape']:.2f}%")
+            return {
+                "stale_market_records": stale_count,
+                "reconciliation_status": recon.get("status"),
+                "drift_alert": drift_alert,
+            }
+        finally:
+            db.close()
+
     def run_full_cycle(self) -> Dict[str, Any]:
         if not self._lock.acquire(blocking=False):
             return {"status": "SKIPPED", "reason": "Ingestion cycle already running"}
         try:
             market_res = self.run_market_job()
             weather_res = self.run_weather_job()
+            forecast_weather_res = self.run_forecast_weather_job()
+            soil_res = self.run_soil_spatial_job()
             cost_res = self.run_cost_job()
             proc_res = self.run_data_processing_job()
+            freshness_res = self.check_freshness_and_drift()
             return {
                 "status": "COMPLETED",
                 "market": market_res,
                 "weather": weather_res,
+                "forecast_weather": forecast_weather_res,
+                "soil_spatial": soil_res,
                 "cost": cost_res,
                 "processing": proc_res,
+                "freshness_and_drift": freshness_res,
             }
         finally:
             self._lock.release()

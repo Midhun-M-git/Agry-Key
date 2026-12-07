@@ -68,6 +68,7 @@ def walk_forward_backtest(
     horizon: int = 1,
     candidate_models: Optional[List[str]] = None,
     min_train_periods: Optional[int] = None,
+    min_rmse_improvement: float = 0.0,
 ) -> Dict[str, Any]:
     """
     Runs chronological expanding-window walk-forward validation across baselines and candidate models.
@@ -217,18 +218,19 @@ def walk_forward_backtest(
             res.passed_validation_gate = (res.rmse <= base_rmse * 1.001)
             res.gate_notes = f"Baseline reference ({best_baseline.model_name} RMSE={base_rmse:.2f}, MAE={base_mae:.2f})."
         else:
-            # Complex model passes gate ONLY if it matches or improves upon best baseline without degradation
-            passes = (res.rmse <= base_rmse * 1.02) and (res.mae <= base_mae * 1.05)
+            # Complex model passes gate ONLY if it strictly beats the best baseline
+            max_allowed_rmse = base_rmse * (1.0 - max(0.0, float(min_rmse_improvement)))
+            passes = (res.rmse < max_allowed_rmse) and (res.mae <= base_mae)
             res.passed_validation_gate = passes
             if passes:
                 res.gate_notes = (
-                    f"Passed gate vs {best_baseline.model_name} "
-                    f"(model RMSE={res.rmse:.2f} vs baseline={base_rmse:.2f})."
+                    f"Passed strict baseline gate vs {best_baseline.model_name} "
+                    f"(model RMSE={res.rmse:.2f} < threshold={max_allowed_rmse:.2f}, MAE={res.mae:.2f} <= {base_mae:.2f})."
                 )
             else:
                 res.gate_notes = (
-                    f"Rejected by validation gate: did not beat {best_baseline.model_name} "
-                    f"(model RMSE={res.rmse:.2f} vs baseline={base_rmse:.2f})."
+                    f"Rejected by strict validation gate: did not beat {best_baseline.model_name} "
+                    f"(model RMSE={res.rmse:.2f} vs threshold={max_allowed_rmse:.2f}, MAE={res.mae:.2f} vs {base_mae:.2f})."
                 )
 
     evaluated_passing = [r for r in results.values() if r.passed_validation_gate and r.rmse is not None]

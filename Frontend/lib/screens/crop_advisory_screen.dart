@@ -627,6 +627,14 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   'OC ${shc.organicCarbonPercent != null ? "${shc.organicCarbonPercent!.toStringAsFixed(2)}%" : "Not reported"}',
                   style: TextStyle(fontSize: 12, color: Colors.green.shade900),
                 ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Soil Source: Regional survey / spatial estimate (no laboratory Soil Health Card uploaded).',
+                  style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
+                ),
               ),
             for (final w in farm.warnings)
               Padding(

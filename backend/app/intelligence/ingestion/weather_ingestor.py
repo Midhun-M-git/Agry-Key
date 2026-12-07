@@ -320,6 +320,115 @@ class WeatherIngestor:
             db.refresh(run)
             return run
 
+    def backfill_district_history(
+        self,
+        db: Session,
+        district: str = "Palakkad",
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
+        chunk_days: int = 180,
+    ) -> List[IngestionRun]:
+        """Chunked, idempotent multi-year Open-Meteo archive backfill for a configured district."""
+        clean_dist = normalize_district_name(district)
+        if clean_dist not in DISTRICT_CENTROIDS:
+            return []
+        state, lat, lng = DISTRICT_CENTROIDS[clean_dist]
+        max_end = datetime.now(timezone.utc).date() - timedelta(days=2)
+        eff_end = min(end_date, max_end) if end_date else max_end
+        eff_start = start_date or (eff_end - timedelta(days=365 * 3))
+        if eff_start > eff_end:
+            return []
+
+        runs: List[IngestionRun] = []
+        cursor = eff_start
+        while cursor <= eff_end:
+            chunk_end = min(eff_end, cursor + timedelta(days=max(1, chunk_days) - 1))
+            records = self.fetch_historical_weather(
+                latitude=lat,
+                longitude=lng,
+                district=clean_dist,
+                state=state,
+                start_date=cursor,
+                end_date=chunk_end,
+                spatial_precision="DISTRICT_CENTROID",
+            )
+            run = self.ingest_observations(db, records, job_name="weather_backfill")
+            runs.append(run)
+            cursor = chunk_end + timedelta(days=1)
+        return runs
+
+    def ingest_forecast_for_district(
+        self,
+        db: Session,
+        district: str = "Palakkad",
+        forecast_days: int = 7,
+    ) -> IngestionRun:
+        """Ingests short-range forecast weather strictly tagged FORECAST_DAILY / ESTIMATED."""
+        clean_dist = normalize_district_name(district)
+        if clean_dist not in DISTRICT_CENTROIDS:
+            run = IngestionRun(
+                job_name="weather_forecast_ingestion",
+                status="SKIPPED",
+                started_at=datetime.now(timezone.utc),
+                completed_at=datetime.now(timezone.utc),
+                error_message=f"No configured coordinates for district '{district}'",
+            )
+            db.add(run)
+            db.commit()
+            db.refresh(run)
+            return run
+
+        state, lat, lng = DISTRICT_CENTROIDS[clean_dist]
+        params = {
+            "latitude": lat,
+            "longitude": lng,
+            "daily": "precipitation_sum,temperature_2m_max,temperature_2m_min,temperature_2m_mean,relative_humidity_2m_mean,et0_fao_evapotranspiration",
+            "forecast_days": max(1, min(16, int(forecast_days))),
+            "timezone": "auto",
+        }
+        try:
+            payload = self._http_get_with_retry(self.forecast_url, params)
+            daily = (payload or {}).get("daily", {})
+            dates = daily.get("time", []) or []
+            now = datetime.now(timezone.utc)
+            records: List[Dict[str, Any]] = []
+            for i, day_str in enumerate(dates):
+                def _pick(key: str) -> Optional[float]:
+                    arr = daily.get(key, []) or []
+                    return float(arr[i]) if i < len(arr) and arr[i] is not None else None
+
+                records.append({
+                    "state": state,
+                    "district": clean_dist,
+                    "latitude": lat,
+                    "longitude": lng,
+                    "spatial_precision": "DISTRICT_CENTROID",
+                    "observation_date": day_str,
+                    "observation_type": "FORECAST_DAILY",
+                    "rainfall_mm": _pick("precipitation_sum"),
+                    "temp_max_c": _pick("temperature_2m_max"),
+                    "temp_min_c": _pick("temperature_2m_min"),
+                    "temp_mean_c": _pick("temperature_2m_mean"),
+                    "relative_humidity_pct": _pick("relative_humidity_2m_mean"),
+                    "et0_evapotranspiration_mm": _pick("et0_fao_evapotranspiration"),
+                    "source_name": "Open-Meteo Forecast",
+                    "data_quality": DataQuality.ESTIMATED.value,
+                    "fetched_at": now,
+                })
+            return self.ingest_observations(db, records, job_name="weather_forecast_ingestion")
+        except Exception as exc:
+            run = IngestionRun(
+                job_name="weather_forecast_ingestion",
+                status="FAILED",
+                started_at=datetime.now(timezone.utc),
+                completed_at=datetime.now(timezone.utc),
+                error_message=str(exc),
+            )
+            db.add(run)
+            db.commit()
+            db.refresh(run)
+            return run
+
 
 weather_ingestor = WeatherIngestor()
 

@@ -44,7 +44,7 @@ jobs:
           echo "$HEADS"
           HEAD_COUNT=$(echo "$HEADS" | grep -c "(head)" || true)
           test "$HEAD_COUNT" -eq 1
-          echo "$HEADS" | grep -q "9f4c2e1b8a7d"
+          echo "$HEADS" | grep -q "d3e4f5a6b7c8"
 
       - name: Apply Alembic migrations on SQLite
         run: |
@@ -107,7 +107,7 @@ jobs:
           echo "$HEADS"
           HEAD_COUNT=$(echo "$HEADS" | grep -c "(head)" || true)
           test "$HEAD_COUNT" -eq 1
-          echo "$HEADS" | grep -q "9f4c2e1b8a7d"
+          echo "$HEADS" | grep -q "d3e4f5a6b7c8"
 
       - name: Apply Alembic migrations and check schema drift on PostgreSQL 16
         run: |
