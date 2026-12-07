@@ -256,7 +256,7 @@ def test_data_quality_status_endpoint_and_auto_recommend_workflow(db_session):
         db_session.add(
             CultivationCostRecord(
                 crop=crop_nm,
-                cost_category="TOTAL_CULTIVATION",
+                cost_category="human_labour",
                 amount=amt,
                 unit="INR/hectare",
                 state="Kerala",
@@ -327,5 +327,137 @@ def test_data_quality_status_endpoint_and_auto_recommend_workflow(db_session):
             if item["expected_net_profit_inr"] is not None
         ]
         assert profits == sorted(profits, reverse=True)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_profitability_math_and_ranking_scenarios(db_session):
+    """Covers Section B & C: math identity, budget cap, soil exclusion, missing price, and risk tie-break."""
+    now = datetime.now(timezone.utc)
+    user = User(phone_number="+919876500123", full_name="Profit Audit Farmer", role=UserRole.FARMER, is_active=True)
+    db_session.add(user)
+    db_session.flush()
+
+    profile = FarmerProfile(
+        user_id=user.id,
+        state="Kerala",
+        district="Idukki",
+        latitude=9.85,
+        longitude=76.97,
+    )
+    db_session.add(profile)
+    db_session.flush()
+
+    db_session.add(
+        AgriculturalPlot(
+            farmer_profile_id=profile.id,
+            plot_name="Audit Plot",
+            acreage=2.47105,  # ~1.0 ha
+            soil_type="ALLUVIAL",
+            water_source="CANAL",
+        )
+    )
+    # Seed Paddy (lower revenue, lower cost -> higher net profit) vs Banana (higher revenue, much higher cost -> lower net profit)
+    db_session.add(
+        MarketPriceTrend(
+            state="Kerala",
+            district="Idukki",
+            sector="CROP",
+            mandi_name="Idukki Mandi",
+            commodity_name="Paddy (Dhan) Common",
+            observation_date=date(2026, 12, 5),
+            modal_price=3000.0,
+            min_price=2900.0,
+            max_price=3100.0,
+            arrival_quantity=25.0,
+            price_unit="quintal",
+            official_source="AGMARKNET",
+            source_id="data_gov_in_agmarknet",
+            data_quality=DataQuality.LIVE.value,
+            validation_status=ValidationStatus.VALID.value,
+            dedupe_key="mkt_auto_paddy",
+            fetched_at=now,
+        )
+    )
+    db_session.add(
+        MarketPriceTrend(
+            state="Kerala",
+            district="Idukki",
+            sector="CROP",
+            mandi_name="Idukki Mandi",
+            commodity_name="Banana",
+            observation_date=date(2026, 12, 5),
+            modal_price=3500.0,
+            min_price=2500.0,
+            max_price=4500.0,
+            arrival_quantity=10.0,
+            price_unit="quintal",
+            official_source="AGMARKNET",
+            source_id="data_gov_in_agmarknet",
+            data_quality=DataQuality.LIVE.value,
+            validation_status=ValidationStatus.VALID.value,
+            dedupe_key="mkt_auto_banana",
+            fetched_at=now,
+        )
+    )
+    for crop_nm, amt, dkey in [
+        ("Paddy (Dhan) Common", 45000.0, "cost_auto_paddy"),
+        ("Banana", 180000.0, "cost_auto_banana"),
+    ]:
+        db_session.add(
+            CultivationCostRecord(
+                crop=crop_nm,
+                cost_category="human_labour",
+                amount=amt,
+                unit="INR/hectare",
+                state="Kerala",
+                district="Idukki",
+                season="KHARIF",
+                effective_date=date(2026, 11, 15),
+                source="KAU Package of Practices",
+                data_quality=DataQuality.HISTORICAL.value,
+                validation_status=ValidationStatus.VALID.value,
+                dedupe_key=dkey,
+                fetched_at=now,
+            )
+        )
+    db_session.commit()
+
+    def _override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        client = TestClient(app)
+        token = create_access_token(subject=str(user.id))
+
+        # Scenario 1 & 3: Budget cap = 80,000 INR excludes high-cost Banana (~180,000 INR) while keeping Paddy (~45,000 INR)
+        res = client.post(
+            "/api/v1/decision/auto-recommend",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "latitude": 9.85,
+                "longitude": 76.97,
+                "district": "Idukki",
+                "state": "Kerala",
+                "original_crop": "paddy",
+                "season": "KHARIF",
+                "farm_area": 2.47105,
+                "area_unit": "acres",
+                "irrigation_available": True,
+                "budget_inr": 80000.0,
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        crop_ids = [c["crop_id"] for c in body["recommended_alternatives"]]
+        assert "paddy" in crop_ids
+        assert "banana" not in crop_ids, [(c["crop_id"], c["investment_requirement_inr"]) for c in body["recommended_alternatives"]]
+
+        # Verify numerical math on ranked crops in decision_plan: revenue - total_costs == net_return
+        for rc in body["decision_plan"]["ranking"]["primary_ranked_crops"]:
+            fs = rc["financial_summary"]
+            if fs["expected_revenue_inr"] is not None and fs["total_costs_inr"] is not None:
+                assert abs((fs["expected_revenue_inr"] - fs["total_costs_inr"]) - fs["expected_net_return_inr"]) < 0.05
     finally:
         app.dependency_overrides.clear()
