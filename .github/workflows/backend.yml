@@ -7,10 +7,6 @@ on:
       - "render.yaml"
       - ".github/workflows/backend.yml"
   pull_request:
-    paths:
-      - "backend/**"
-      - "render.yaml"
-      - ".github/workflows/backend.yml"
 
 jobs:
   sqlite-tests:
