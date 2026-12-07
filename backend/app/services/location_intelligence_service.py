@@ -18,6 +18,7 @@ from app.models.economics import (
     MarketPriceTrend,
 )
 from app.models.user import FarmerProfile
+from app.services.geographic_master_service import geographic_master_service
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +249,27 @@ def resolve_location_agricultural_context(
     resolved_district = normalize_district_name(district) if district else ""
     nearest_km: Optional[float] = None
 
+    geo_resolution = geographic_master_service.resolve_location(
+        db,
+        locality_name=village or sub_district,
+        district=resolved_district or None,
+        state=resolved_state or None,
+        latitude=latitude if is_valid_coordinates(latitude, longitude) else None,
+        longitude=longitude if is_valid_coordinates(latitude, longitude) else None,
+    )
+    resolved_block: Optional[str] = None
+    resolved_panchayat: Optional[str] = None
+    if geo_resolution.status == "RESOLVED" and geo_resolution.location is not None:
+        if not resolved_district and geo_resolution.location.district:
+            resolved_district = geo_resolution.location.district
+        if not resolved_state and geo_resolution.location.state:
+            resolved_state = geo_resolution.location.state
+        for node in geo_resolution.parent_chain:
+            if node.geo_type in ("BLOCK", "TALUK") and resolved_block is None:
+                resolved_block = node.official_name
+            if node.geo_type in ("GRAMA_PANCHAYAT", "MUNICIPALITY") and resolved_panchayat is None:
+                resolved_panchayat = node.official_name
+
     if not resolved_district and is_valid_coordinates(latitude, longitude):
         n_dist, n_state, n_km = _nearest_known_district(float(latitude), float(longitude))
         if n_dist:
@@ -327,13 +349,19 @@ def resolve_location_agricultural_context(
             "latitude": latitude,
             "longitude": longitude,
             "village": village,
-            "sub_district": sub_district,
+            "sub_district": sub_district or resolved_block,
+            "block": resolved_block,
+            "panchayat": resolved_panchayat,
+            "geo_id": geo_resolution.location.geo_id if geo_resolution.location else None,
+            "geo_resolution_status": geo_resolution.status,
+            "geo_match_method": geo_resolution.match_method,
             "district": resolved_district or None,
             "state": resolved_state or None,
             "country": "India",
             "location_source": location_source,
             "nearest_reference_district_km": nearest_km,
         },
+        "geo_resolution": geo_resolution.to_dict(),
         "soil": {**soil_res, "geographic_resolution": soil_tier},
         "weather": weather_res,
         "market": market_res,
