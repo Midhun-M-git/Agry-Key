@@ -7,6 +7,7 @@ import '../models/decision_plan.dart';
 import '../models/farm.dart';
 import '../services/api_service.dart';
 import '../services/decision_service.dart';
+import '../services/location_service.dart';
 import '../services/token_service.dart';
 import '../services/tts_service.dart';
 import '../widgets/decision_results_section.dart';
@@ -49,6 +50,10 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
 
   SavedFarmProfile? _savedFarm;
   DecisionPlanResponse? _decisionPlan;
+  Map<String, dynamic>? _autoRecommendResult;
+  LocationResult? _detectedLocation;
+  bool _isAutoRecommending = false;
+  String? _autoRecommendError;
 
   // Farm area override / fallback when farmAreaComplete == false
   final TextEditingController _farmAreaController = TextEditingController();
@@ -458,6 +463,64 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     TTSService.speak(msg);
   }
 
+  Future<void> _runAutoLocationRecommend() async {
+    if (!mounted) return;
+    setState(() {
+      _isAutoRecommending = true;
+      _autoRecommendError = null;
+    });
+
+    try {
+      final loc = await LocationService.resolveRealLocation();
+      if (!mounted) return;
+      final farm = _savedFarm;
+      final useDistrict = loc?.district.isNotEmpty == true ? loc!.district : farm?.district;
+      final useState = loc?.state.isNotEmpty == true ? loc!.state : farm?.state;
+      final useLat = loc?.latitude ?? farm?.latitude;
+      final useLon = loc?.longitude ?? farm?.longitude;
+
+      if (useDistrict == null || useDistrict.isEmpty) {
+        setState(() {
+          _isAutoRecommending = false;
+          _autoRecommendError =
+              'Location permission denied or unavailable. Please confirm your farm location manually.';
+        });
+        return;
+      }
+
+      if (loc != null) {
+        await LocationService.saveConfirmedFarmLocation(loc);
+      }
+
+      final result = await ref.read(decisionServiceProvider).autoRecommendCrops(
+        latitude: useLat,
+        longitude: useLon,
+        village: loc?.village ?? farm?.village,
+        subDistrict: loc?.subDistrict ?? farm?.subDistrict,
+        district: useDistrict,
+        state: useState,
+        locationSource: loc?.source ?? 'SAVED_FARM_PROFILE',
+        originalCrop: AppState.mainCrop.isNotEmpty ? AppState.mainCrop : null,
+        season: _selectedSeason,
+        farmArea: _parseOptionalDouble(_farmAreaController, 'Farm area'),
+        areaUnit: _areaUnit,
+        irrigationAvailable: _irrigationAvailable,
+      );
+      if (!mounted) return;
+      setState(() {
+        _detectedLocation = loc;
+        _autoRecommendResult = result;
+        _isAutoRecommending = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isAutoRecommending = false;
+        _autoRecommendError = 'Auto-recommendation failed: $e';
+      });
+    }
+  }
+
   Future<void> _openOnboarding() async {
     final result = await context.push('/farmer-onboarding');
     if (mounted) {
@@ -512,6 +575,8 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                         children: [
                           _buildSavedFarmContextCard(_savedFarm!),
                           const SizedBox(height: 16),
+                          _buildAutoLocationCard(_savedFarm!),
+                          const SizedBox(height: 12),
                           _buildDecisionInputCard(_savedFarm!),
                           const SizedBox(height: 16),
                           if (_isSubmittingPlan)
@@ -527,6 +592,115 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       bottomNavigationBar: SafeArea(
         child: VoiceCompanionBar(
           customHint: l10n.plannerVoiceHint,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAutoLocationCard(SavedFarmProfile farm) {
+    final locText = _detectedLocation != null && _detectedLocation!.district.isNotEmpty
+        ? '${_detectedLocation!.village.isNotEmpty ? "${_detectedLocation!.village}, " : ""}${_detectedLocation!.district}, ${_detectedLocation!.state} (${_detectedLocation!.source})'
+        : '${farm.district ?? "Unknown"}, ${farm.state ?? ""} (Saved Farm Profile)';
+    final alts = (_autoRecommendResult?['recommended_alternatives'] as List<dynamic>?) ?? const [];
+    final staleWarnings = (_autoRecommendResult?['stale_warnings'] as List<dynamic>?) ?? const [];
+    final dataStatus = _autoRecommendResult?['data_collection_status'] as Map<String, dynamic>?;
+    final lastUpdated = _autoRecommendResult?['last_updated_at']?.toString();
+
+    return Card(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      elevation: 1,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.my_location, color: Color(0xFF1B5E20), size: 20),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Automatic Location Profit Advisor',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text('Farm Location: $locText', style: const TextStyle(fontSize: 12)),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: _isAutoRecommending ? null : _runAutoLocationRecommend,
+                icon: const Icon(Icons.auto_graph, size: 18),
+                label: Text(_isAutoRecommending ? 'Analyzing Location & Profits...' : 'Auto-Detect Location & Recommend Crops'),
+              ),
+            ),
+            if (_autoRecommendError != null) ...[
+              const SizedBox(height: 8),
+              Text(_autoRecommendError!, style: const TextStyle(color: Colors.red, fontSize: 12)),
+            ],
+            if (dataStatus != null) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  Chip(label: Text('Weather: ${(dataStatus['weather']?['data_quality'] ?? 'N/A')}')),
+                  Chip(label: Text('Soil: ${(dataStatus['soil']?['provenance'] ?? 'N/A')}')),
+                  Chip(label: Text('Market: ${(dataStatus['market']?['data_quality'] ?? 'N/A')}')),
+                ],
+              ),
+            ],
+            if (lastUpdated != null) ...[
+              const SizedBox(height: 4),
+              Text('Last updated: $lastUpdated', style: const TextStyle(fontSize: 11, color: Colors.black54)),
+            ],
+            for (final w in staleWarnings)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text('Warning: $w', style: const TextStyle(fontSize: 11, color: Colors.orange)),
+              ),
+            for (final raw in alts.take(3))
+              Builder(builder: (_) {
+                final item = raw as Map<String, dynamic>;
+                final diff = item['profit_difference_vs_original_inr'];
+                return Container(
+                  margin: const EdgeInsets.only(top: 8),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F8E9),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${item['crop_name']} (${item['suitability_status']}) — Confidence: ${item['confidence_level']}',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Net Profit: ₹${item['expected_net_profit_inr'] ?? 'N/A'}'
+                        '${diff != null ? ' (Diff vs original: ₹$diff)' : ''}'
+                        ' | Cost: ₹${item['total_cultivation_cost_inr'] ?? 'N/A'}'
+                        ' | Yield: ${item['expected_yield_t_ha'] ?? 'N/A'} t/ha'
+                        ' | Price: ₹${item['expected_price_inr_per_tonne'] ?? 'N/A'}/t',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Duration: ${item['crop_duration_days'] ?? 'N/A'}d | Market: ${item['market_availability']} | Data: ${item['data_quality']}',
+                        style: const TextStyle(fontSize: 11, color: Colors.black54),
+                      ),
+                      if (item['explanation'] != null)
+                        Text('${item['explanation']}', style: const TextStyle(fontSize: 11)),
+                    ],
+                  ),
+                );
+              }),
+          ],
         ),
       ),
     );

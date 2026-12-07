@@ -1,0 +1,58 @@
+name: Daily Agricultural Knowledge Base Ingestion (Disabled by Default)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Ingestion mode (daily or backfill)"
+        required: true
+        default: "daily"
+        type: choice
+        options:
+          - daily
+          - backfill
+      districts:
+        description: "Comma-separated priority districts"
+        required: false
+        default: "Palakkad,Thrissur,Ernakulam"
+      days_back:
+        description: "Lookback days for backfill mode"
+        required: false
+        default: "30"
+  # Production schedule remains disabled until owner approval:
+  # schedule:
+  #   - cron: "30 0 * * *" # 06:00 IST (Asia/Kolkata) daily
+
+jobs:
+  run-ingestion:
+    name: Run M6.7 Agricultural Ingestion Worker
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run Ingestion Worker
+        env:
+          ENVIRONMENT: production
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          DATA_GOV_IN_API_KEY: ${{ secrets.DATA_GOV_IN_API_KEY }}
+        run: |
+          python scripts/run_daily_ingestion.py \
+            --mode "${{ github.event.inputs.mode }}" \
+            --districts "${{ github.event.inputs.districts }}" \
+            --days-back "${{ github.event.inputs.days_back }}"

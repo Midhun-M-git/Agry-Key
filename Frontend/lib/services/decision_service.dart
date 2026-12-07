@@ -41,6 +41,43 @@ class DecisionService {
     return DecisionPlanResponse.fromJson(json);
   }
 
+  /// Runs location-driven automatic agricultural data lookup and profit-ranked crop recommendation.
+  Future<Map<String, dynamic>> autoRecommendCrops({
+    double? latitude,
+    double? longitude,
+    String? village,
+    String? subDistrict,
+    String? district,
+    String? state,
+    String locationSource = 'GPS',
+    String? originalCrop,
+    String? season,
+    double? farmArea,
+    String areaUnit = 'acres',
+    bool? irrigationAvailable,
+  }) async {
+    final body = <String, dynamic>{
+      'location_source': locationSource,
+      'area_unit': areaUnit,
+      if (latitude != null) 'latitude': latitude,
+      if (longitude != null) 'longitude': longitude,
+      if (village != null && village.isNotEmpty) 'village': village,
+      if (subDistrict != null && subDistrict.isNotEmpty) 'sub_district': subDistrict,
+      if (district != null && district.isNotEmpty) 'district': district,
+      if (state != null && state.isNotEmpty) 'state': state,
+      if (originalCrop != null && originalCrop.isNotEmpty) 'original_crop': originalCrop,
+      if (season != null && season.isNotEmpty) 'season': season,
+      if (farmArea != null && farmArea > 0) 'farm_area': farmArea,
+      if (irrigationAvailable != null) 'irrigation_available': irrigationAvailable,
+    };
+    return ApiService.requestJson(
+      method: 'POST',
+      endpoint: '/api/v1/decision/auto-recommend',
+      body: body,
+      timeout: ApiService.decisionPlanningTimeout,
+    );
+  }
+
   /// Fetches live dataset coverage, freshness, and provenance status (M6.4).
   Future<Map<String, dynamic>> getDataQualityStatus() async {
     return ApiService.requestJson(

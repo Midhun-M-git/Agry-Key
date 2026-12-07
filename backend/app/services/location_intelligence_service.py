@@ -1,0 +1,350 @@
+"""Location-aware agricultural knowledge-base resolver and 6-tier geographic fallback hierarchy."""
+
+from datetime import datetime, timedelta, timezone
+import logging
+import math
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy.orm import Session
+
+from app.intelligence.constants import DISTRICT_CENTROIDS, DataQuality, ValidationStatus
+from app.intelligence.ingestion.fuel_ingestor import fuel_ingestor
+from app.intelligence.ingestion.soil_ingestor import is_valid_coordinates, soil_ingestor
+from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
+from app.models.climate import HistoricalClimateData, WeatherObservation
+from app.models.economics import (
+    CultivationCostRecord,
+    DistrictCropProduction,
+    MarketPriceTrend,
+)
+from app.models.user import FarmerProfile
+
+logger = logging.getLogger(__name__)
+
+GEOGRAPHIC_TIERS = (
+    "FARM_LEVEL",
+    "NEARBY_OBSERVATIONS",
+    "BLOCK_TALUK",
+    "DISTRICT",
+    "STATE",
+    "REGIONAL_BASELINE",
+)
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    dlat = math.radians(lat2 - lat1)
+    dlon = math.radians(lon2 - lon1)
+    a = (
+        math.sin(dlat / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
+    )
+    return 2.0 * r * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _nearest_known_district(latitude: float, longitude: float) -> Tuple[Optional[str], Optional[str], Optional[float]]:
+    best_dist: Optional[str] = None
+    best_state: Optional[str] = None
+    best_km: Optional[float] = None
+    for dist_name, (st_name, d_lat, d_lon) in DISTRICT_CENTROIDS.items():
+        km = _haversine_km(latitude, longitude, d_lat, d_lon)
+        if best_km is None or km < best_km:
+            best_km = km
+            best_dist = dist_name
+            best_state = st_name
+    return best_dist, best_state, best_km
+
+
+def _to_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def resolve_weather_for_location(
+    db: Session,
+    *,
+    state: str,
+    district: str,
+    latitude: Optional[float],
+    longitude: Optional[float],
+    cache_ttl_hours: int = 6,
+) -> Dict[str, Any]:
+    """Resolve weather from cached DB observations/forecasts without fabricating missing values."""
+    now = datetime.now(timezone.utc)
+    obs_rows = (
+        db.query(WeatherObservation)
+        .filter(
+            WeatherObservation.district.ilike(district),
+            WeatherObservation.observation_type == "HISTORICAL_DAILY",
+            WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+        )
+        .order_by(WeatherObservation.observation_date.desc())
+        .limit(30)
+        .all()
+    )
+    tier = "DISTRICT" if obs_rows else "STATE"
+    if not obs_rows and state:
+        obs_rows = (
+            db.query(WeatherObservation)
+            .filter(
+                WeatherObservation.state.ilike(state),
+                WeatherObservation.observation_type == "HISTORICAL_DAILY",
+                WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+            )
+            .order_by(WeatherObservation.observation_date.desc())
+            .limit(30)
+            .all()
+        )
+
+    forecast_rows = (
+        db.query(WeatherObservation)
+        .filter(
+            WeatherObservation.district.ilike(district),
+            WeatherObservation.observation_type == "FORECAST_DAILY",
+            WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+        )
+        .order_by(WeatherObservation.observation_date.asc())
+        .limit(7)
+        .all()
+    )
+
+    if obs_rows:
+        temps = [r.temp_mean_c for r in obs_rows if r.temp_mean_c is not None]
+        rains = [r.rainfall_mm for r in obs_rows if r.rainfall_mm is not None]
+        humids = [r.relative_humidity_pct for r in obs_rows if r.relative_humidity_pct is not None]
+        latest_obs = obs_rows[0]
+        fetched_at = _to_utc(latest_obs.fetched_at)
+        is_stale = fetched_at is None or (now - fetched_at) > timedelta(hours=cache_ttl_hours)
+        return {
+            "status": "AVAILABLE",
+            "geographic_resolution": tier,
+            "data_quality": DataQuality.STALE.value if is_stale else (latest_obs.data_quality or DataQuality.HISTORICAL.value),
+            "is_stale": is_stale,
+            "source": latest_obs.source_name or "weather_observations",
+            "last_updated_at": fetched_at.isoformat() if fetched_at else None,
+            "temperature_c": round(sum(temps) / len(temps), 2) if temps else None,
+            "rainfall_mm": round(sum(rains), 2) if rains else None,
+            "humidity_pct": round(sum(humids) / len(humids), 2) if humids else None,
+            "observation_count": len(obs_rows),
+            "forecast_days_available": len(forecast_rows),
+        }
+
+    climate_row = (
+        db.query(HistoricalClimateData)
+        .filter(HistoricalClimateData.district.ilike(district))
+        .order_by(HistoricalClimateData.id.desc())
+        .first()
+    )
+    if climate_row is not None:
+        avg_t = round((climate_row.avg_temp_min_c + climate_row.avg_temp_max_c) / 2.0, 2)
+        return {
+            "status": "AVAILABLE",
+            "geographic_resolution": "DISTRICT",
+            "data_quality": DataQuality.HISTORICAL.value,
+            "is_stale": False,
+            "source": "historical_climate_data",
+            "last_updated_at": None,
+            "temperature_c": avg_t,
+            "rainfall_mm": climate_row.avg_rainfall_mm_20yr,
+            "humidity_pct": None,
+            "observation_count": 1,
+            "forecast_days_available": len(forecast_rows),
+        }
+
+    return {
+        "status": "UNAVAILABLE",
+        "geographic_resolution": "REGIONAL_BASELINE",
+        "data_quality": DataQuality.UNAVAILABLE.value,
+        "is_stale": True,
+        "source": "none",
+        "last_updated_at": None,
+        "temperature_c": None,
+        "rainfall_mm": None,
+        "humidity_pct": None,
+        "observation_count": 0,
+        "forecast_days_available": len(forecast_rows),
+    }
+
+
+def resolve_market_for_location(
+    db: Session,
+    *,
+    state: str,
+    district: str,
+    cache_ttl_hours: int = 24,
+) -> Dict[str, Any]:
+    """Resolve nearby mandi prices, historical trends, and arrivals from persisted knowledge base."""
+    now = datetime.now(timezone.utc)
+    rows = (
+        db.query(MarketPriceTrend)
+        .filter(
+            MarketPriceTrend.district.ilike(district),
+            MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+        )
+        .order_by(MarketPriceTrend.observation_date.desc())
+        .limit(100)
+        .all()
+    )
+    tier = "DISTRICT"
+    if not rows and state:
+        rows = (
+            db.query(MarketPriceTrend)
+            .filter(
+                MarketPriceTrend.state.ilike(state),
+                MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+            )
+            .order_by(MarketPriceTrend.observation_date.desc())
+            .limit(100)
+            .all()
+        )
+        tier = "STATE" if rows else "REGIONAL_BASELINE"
+    elif not rows:
+        tier = "REGIONAL_BASELINE"
+
+    if not rows:
+        return {
+            "status": "UNAVAILABLE",
+            "geographic_resolution": tier,
+            "data_quality": DataQuality.UNAVAILABLE.value,
+            "is_stale": True,
+            "last_updated_at": None,
+            "mandis": [],
+            "commodities_covered": 0,
+        }
+
+    latest_fetch = max((_to_utc(r.fetched_at) for r in rows if r.fetched_at is not None), default=None)
+    is_stale = latest_fetch is None or (now - latest_fetch) > timedelta(hours=cache_ttl_hours)
+    mandis = sorted({r.mandi_name for r in rows if r.mandi_name})
+    commodities = sorted({r.commodity_name for r in rows if r.commodity_name})
+    return {
+        "status": "AVAILABLE",
+        "geographic_resolution": tier,
+        "data_quality": DataQuality.STALE.value if is_stale else (rows[0].data_quality or DataQuality.HISTORICAL.value),
+        "is_stale": is_stale,
+        "source": rows[0].source_id or "market_price_trends",
+        "last_updated_at": latest_fetch.isoformat() if latest_fetch else None,
+        "mandis": mandis[:10],
+        "commodities_covered": len(commodities),
+        "record_count": len(rows),
+    }
+
+
+def resolve_location_agricultural_context(
+    db: Session,
+    *,
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    sub_district: Optional[str] = None,
+    village: Optional[str] = None,
+    location_source: str = "GPS",
+    farmer_profile: Optional[FarmerProfile] = None,
+    allow_remote_soil: bool = False,
+) -> Dict[str, Any]:
+    """Resolve full location-aware agricultural context using the 6-tier geographic hierarchy."""
+    resolved_state = normalize_state_name(state) if state else ""
+    resolved_district = normalize_district_name(district) if district else ""
+    nearest_km: Optional[float] = None
+
+    if not resolved_district and is_valid_coordinates(latitude, longitude):
+        n_dist, n_state, n_km = _nearest_known_district(float(latitude), float(longitude))
+        if n_dist:
+            resolved_district = n_dist
+            if not resolved_state and n_state:
+                resolved_state = n_state
+            nearest_km = round(n_km, 2) if n_km is not None else None
+
+    if not resolved_state and resolved_district in DISTRICT_CENTROIDS:
+        resolved_state = DISTRICT_CENTROIDS[resolved_district][0]
+
+    soil_res = soil_ingestor.resolve_soil_with_provenance(
+        db,
+        farmer_profile_id=farmer_profile.id if farmer_profile is not None else None,
+        latitude=latitude if is_valid_coordinates(latitude, longitude) else None,
+        longitude=longitude if is_valid_coordinates(latitude, longitude) else None,
+        state=resolved_state or "Kerala",
+        district=resolved_district or None,
+        allow_remote_soilgrids=allow_remote_soil,
+    )
+    src_cls = soil_res.get("source_classification")
+    soil_tier = (
+        "FARM_LEVEL"
+        if src_cls == "FARMER_LABORATORY"
+        else (
+            "DISTRICT"
+            if src_cls == "DISTRICT_SURVEY_ESTIMATE"
+            else ("NEARBY_OBSERVATIONS" if src_cls == "SOILGRIDS_SPATIAL_ESTIMATE" else "REGIONAL_BASELINE")
+        )
+    )
+
+    weather_res = resolve_weather_for_location(
+        db,
+        state=resolved_state,
+        district=resolved_district,
+        latitude=latitude,
+        longitude=longitude,
+    )
+    market_res = resolve_market_for_location(
+        db,
+        state=resolved_state,
+        district=resolved_district,
+    )
+
+    fuel_row = fuel_ingestor.get_latest_diesel_rate(
+        db, state=resolved_state or "Kerala", district=resolved_district or None
+    )
+    prod_count = (
+        db.query(DistrictCropProduction)
+        .filter(DistrictCropProduction.district.ilike(resolved_district))
+        .count()
+        if resolved_district
+        else 0
+    )
+    cost_count = (
+        db.query(CultivationCostRecord)
+        .filter(CultivationCostRecord.district.ilike(resolved_district))
+        .count()
+        if resolved_district
+        else 0
+    )
+
+    warnings: List[str] = []
+    if weather_res["status"] == "UNAVAILABLE":
+        warnings.append(f"Historical weather observations are unavailable for {resolved_district or 'this location'}.")
+    elif weather_res["is_stale"]:
+        warnings.append("Cached weather observations may be stale; refresh recommended.")
+    if market_res["status"] == "UNAVAILABLE":
+        warnings.append(f"Persisted mandi price records are unavailable for {resolved_district or 'this location'}.")
+    elif market_res["is_stale"]:
+        warnings.append("Cached mandi market prices may be stale; refresh recommended.")
+    if soil_res.get("status") in ("UNAVAILABLE", "INSUFFICIENT_DATA"):
+        warnings.append("Soil measurements and spatial estimates are unavailable for this location.")
+
+    return {
+        "location": {
+            "latitude": latitude,
+            "longitude": longitude,
+            "village": village,
+            "sub_district": sub_district,
+            "district": resolved_district or None,
+            "state": resolved_state or None,
+            "country": "India",
+            "location_source": location_source,
+            "nearest_reference_district_km": nearest_km,
+        },
+        "soil": {**soil_res, "geographic_resolution": soil_tier},
+        "weather": weather_res,
+        "market": market_res,
+        "fuel": {
+            "status": "AVAILABLE" if fuel_row is not None else "UNAVAILABLE",
+            "diesel_rate_per_liter": fuel_row.diesel_rate_per_liter if fuel_row else None,
+            "petrol_rate_per_liter": fuel_row.petrol_rate_per_liter if fuel_row else None,
+            "effective_date": fuel_row.effective_date.isoformat() if fuel_row and fuel_row.effective_date else None,
+            "geographic_resolution": "DISTRICT" if fuel_row and fuel_row.district else ("STATE" if fuel_row else "REGIONAL_BASELINE"),
+        },
+        "production_records_available": prod_count,
+        "cultivation_cost_records_available": cost_count,
+        "stale_warnings": warnings,
+    }
