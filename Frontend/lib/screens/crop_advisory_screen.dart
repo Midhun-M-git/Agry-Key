@@ -656,13 +656,6 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 ],
               ),
             ],
-            if (_autoRecommendResult != null && alts.isEmpty) ...[
-              const SizedBox(height: 8),
-              const Text(
-                'No budget-qualified or data-complete crop alternatives matched your current constraints.',
-                style: TextStyle(fontSize: 12, color: Colors.black54),
-              ),
-            ],
             if (_autoRecommendResult != null) ...[
               const SizedBox(height: 6),
               Text(
@@ -745,7 +738,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   ),
                 );
               }),
-            if (_autoRecommendResult != null && alts.isEmpty) ...[
+            if (_autoRecommendResult != null && geoStatus != 'AMBIGUOUS' && alts.isEmpty) ...[
               const SizedBox(height: 8),
               const Text(
                 'No budget-qualified or data-complete crop alternatives matched your current constraints.',

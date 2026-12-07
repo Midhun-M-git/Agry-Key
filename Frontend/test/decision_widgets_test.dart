@@ -18,11 +18,13 @@ class _FakeDecisionService extends DecisionService {
   final Future<SavedFarmProfile> Function() onGetFarm;
   final Future<FarmOnboardingResult> Function(FarmOnboardingRequestDto)? onSaveFarm;
   final Future<DecisionPlanResponse> Function(DecisionPlanRequest)? onCreatePlan;
+  final Future<Map<String, dynamic>> Function(String? geoType)? onAutoRecommend;
 
   const _FakeDecisionService({
     required this.onGetFarm,
     this.onSaveFarm,
     this.onCreatePlan,
+    this.onAutoRecommend,
   });
 
   @override
@@ -44,6 +46,26 @@ class _FakeDecisionService extends DecisionService {
   Future<DecisionPlanResponse> createDecisionPlan(DecisionPlanRequest request) {
     if (onCreatePlan != null) return onCreatePlan!(request);
     return Future.value(_samplePlan('OPTIMAL'));
+  }
+
+  @override
+  Future<Map<String, dynamic>> autoRecommendCrops({
+    double? latitude,
+    double? longitude,
+    String? village,
+    String? subDistrict,
+    String? district,
+    String? state,
+    String? geoType,
+    String locationSource = 'GPS',
+    String? originalCrop,
+    String? season,
+    double? farmArea,
+    String areaUnit = 'acres',
+    bool? irrigationAvailable,
+  }) {
+    if (onAutoRecommend != null) return onAutoRecommend!(geoType);
+    return Future.value({});
   }
 }
 
@@ -415,5 +437,73 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.textContaining('Login'), findsWidgets);
+  });
+
+  testWidgets('CropAdvisoryScreen shows ambiguity prompt and hides no-alternatives message when AMBIGUOUS', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final service = _FakeDecisionService(
+      onGetFarm: () async => _sampleFarm(areaComplete: true),
+      onAutoRecommend: (geoType) async => {
+        'geo_resolution_status': 'AMBIGUOUS',
+        'geo_candidates': [
+          {'geo_id': 'IN-KL-PKD-BLK-6049', 'official_name': 'Chittur Block Panchayat', 'geo_type': 'BLOCK'},
+          {'geo_id': 'IN-KL-PKD-MUN-252178', 'official_name': 'Chittur-Thathamangalam Municipality', 'geo_type': 'MUNICIPALITY'},
+        ],
+        'recommended_alternatives': [],
+        'stale_warnings': ['Multiple entities match Chittur.'],
+        'data_collection_status': {'weather': {'data_quality': 'DEFERRED'}, 'soil': {'provenance': 'DEFERRED'}, 'market': {'data_quality': 'DEFERRED'}},
+      },
+    );
+
+    await tester.pumpWidget(_wrapScreen(const CropAdvisoryScreen(), service));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    await tester.ensureVisible(find.text('Auto-Detect Location & Recommend Crops'));
+    await tester.tap(find.text('Auto-Detect Location & Recommend Crops'));
+    await tester.runAsync(() async {
+      await Future.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.textContaining('Multiple administrative localities match this name'), findsOneWidget);
+    expect(find.text('Chittur Block Panchayat (BLOCK)'), findsOneWidget);
+    expect(find.text('Chittur-Thathamangalam Municipality (MUNICIPALITY)'), findsOneWidget);
+    expect(
+      find.text('No budget-qualified or data-complete crop alternatives matched your current constraints.'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('CropAdvisoryScreen shows no-alternatives message on non-ambiguous empty result', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final service = _FakeDecisionService(
+      onGetFarm: () async => _sampleFarm(areaComplete: true),
+      onAutoRecommend: (geoType) async => {
+        'geo_resolution_status': 'RESOLVED',
+        'geo_candidates': [],
+        'recommended_alternatives': [],
+        'stale_warnings': [],
+        'data_collection_status': {'weather': {'data_quality': 'UNAVAILABLE'}, 'soil': {'provenance': 'UNAVAILABLE'}, 'market': {'data_quality': 'UNAVAILABLE'}},
+      },
+    );
+
+    await tester.pumpWidget(_wrapScreen(const CropAdvisoryScreen(), service));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    await tester.ensureVisible(find.text('Auto-Detect Location & Recommend Crops'));
+    await tester.tap(find.text('Auto-Detect Location & Recommend Crops'));
+    await tester.runAsync(() async {
+      await Future.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(
+      find.text('No budget-qualified or data-complete crop alternatives matched your current constraints.'),
+      findsOneWidget,
+    );
   });
 }
