@@ -32,6 +32,7 @@ from app.models.activity import (
     AquacultureRecord,
 )
 from app.models.service import VeterinaryService, GeoRegionLanguageMap
+from app.models.geography import GeographicLocation
 from app.models.marketplace import Product
 from app.models.order import Order, OrderStatus
 from app.models.scheme import Scheme
@@ -80,6 +81,7 @@ __all__ = [
     "AquacultureRecord",
     "VeterinaryService",
     "GeoRegionLanguageMap",
+    "GeographicLocation",
     "Product",
     "Order",
     "OrderStatus",
