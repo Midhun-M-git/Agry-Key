@@ -582,3 +582,62 @@ class DecisionPlanResponse(BaseModel):
     missing_inputs: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
     disclaimers: List[str] = Field(default_factory=list)
+
+
+class AutoDecisionRequest(BaseModel):
+    """Location-driven automatic alternative crop recommendation request."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    village: Optional[str] = None
+    sub_district: Optional[str] = None
+    district: Optional[str] = None
+    state: Optional[str] = None
+    location_source: str = "GPS"
+    original_crop: Optional[str] = None
+    season: Optional[str] = None
+    farm_area: Optional[float] = Field(default=None, gt=0.0)
+    area_unit: str = "acres"
+    irrigation_available: Optional[bool] = None
+    budget_inr: Optional[float] = Field(default=None, gt=0.0)
+    risk_preference: RiskPreferenceLevel = RiskPreferenceLevel.BALANCED
+    allow_remote_soil: bool = False
+
+
+class AutoAlternativeCropItem(BaseModel):
+    """Profit-ranked alternative crop comparison card for mobile presentation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    crop_id: str
+    crop_name: str
+    suitability_status: str
+    expected_yield_t_ha: Optional[float] = None
+    expected_price_inr_per_tonne: Optional[float] = None
+    total_cultivation_cost_inr: Optional[float] = None
+    expected_net_profit_inr: Optional[float] = None
+    profit_difference_vs_original_inr: Optional[float] = None
+    investment_requirement_inr: Optional[float] = None
+    crop_duration_days: Optional[int] = None
+    market_availability: str
+    main_risks: List[str] = Field(default_factory=list)
+    confidence_level: str
+    data_quality: str
+    explanation: str
+
+
+class AutoDecisionResponse(BaseModel):
+    """Location-aware automatic recommendation response preserving M1-M6 determinism."""
+
+    model_config = ConfigDict(frozen=True)
+
+    location_context: Dict[str, Any]
+    data_collection_status: Dict[str, Any]
+    original_crop_id: Optional[str] = None
+    original_crop_net_profit_inr: Optional[float] = None
+    recommended_alternatives: List[AutoAlternativeCropItem] = Field(default_factory=list)
+    decision_plan: DecisionPlanResponse
+    stale_warnings: List[str] = Field(default_factory=list)
+    last_updated_at: Optional[str] = None

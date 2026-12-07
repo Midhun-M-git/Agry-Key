@@ -1,19 +1,34 @@
 """Authenticated farm decision planning router."""
 
+from datetime import datetime, timezone
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.intelligence.decision.ranking_models import MCDAWeightConfig
 from app.models.user import FarmerProfile
 from app.routers.onboarding import get_authorized_farmer_profile
-from app.schemas.decision import DecisionPlanRequest, DecisionPlanResponse
+from app.schemas.decision import (
+    AutoAlternativeCropItem,
+    AutoDecisionRequest,
+    AutoDecisionResponse,
+    ClimateObservationInput,
+    ClimatePlanInput,
+    DecisionPlanRequest,
+    DecisionPlanResponse,
+    DecisionPreferencesInput,
+    SoilObservationInput,
+    WaterPlanInput,
+)
+from app.services.agricultural_data_service import agricultural_data_service
 from app.services.decision_orchestration_service import (
     _dedupe_preserve_order,
     apply_authoritative_farm_profile,
     decision_orchestration_service,
 )
+from app.services.location_intelligence_service import resolve_location_agricultural_context
 
 logger = logging.getLogger(__name__)
 
@@ -61,3 +76,212 @@ async def plan_farm_decisions_endpoint(
             update={"warnings": _dedupe_preserve_order(list(response.warnings) + profile_notes)}
         )
     return response
+
+
+@router.post("/auto-recommend", response_model=AutoDecisionResponse)
+async def auto_recommend_crops_endpoint(
+    request: AutoDecisionRequest,
+    profile: FarmerProfile = Depends(get_authorized_farmer_profile),
+    db: Session = Depends(get_db),
+):
+    """Automatically resolve location agricultural context and rank profit-driven crop alternatives."""
+    loc_ctx = resolve_location_agricultural_context(
+        db,
+        latitude=request.latitude if request.latitude is not None else profile.latitude,
+        longitude=request.longitude if request.longitude is not None else profile.longitude,
+        state=request.state or profile.state,
+        district=request.district or profile.district,
+        sub_district=request.sub_district or profile.sub_district,
+        village=request.village or profile.village,
+        location_source=request.location_source,
+        farmer_profile=profile,
+        allow_remote_soil=request.allow_remote_soil,
+    )
+    resolved_loc = loc_ctx["location"]
+    eff_state = resolved_loc.get("state") or profile.state or "Kerala"
+    eff_district = resolved_loc.get("district") or profile.district or "Palakkad"
+
+    soil_ctx = loc_ctx["soil"]
+    soil_input = None
+    if soil_ctx.get("status") == "AVAILABLE":
+        soil_input = SoilObservationInput(
+            soil_ph=soil_ctx.get("ph_level"),
+            organic_carbon_pct=soil_ctx.get("organic_carbon_percent"),
+            source=soil_ctx.get("source") or "Knowledge Base",
+        )
+
+    weather_ctx = loc_ctx["weather"]
+    climate_input = None
+    if weather_ctx.get("status") == "AVAILABLE":
+        climate_input = ClimateObservationInput(
+            temperature_c=weather_ctx.get("temperature_c"),
+            rainfall_mm=weather_ctx.get("rainfall_mm"),
+            humidity_pct=weather_ctx.get("humidity_pct"),
+            source=weather_ctx.get("source") or "Knowledge Base",
+        )
+
+    # Resolve farm area from request or fallback to 1.0 acre if profile has no plots
+    eff_area = request.farm_area
+    eff_unit = request.area_unit
+    if eff_area is None:
+        total_plot_acres = sum(float(p.acreage) for p in (profile.plots or []) if getattr(p, "acreage", None))
+        eff_area = total_plot_acres if total_plot_acres > 0 else 1.0
+        eff_unit = "acres"
+
+    profit_weights = MCDAWeightConfig.normalized_from(
+        {
+            "expected_net_return": 0.45,
+            "agro_climatic_suitability": 0.20,
+            "water_suitability": 0.10,
+            "market_opportunity": 0.10,
+            "cultivation_cost_suitability": 0.05,
+            "production_and_price_risk": 0.05,
+            "market_accessibility": 0.05,
+        },
+        weights_version="mcda-weights-profit-driven-v1.0",
+    )
+
+    plan_req = DecisionPlanRequest(
+        state=eff_state,
+        district=eff_district,
+        taluk=resolved_loc.get("sub_district"),
+        farm_area=eff_area,
+        area_unit=eff_unit,
+        season=request.season,
+        soil_info=soil_input,
+        climate=ClimatePlanInput(current_weather=climate_input) if climate_input is not None else None,
+        water=WaterPlanInput(irrigation_available=request.irrigation_available),
+        preferences=DecisionPreferencesInput(
+            risk_preference=request.risk_preference,
+            mcda_weights=profit_weights,
+            include_conditional_crops=True,
+        ),
+    )
+
+    try:
+        effective_req, profile_notes, persisted_provenance = apply_authoritative_farm_profile(
+            plan_req,
+            profile=profile,
+            db=db,
+        )
+        plan_resp = decision_orchestration_service.plan_farm_decisions(
+            effective_req,
+            db=db,
+            authorized_farmer_profile_id=profile.id,
+            persisted_provenance=persisted_provenance,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.exception("Unhandled error during auto_recommend for farmer_profile_id=%s", profile.id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected internal error occurred while generating automatic crop recommendations.",
+        ) from exc
+
+    if profile_notes:
+        plan_resp = plan_resp.model_copy(
+            update={"warnings": _dedupe_preserve_order(list(plan_resp.warnings) + profile_notes)}
+        )
+
+    orig_id = None
+    if request.original_crop:
+        orig_prof = agricultural_data_service.get_crop_profile(request.original_crop)
+        orig_id = orig_prof.crop_id if orig_prof else request.original_crop.strip().lower()
+
+    ranked_items = list(plan_resp.ranking.primary_ranked_crops) + list(
+        plan_resp.ranking.conditional_ranked_crops
+    )
+    orig_net_profit = None
+    for item in ranked_items:
+        if orig_id and item.crop_id == orig_id:
+            orig_net_profit = item.financial_summary.expected_net_return_inr
+            break
+
+    mandis = loc_ctx["market"].get("mandis") or []
+    market_avail = f"{len(mandis)} mandis ({', '.join(mandis[:2])})" if mandis else "No local mandi records cached"
+
+    alt_items: list[AutoAlternativeCropItem] = []
+    for item in ranked_items:
+        crop_prof = agricultural_data_service.get_crop_profile(item.crop_id)
+        yield_rng = item.risk_assessment.yield_range_t_ha or {}
+        exp_yield = yield_rng.get("mid") or yield_rng.get("expected")
+        net_p = item.financial_summary.expected_net_return_inr
+        diff = (
+            round(net_p - orig_net_profit, 2)
+            if (net_p is not None and orig_net_profit is not None)
+            else None
+        )
+        alt_items.append(
+            AutoAlternativeCropItem(
+                crop_id=item.crop_id,
+                crop_name=item.crop_name,
+                suitability_status=item.feasibility_status.value,
+                expected_yield_t_ha=exp_yield,
+                expected_price_inr_per_tonne=item.financial_summary.expected_price_inr_per_tonne,
+                total_cultivation_cost_inr=item.financial_summary.total_costs_inr,
+                expected_net_profit_inr=net_p,
+                profit_difference_vs_original_inr=diff,
+                investment_requirement_inr=item.financial_summary.cultivation_investment_inr,
+                crop_duration_days=(
+                    getattr(crop_prof, "growing_duration_days", None)
+                    or getattr(crop_prof, "duration_days_max", None)
+                    or getattr(crop_prof, "max_duration_days", None)
+                ) if crop_prof else None,
+                market_availability=market_avail,
+                main_risks=list(item.risks)[:3],
+                confidence_level=item.evidence_quality,
+                data_quality=loc_ctx["market"].get("data_quality") or "UNAVAILABLE",
+                explanation=item.rank_explanation,
+            )
+        )
+
+    # Sort primarily by expected net profit descending, preserving agronomic feasibility
+    alt_items.sort(
+        key=lambda x: (
+            x.expected_net_profit_inr is not None,
+            x.expected_net_profit_inr if x.expected_net_profit_inr is not None else float("-inf"),
+        ),
+        reverse=True,
+    )
+
+    last_updated_candidates = [
+        loc_ctx["weather"].get("last_updated_at"),
+        loc_ctx["market"].get("last_updated_at"),
+    ]
+    last_updated = max((t for t in last_updated_candidates if t), default=datetime.now(timezone.utc).isoformat())
+
+    return AutoDecisionResponse(
+        location_context=resolved_loc,
+        data_collection_status={
+            "weather": {
+                "status": weather_ctx["status"],
+                "data_quality": weather_ctx["data_quality"],
+                "geographic_resolution": weather_ctx["geographic_resolution"],
+                "last_updated_at": weather_ctx["last_updated_at"],
+            },
+            "soil": {
+                "status": soil_ctx.get("status"),
+                "provenance": soil_ctx.get("source_classification") or soil_ctx.get("source"),
+                "geographic_resolution": soil_ctx.get("geographic_resolution"),
+            },
+            "market": {
+                "status": loc_ctx["market"]["status"],
+                "data_quality": loc_ctx["market"]["data_quality"],
+                "geographic_resolution": loc_ctx["market"]["geographic_resolution"],
+                "last_updated_at": loc_ctx["market"]["last_updated_at"],
+            },
+            "fuel": loc_ctx["fuel"],
+            "production_records_available": loc_ctx["production_records_available"],
+            "cultivation_cost_records_available": loc_ctx["cultivation_cost_records_available"],
+        },
+        original_crop_id=orig_id,
+        original_crop_net_profit_inr=orig_net_profit,
+        recommended_alternatives=alt_items,
+        decision_plan=plan_resp,
+        stale_warnings=loc_ctx["stale_warnings"],
+        last_updated_at=last_updated,
+    )

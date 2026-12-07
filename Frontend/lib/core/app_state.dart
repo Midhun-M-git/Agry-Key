@@ -220,6 +220,26 @@ class AppState {
   static double longitude = 0.0;
   static String state = '';
   static String district = '';
+
+  // Current device GPS location (kept separate from saved farm location)
+  static double deviceLatitude = 0.0;
+  static double deviceLongitude = 0.0;
+  static String deviceDistrict = '';
+  static String deviceState = '';
+  static String deviceVillage = '';
+  static String deviceCountry = '';
+  static String deviceLocationSource = '';
+
+  // Saved/confirmed farm location (authoritative for agricultural intelligence)
+  static double farmLatitude = 0.0;
+  static double farmLongitude = 0.0;
+  static String farmDistrict = '';
+  static String farmState = '';
+  static String farmSubDistrict = '';
+  static String farmVillage = '';
+  static String farmCountry = 'India';
+  static String farmLocationSource = '';
+  static bool farmLocationConfirmed = false;
   static String accessToken = '';
   static String refreshToken = '';
   static int? farmerProfileId;

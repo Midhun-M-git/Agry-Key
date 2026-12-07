@@ -9,53 +9,107 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.ingestion.dataset_adapters import FUTURE_DATASET_ADAPTERS, redact_secrets
-from app.models.climate import WeatherObservation
+from app.models.climate import HistoricalClimateData, WeatherObservation
 from app.models.economics import (
     CultivationCostRecord,
     DistrictCropProduction,
     FuelPriceIndex,
     MarketPriceTrend,
 )
+from app.models.farm import AgriculturalPlot
+from app.models.forecasting import PriceForecastHistory
 from app.models.ingestion import IngestionCheckpoint, IngestionRun
-from app.models.soil import FarmerSoilHealthCard, SoilSpatialEstimate
+from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard, SoilSpatialEstimate
+from app.models.user import FarmerProfile
 from app.services.agmarknet_fetcher import agmarknet_fetcher
 
 router = APIRouter(prefix="/data-quality", tags=["Data Quality"])
 
 
-def _dataset_summary(db: Session, model: Any, date_attr: str, quality_attr: str = "data_quality") -> Dict[str, Any]:
+PROVENANCE_CLASSIFICATIONS = {
+    "market_prices": "OFFICIAL_SOURCE",
+    "weather_observations": "HISTORICAL_OBSERVATION",
+    "historical_climate_data": "HISTORICAL_OBSERVATION",
+    "cultivation_costs": "OFFICIAL_SOURCE",
+    "crop_productions": "OFFICIAL_SOURCE",
+    "soil_spatial_estimates": "SOILGRIDS_SPATIAL_ESTIMATE",
+    "district_soil_surveys": "DISTRICT_SURVEY_ESTIMATE",
+    "fuel_prices": "OFFICIAL_SOURCE",
+    "farmer_soil_health_cards": "FARMER_LABORATORY",
+    "farmer_submitted_records": "FARMER_SUBMITTED",
+    "price_forecast_history": "FORECAST_ESTIMATE",
+}
+
+
+def _missing_pct(db: Session, model: Any, field_names: list[str], total: int) -> Dict[str, float]:
+    if total == 0:
+        return {name: 100.0 for name in field_names}
+    out: Dict[str, float] = {}
+    for name in field_names:
+        if hasattr(model, name):
+            nulls = db.query(model).filter(getattr(model, name).is_(None)).count()
+            out[name] = round((nulls / total) * 100.0, 2)
+    return out
+
+
+def _dataset_summary(
+    db: Session,
+    model: Any,
+    date_attr: str,
+    quality_attr: str = "data_quality",
+    *,
+    provenance_class: str = "OFFICIAL_SOURCE",
+    required_fields: list[str] | None = None,
+) -> Dict[str, Any]:
     total = db.query(model).count()
-    valid = db.query(model).filter(model.validation_status == ValidationStatus.VALID.value).count()
-    flagged = db.query(model).filter(model.validation_status == ValidationStatus.FLAGGED.value).count()
-    rejected = db.query(model).filter(model.validation_status == ValidationStatus.REJECTED.value).count()
-    col = getattr(model, date_attr)
-    earliest_date_row = db.query(func.min(col)).first()
-    latest_date_row = db.query(func.max(col)).first()
-    latest_fetch_row = db.query(func.max(model.fetched_at)).first()
+    valid = (
+        db.query(model).filter(model.validation_status == ValidationStatus.VALID.value).count()
+        if hasattr(model, "validation_status")
+        else total
+    )
+    flagged = (
+        db.query(model).filter(model.validation_status == ValidationStatus.FLAGGED.value).count()
+        if hasattr(model, "validation_status")
+        else 0
+    )
+    rejected = (
+        db.query(model).filter(model.validation_status == ValidationStatus.REJECTED.value).count()
+        if hasattr(model, "validation_status")
+        else 0
+    )
+    col = getattr(model, date_attr) if hasattr(model, date_attr) else None
+    earliest_date_row = db.query(func.min(col)).first() if col is not None else None
+    latest_date_row = db.query(func.max(col)).first() if col is not None else None
+    fetch_attr = "fetched_at" if hasattr(model, "fetched_at") else ("updated_at" if hasattr(model, "updated_at") else None)
+    latest_fetch_row = db.query(func.max(getattr(model, fetch_attr))).first() if fetch_attr else None
 
     if total == 0:
         status = DataQuality.UNAVAILABLE.value
-    elif db.query(model).filter(getattr(model, quality_attr) == DataQuality.LIVE.value).first():
+    elif hasattr(model, quality_attr) and db.query(model).filter(getattr(model, quality_attr) == DataQuality.LIVE.value).first():
         status = DataQuality.LIVE.value
-    elif db.query(model).filter(getattr(model, quality_attr) == DataQuality.HISTORICAL.value).first():
+    elif hasattr(model, quality_attr) and db.query(model).filter(getattr(model, quality_attr) == DataQuality.HISTORICAL.value).first():
         status = DataQuality.HISTORICAL.value
+    elif hasattr(model, quality_attr) and db.query(model).filter(getattr(model, quality_attr) == DataQuality.FARMER_PROVIDED.value).first():
+        status = DataQuality.FARMER_PROVIDED.value
     else:
         status = DataQuality.STALE.value
 
     return {
         "data_quality": status,
+        "provenance_classification": provenance_class,
         "total_records": total,
         "valid_records": valid,
         "flagged_records": flagged,
         "rejected_records": rejected,
+        "missing_field_pct": _missing_pct(db, model, required_fields or [], total),
         "earliest_observation_date": (
-            earliest_date_row[0].isoformat() if earliest_date_row and earliest_date_row[0] else None
+            earliest_date_row[0].isoformat() if earliest_date_row and hasattr(earliest_date_row[0], "isoformat") else None
         ),
         "latest_observation_date": (
-            latest_date_row[0].isoformat() if latest_date_row and latest_date_row[0] else None
+            latest_date_row[0].isoformat() if latest_date_row and hasattr(latest_date_row[0], "isoformat") else None
         ),
         "last_fetched_at": (
-            latest_fetch_row[0].isoformat() if latest_fetch_row and latest_fetch_row[0] else None
+            latest_fetch_row[0].isoformat() if latest_fetch_row and hasattr(latest_fetch_row[0], "isoformat") else None
         ),
     }
 
@@ -79,6 +133,11 @@ def build_data_quality_status(db: Session) -> Dict[str, Any]:
         .order_by(IngestionRun.completed_at.desc())
         .first()
     )
+    last_attempt = db.query(IngestionRun).order_by(IngestionRun.started_at.desc()).first()
+    failed_ingestion_count = db.query(IngestionRun).filter(IngestionRun.status == "FAILED").count()
+    total_duplicate_count = (
+        db.query(func.coalesce(func.sum(IngestionRun.records_skipped_duplicate), 0)).scalar() or 0
+    )
 
     valid_market = db.query(MarketPriceTrend).filter(
         (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
@@ -99,6 +158,13 @@ def build_data_quality_status(db: Session) -> Dict[str, Any]:
                 if last_success and last_success.completed_at
                 else None
             ),
+            "last_attempted_ingestion_at": (
+                last_attempt.started_at.isoformat()
+                if last_attempt and last_attempt.started_at
+                else None
+            ),
+            "failed_ingestion_count": int(failed_ingestion_count),
+            "total_duplicate_skipped_count": int(total_duplicate_count),
             "adapters": {
                 k: {
                     "implemented": spec.implemented,
@@ -114,18 +180,83 @@ def build_data_quality_status(db: Session) -> Dict[str, Any]:
             "distinct_mandis": distinct_mandis,
         },
         "datasets": {
-            "market_prices": _dataset_summary(db, MarketPriceTrend, "observation_date"),
-            "weather_observations": _dataset_summary(db, WeatherObservation, "observation_date"),
-            "cultivation_costs": _dataset_summary(db, CultivationCostRecord, "effective_date"),
-            "crop_productions": _dataset_summary(db, DistrictCropProduction, "publication_date"),
-            "soil_spatial_estimates": _dataset_summary(db, SoilSpatialEstimate, "fetched_at"),
-            "fuel_prices": {
-                "data_quality": DataQuality.HISTORICAL.value if db.query(FuelPriceIndex).count() > 0 else DataQuality.UNAVAILABLE.value,
-                "total_records": db.query(FuelPriceIndex).count(),
-            },
-            "farmer_soil_health_cards": {
-                "data_quality": DataQuality.FARMER_PROVIDED.value if db.query(FarmerSoilHealthCard).count() > 0 else DataQuality.UNAVAILABLE.value,
-                "total_records": db.query(FarmerSoilHealthCard).count(),
+            "market_prices": _dataset_summary(
+                db,
+                MarketPriceTrend,
+                "observation_date",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["market_prices"],
+                required_fields=["modal_price", "arrival_quantity"],
+            ),
+            "weather_observations": _dataset_summary(
+                db,
+                WeatherObservation,
+                "observation_date",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["weather_observations"],
+                required_fields=["rainfall_mm", "temp_mean_c", "relative_humidity_pct"],
+            ),
+            "historical_climate_data": _dataset_summary(
+                db,
+                HistoricalClimateData,
+                "month",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["historical_climate_data"],
+                required_fields=["avg_rainfall_mm_20yr", "avg_temp_min_c", "avg_temp_max_c"],
+            ),
+            "cultivation_costs": _dataset_summary(
+                db,
+                CultivationCostRecord,
+                "effective_date",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["cultivation_costs"],
+                required_fields=["amount", "unit", "season"],
+            ),
+            "crop_productions": _dataset_summary(
+                db,
+                DistrictCropProduction,
+                "publication_date",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["crop_productions"],
+                required_fields=["cultivated_area_ha", "production_tonnes", "calculated_yield_t_ha"],
+            ),
+            "soil_spatial_estimates": _dataset_summary(
+                db,
+                SoilSpatialEstimate,
+                "fetched_at",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["soil_spatial_estimates"],
+                required_fields=["ph_level", "organic_carbon_percent", "total_nitrogen_cg_per_kg"],
+            ),
+            "district_soil_surveys": _dataset_summary(
+                db,
+                DistrictSoilSurvey,
+                "tested_at",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["district_soil_surveys"],
+                required_fields=["ph_level", "organic_carbon_percent"],
+            ),
+            "fuel_prices": _dataset_summary(
+                db,
+                FuelPriceIndex,
+                "effective_date",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["fuel_prices"],
+                required_fields=["diesel_rate_per_liter", "petrol_rate_per_liter"],
+            ),
+            "farmer_soil_health_cards": _dataset_summary(
+                db,
+                FarmerSoilHealthCard,
+                "issue_date",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["farmer_soil_health_cards"],
+                required_fields=["ph_level", "organic_carbon_percent"],
+            ),
+            "price_forecast_history": _dataset_summary(
+                db,
+                PriceForecastHistory,
+                "target_date",
+                provenance_class=PROVENANCE_CLASSIFICATIONS["price_forecast_history"],
+                required_fields=["predicted_price"],
+            ),
+            "farmer_submitted_records": {
+                "data_quality": DataQuality.FARMER_PROVIDED.value
+                if db.query(FarmerProfile).count() > 0
+                else DataQuality.UNAVAILABLE.value,
+                "provenance_classification": PROVENANCE_CLASSIFICATIONS["farmer_submitted_records"],
+                "farmer_profiles_count": db.query(FarmerProfile).count(),
+                "agricultural_plots_count": db.query(AgriculturalPlot).count(),
             },
         },
         "checkpoints": [

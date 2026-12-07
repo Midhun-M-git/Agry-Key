@@ -3,16 +3,22 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
+import os
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.intelligence.constants import DISTRICT_CENTROIDS, DataQuality, ValidationStatus
 from app.intelligence.ingestion.cost_ingestor import cost_ingestor
+from app.intelligence.ingestion.fuel_ingestor import fuel_ingestor
 from app.intelligence.ingestion.market_ingestor import market_ingestor
+from app.intelligence.ingestion.production_ingestor import production_ingestor
 from app.intelligence.ingestion.soil_ingestor import soil_ingestor
 from app.intelligence.ingestion.weather_ingestor import weather_ingestor
+
+IST_TZ = ZoneInfo("Asia/Kolkata")
 from app.models.economics import MarketPriceTrend
 from app.models.ingestion import DataQualityReport, IngestionRun
 
@@ -61,6 +67,28 @@ class DataIngestionScheduler:
         db = SessionLocal()
         try:
             run = cost_ingestor.ingest_from_csv(db, csv_path=csv_path)
+            return {"status": run.status, "inserted": run.records_inserted}
+        finally:
+            db.close()
+
+    def run_fuel_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
+        resolved_path = csv_path or os.getenv("FUEL_PPAC_CSV_PATH")
+        if not resolved_path or not os.path.exists(resolved_path):
+            return {"status": "SKIPPED", "reason": "No PPAC fuel CSV path configured"}
+        db = SessionLocal()
+        try:
+            run = fuel_ingestor.ingest_from_csv(db, csv_path=resolved_path)
+            return {"status": run.status, "inserted": run.records_inserted}
+        finally:
+            db.close()
+
+    def run_production_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
+        resolved_path = csv_path or os.getenv("CROP_PRODUCTION_CSV_PATH")
+        if not resolved_path or not os.path.exists(resolved_path):
+            return {"status": "SKIPPED", "reason": "No DES/UPAg production CSV path configured"}
+        db = SessionLocal()
+        try:
+            run = production_ingestor.ingest_from_csv(db, csv_path=resolved_path)
             return {"status": run.status, "inserted": run.records_inserted}
         finally:
             db.close()
@@ -157,23 +185,46 @@ class DataIngestionScheduler:
         finally:
             db.close()
 
-    def run_full_cycle(self) -> Dict[str, Any]:
+    @staticmethod
+    def _run_isolated_step(name: str, fn: Callable[[], Any]) -> Any:
+        try:
+            return fn()
+        except Exception as exc:
+            logger.exception(f"[DataIngestionScheduler] Step '{name}' failed: {exc}")
+            return {"status": "FAILED", "error": str(exc)}
+
+    def run_full_cycle(
+        self,
+        *,
+        fuel_csv_path: Optional[str] = None,
+        production_csv_path: Optional[str] = None,
+        cost_csv_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
         if not self._lock.acquire(blocking=False):
             return {"status": "SKIPPED", "reason": "Ingestion cycle already running"}
         try:
-            market_res = self.run_market_job()
-            weather_res = self.run_weather_job()
-            forecast_weather_res = self.run_forecast_weather_job()
-            soil_res = self.run_soil_spatial_job()
-            cost_res = self.run_cost_job()
-            proc_res = self.run_data_processing_job()
-            freshness_res = self.check_freshness_and_drift()
+            now_ist = datetime.now(IST_TZ)
+            market_res = self._run_isolated_step("market", self.run_market_job)
+            weather_res = self._run_isolated_step("weather", self.run_weather_job)
+            forecast_weather_res = self._run_isolated_step("forecast_weather", self.run_forecast_weather_job)
+            soil_res = self._run_isolated_step("soil_spatial", self.run_soil_spatial_job)
+            fuel_res = self._run_isolated_step("fuel", lambda: self.run_fuel_job(csv_path=fuel_csv_path))
+            production_res = self._run_isolated_step(
+                "production", lambda: self.run_production_job(csv_path=production_csv_path)
+            )
+            cost_res = self._run_isolated_step("cost", lambda: self.run_cost_job(csv_path=cost_csv_path))
+            proc_res = self._run_isolated_step("processing", self.run_data_processing_job)
+            freshness_res = self._run_isolated_step("freshness_and_drift", self.check_freshness_and_drift)
             return {
                 "status": "COMPLETED",
+                "operational_timezone": "Asia/Kolkata",
+                "operational_date_ist": now_ist.date().isoformat(),
                 "market": market_res,
                 "weather": weather_res,
                 "forecast_weather": forecast_weather_res,
                 "soil_spatial": soil_res,
+                "fuel": fuel_res,
+                "production": production_res,
                 "cost": cost_res,
                 "processing": proc_res,
                 "freshness_and_drift": freshness_res,
