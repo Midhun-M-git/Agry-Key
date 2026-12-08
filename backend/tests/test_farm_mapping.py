@@ -398,7 +398,18 @@ def test_plot_boundary_api_crud_ownership_history_and_decision_integration():
         assert "GPS_WALK" in prov_area["notes"]
     finally:
         app.dependency_overrides.clear()
-        db.close()
+        try:
+            db.rollback()
+            for phone in ("+919900001001", "+919900001002"):
+                old_u = db.query(User).filter(User.phone_number == phone).first()
+                if old_u and old_u.profile:
+                    for pl in list(old_u.profile.plots):
+                        db.query(CropRecord).filter(CropRecord.plot_id == pl.id).delete()
+                        db.query(FarmerSoilHealthCard).filter(FarmerSoilHealthCard.plot_id == pl.id).update({"plot_id": None})
+                    db.delete(old_u)
+            db.commit()
+        finally:
+            db.close()
 
 
 def test_alembic_migration_f5a6b7c8d9e0_preserves_existing_plots(tmp_path: Path):
