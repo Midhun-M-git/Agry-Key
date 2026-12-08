@@ -26,6 +26,7 @@ import '../screens/edit_profile_screen.dart';
 import '../screens/equipment_screen.dart';
 import '../screens/experts_screen.dart';
 import '../screens/farmer_advisory_screen.dart';
+import '../screens/farm_map_measurement_screen.dart';
 import '../screens/farmer_onboarding_screen.dart';
 import '../screens/farmer_orders_screen.dart';
 import '../screens/farmer_products_screen.dart';
@@ -101,6 +102,15 @@ class AppRouter {
         GoRoute(path: '/profile-setup', name: 'profile-setup', builder: (_, __) => const ProfileSetupScreen()),
         GoRoute(path: '/location-setup', name: 'location-setup', builder: (_, __) => const LocationSetupScreen()),
         GoRoute(path: '/farmer-onboarding', name: 'farmer-onboarding', builder: (_, __) => const FarmerOnboardingScreen()),
+        GoRoute(
+          path: '/farm-mapping',
+          name: 'farm-mapping',
+          builder: (_, state) => FarmMapMeasurementScreen(
+            plotId: int.tryParse(state.uri.queryParameters['plotId'] ?? ''),
+            plotName: state.uri.queryParameters['plotName'] ?? 'Main Plot',
+            saveDirectlyToBackend: state.uri.queryParameters['saveDirectly'] == 'true',
+          ),
+        ),
         GoRoute(path: '/dashboard', name: 'dashboard', builder: (_, __) => const DashboardScreen()),
         GoRoute(path: '/buyer-dashboard', name: 'buyer-dashboard', builder: (_, __) => const BuyerDashboardScreen()),
         GoRoute(path: '/ai-assistant', name: 'ai-assistant', builder: (_, __) => const AIAssistantScreen()),
