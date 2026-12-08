@@ -144,6 +144,7 @@ async def auto_recommend_crops_endpoint(
             except ValueError:
                 parsed_obs_date = None
         raw_texture = soil_ctx.get("soil_texture")
+        raw_source = soil_ctx.get("source") or "Knowledge Base"
         soil_input = SoilObservationInput(
             soil_type=str(raw_texture).strip()[:50] if raw_texture else None,
             soil_ph=soil_ctx.get("ph_level"),
@@ -151,7 +152,9 @@ async def auto_recommend_crops_endpoint(
             nitrogen_kg_ha=soil_ctx.get("nitrogen_kg_per_hectare"),
             phosphorus_kg_ha=soil_ctx.get("phosphorus_kg_per_hectare"),
             potassium_kg_ha=soil_ctx.get("potassium_kg_per_hectare"),
-            source=soil_ctx.get("source") or "Knowledge Base",
+            # Bound to the schema limit defensively; the full source label is
+            # preserved untruncated in data_collection_status.soil provenance.
+            source=str(raw_source)[:1024],
             observation_date=parsed_obs_date,
             data_quality=soil_dq,
             evidence_type=soil_ctx.get("evidence_type"),

@@ -127,7 +127,7 @@ class SoilObservationInput(BaseModel):
     organic_carbon_pct: Optional[float] = Field(default=None, ge=0.0, le=15.0)
     drainage: Optional[str] = Field(default=None, min_length=1, max_length=40)
     use_regional_soil_estimate: bool = False
-    source: Optional[str] = Field(default=None, max_length=160)
+    source: Optional[str] = Field(default=None, max_length=1024)
     observation_date: Optional[date] = None
     data_quality: Optional[DataQuality] = None
     evidence_type: Optional[str] = Field(default=None, max_length=40)

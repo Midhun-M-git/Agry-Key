@@ -541,9 +541,11 @@ class AgriculturalDataService:
         # Descriptive water_source strings (Canal, Well, Pond, Rainfed) must never
         # manufacture an operational irrigation_available assertion or claim FARMER_PROVIDED.
 
-        def _apply_resolved_soil(res: Dict[str, Any]) -> None:
+        def _apply_resolved_soil(res: Dict[str, Any]) -> List[str]:
+            """Apply a resolved soil result; returns the context keys it populated."""
+            filled: List[str] = []
             if not res:
-                return
+                return filled
             if ctx["soil_resolution"] is None or (
                 res.get("status") == "AVAILABLE"
                 and res.get("source_classification") == "FARMER_LABORATORY"
@@ -567,7 +569,7 @@ class AgriculturalDataService:
                 }
 
             if res.get("status") != "AVAILABLE":
-                return
+                return filled
 
             src_cls = res.get("source_classification")
             if src_cls == "FARMER_LABORATORY":
@@ -575,9 +577,11 @@ class AgriculturalDataService:
                 if ctx["soil_ph"] is None and res.get("ph_level") is not None:
                     ctx["soil_ph"] = float(res["ph_level"])
                     ctx["provenance"]["soil_ph"] = f"SHC_LAB:{lab_name}"
+                    filled.append("soil_ph")
                 if ctx["organic_carbon_pct"] is None and res.get("organic_carbon_percent") is not None:
                     ctx["organic_carbon_pct"] = float(res["organic_carbon_percent"])
                     ctx["provenance"]["organic_carbon_pct"] = f"SHC_LAB:{lab_name}"
+                    filled.append("organic_carbon_pct")
                 for nutrient, attr in (
                     ("nitrogen_kg_ha", "nitrogen_status"),
                     ("phosphorus_kg_ha", "phosphorus_status"),
@@ -589,7 +593,8 @@ class AgriculturalDataService:
                         if est is not None:
                             ctx[nutrient] = est
                             ctx["provenance"][nutrient] = f"SHC_STATUS:{status_val}"
-                return
+                            filled.append(nutrient)
+                return filled
 
             # Tier 2 (Matched Official Local Survey) or Tier 3 (SoilGrids v2.0 250m)
             source_tag = res.get("source") or src_cls or "Soil Intelligence"
@@ -606,6 +611,8 @@ class AgriculturalDataService:
                     val = res[src_k]
                     ctx[dst_k] = str(val).upper().replace(" ", "_") if dst_k == "soil_type" else float(val)
                     ctx["provenance"][dst_k] = f"{DataQuality.ESTIMATED.value}:{source_tag}"
+                    filled.append(dst_k)
+            return filled
 
         # 1. Unified soil resolution via SoilIngestor (Tier 1 SHC when farmer_profile_id present;
         #    Tier 2 local survey & Tier 3 SoilGrids ONLY when use_regional_soil_estimate=True)
@@ -655,7 +662,23 @@ class AgriculturalDataService:
                     allow_geospatial_fallback=True,
                 )
                 if fallback_res.get("status") == "AVAILABLE":
-                    _apply_resolved_soil(fallback_res)
+                    supplemented_fields = _apply_resolved_soil(fallback_res)
+                    if supplemented_fields and ctx.get("soil_resolution") is not None:
+                        # Mixed-evidence aggregate: keep field-level provenance labels and
+                        # describe both contributing sources in the aggregate metadata.
+                        agg = ctx["soil_resolution"]
+                        agg["evidence_type"] = "HYBRID"
+                        agg["hybrid"] = True
+                        agg["supplemented_fields"] = supplemented_fields
+                        agg["supplemented_by"] = {
+                            "source_classification": fallback_res.get("source_classification"),
+                            "source": fallback_res.get("source"),
+                            "evidence_type": fallback_res.get("evidence_type"),
+                            "data_quality": fallback_res.get("data_quality"),
+                            "geographic_coverage": fallback_res.get("geographic_coverage"),
+                            "confidence": fallback_res.get("confidence"),
+                            "limitations": fallback_res.get("limitations"),
+                        }
 
         # 3. Optional Historical Weather DB aggregation when climate params omitted
         if db is not None and (ctx["rainfall_mm"] is None or ctx["temperature_c"] is None or ctx["humidity_pct"] is None):

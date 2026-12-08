@@ -1,0 +1,534 @@
+"""Regression tests for Soil Intelligence Resolver review corrections."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi.testclient import TestClient
+import pytest
+
+from app.core.database import SessionLocal, get_db
+from app.core.security import create_access_token
+from app.intelligence.constants import DataQuality, ValidationStatus
+from app.intelligence.ingestion.base_ingestor import build_stable_dedupe_key
+from app.intelligence.ingestion.soil_ingestor import SoilIngestor
+from app.main import app
+from app.models.farm import AgriculturalPlot
+from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard, SoilSpatialEstimate
+from app.models.user import FarmerProfile, User, UserRole
+from app.core.regions import district_registry
+from app.services.agricultural_data_service import agricultural_data_service
+from app.services.geographic_master_service import ensure_pilot_geographies_seeded
+
+
+_TEST_PHONES = (
+    "+919870002001",
+    "+919870002002",
+    "+919870002003",
+    "+919870002004",
+    "+919870002005",
+    "+919870002006",
+)
+
+
+def _cleanup(db) -> None:
+    for phone in _TEST_PHONES:
+        user = db.query(User).filter(User.phone_number == phone).first()
+        if user is not None:
+            prof = db.query(FarmerProfile).filter(FarmerProfile.user_id == user.id).first()
+            if prof is not None:
+                db.query(FarmerSoilHealthCard).filter(
+                    FarmerSoilHealthCard.farmer_profile_id == prof.id
+                ).delete(synchronize_session=False)
+                db.query(AgriculturalPlot).filter(
+                    AgriculturalPlot.farmer_profile_id == prof.id
+                ).delete(synchronize_session=False)
+                db.delete(prof)
+            db.delete(user)
+
+    db.query(DistrictSoilSurvey).filter(
+        DistrictSoilSurvey.surveyor_name.like("TestCorr:%")
+    ).delete(synchronize_session=False)
+    db.query(SoilSpatialEstimate).filter(
+        SoilSpatialEstimate.state.in_(["Kerala", "TestState"])
+    ).delete(synchronize_session=False)
+    db.commit()
+
+
+@pytest.fixture()
+def db_session():
+    db = SessionLocal()
+    ensure_pilot_geographies_seeded(db)
+    db.commit()
+    _cleanup(db)
+    try:
+        yield db
+    finally:
+        db.rollback()
+        _cleanup(db)
+        db.close()
+
+
+def _make_farmer(db, phone, *, state="Kerala", district="Palakkad", village="Pudussery",
+                 latitude=None, longitude=None, sub_district=None):
+    user = User(phone_number=phone, full_name=f"Corr {phone[-4:]}", role=UserRole.FARMER)
+    db.add(user)
+    db.flush()
+    prof = FarmerProfile(
+        user_id=user.id,
+        state=state,
+        district=district,
+        village=village,
+        sub_district=sub_district,
+        latitude=latitude,
+        longitude=longitude,
+    )
+    db.add(prof)
+    db.flush()
+    return user, prof
+
+
+def _soilgrids_row(db, lat, lon, *, ph=6.0, oc=0.8, texture="LOAMY", state="Kerala", district="Palakkad",
+                   validation_status=ValidationStatus.VALID.value):
+    lat_r, lon_r = round(float(lat), 3), round(float(lon), 3)
+    row = SoilSpatialEstimate(
+        state=state,
+        district=district,
+        latitude=lat_r,
+        longitude=lon_r,
+        depth_cm="0-5cm",
+        ph_level=ph,
+        organic_carbon_percent=oc,
+        total_nitrogen_cg_per_kg=150.0,
+        total_nitrogen_unit="cg/kg",
+        soil_texture=texture,
+        official_source="SoilGrids v2.0",
+        spatial_resolution="250m",
+        data_quality=DataQuality.ESTIMATED.value,
+        validation_status=validation_status,
+        dedupe_key=build_stable_dedupe_key("soilgrids_v2", lat_r, lon_r, "0-5cm"),
+        fetched_at=datetime.now(timezone.utc),
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def test_unlocated_explicit_plot_never_inherits_profile_coordinates(db_session):
+    """Explicit plot without coordinates must not inherit non-centroid profile coords as plot-specific."""
+    prof_lat, prof_lon = 10.95, 76.80  # valid, non-centroid Palakkad-area coordinates
+    _, prof = _make_farmer(
+        db_session, "+919870002001",
+        latitude=prof_lat, longitude=prof_lon,
+    )
+    plot = AgriculturalPlot(
+        farmer_profile_id=prof.id,
+        plot_name="Unlocated Plot",
+        acreage=1.0,
+        soil_type="LOAMY",
+        water_source="RAINFED",
+        latitude=None,
+        longitude=None,
+    )
+    db_session.add(plot)
+    db_session.commit()
+    _soilgrids_row(db_session, prof_lat, prof_lon, ph=5.5)
+
+    ingestor = SoilIngestor()
+
+    # Resolver-level: even if a caller passes profile coordinates alongside an
+    # explicit unlocated plot_id, the result must not be plot-specific.
+    res = ingestor.resolve_soil_with_provenance(
+        db_session,
+        farmer_profile_id=prof.id,
+        plot_id=plot.id,
+        state="Kerala",
+        district="Palakkad",
+        village="Pudussery",
+        latitude=prof_lat,
+        longitude=prof_lon,
+        allow_remote_soilgrids=False,
+    )
+    assert res["status"] == "AVAILABLE"
+    assert res["source_classification"] == "SOILGRIDS_SPATIAL_ESTIMATE"
+    assert res["is_plot_specific"] is False
+    assert res["geographic_coverage"]["scope"] == "COORDINATE_250M"
+
+    # Endpoint-level: /soil/resolve must not pass profile coordinates for an
+    # unlocated explicit plot -> scoped estimate or INSUFFICIENT_DATA.
+    user = db_session.query(User).filter(User.phone_number == "+919870002001").first()
+
+    def _ov():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _ov
+    try:
+        client = TestClient(app)
+        tok = create_access_token(str(user.id))
+        resp = client.get(
+            "/api/v1/soil/resolve",
+            headers={"Authorization": f"Bearer {tok}"},
+            params={"plot_id": plot.id},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["status"] == "INSUFFICIENT_DATA"
+        assert data["is_plot_specific"] is False
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_multi_plot_shc_resolution_and_cross_plot_isolation(db_session):
+    """SHC plot filtering is separate from coordinate plot selection."""
+    coord_lat, coord_lon = 10.80, 76.75
+    _, prof = _make_farmer(db_session, "+919870002002")
+    plot_coords = AgriculturalPlot(
+        farmer_profile_id=prof.id,
+        plot_name="Coordinated Plot",
+        acreage=1.0,
+        soil_type="LOAMY",
+        water_source="CANAL",
+        latitude=coord_lat,
+        longitude=coord_lon,
+    )
+    plot_shc = AgriculturalPlot(
+        farmer_profile_id=prof.id,
+        plot_name="SHC Plot",
+        acreage=1.0,
+        soil_type="CLAY_LOAM",
+        water_source="WELL",
+        latitude=None,
+        longitude=None,
+    )
+    db_session.add_all([plot_coords, plot_shc])
+    db_session.commit()
+    _soilgrids_row(db_session, coord_lat, coord_lon, ph=6.4)
+    shc = FarmerSoilHealthCard(
+        farmer_profile_id=prof.id,
+        plot_id=plot_shc.id,
+        ph_level=6.1,
+        organic_carbon_percent=0.9,
+        nitrogen_status="LOW",
+        phosphorus_status="MEDIUM",
+        potassium_status="HIGH",
+        testing_lab_name="KVK Test Lab",
+        issue_date=datetime(2026, 5, 1, tzinfo=timezone.utc),
+    )
+    db_session.add(shc)
+    db_session.commit()
+
+    ingestor = SoilIngestor()
+
+    # plot_id omitted: the SHC bound to the other plot must NOT be excluded
+    # just because a different plot supplies coordinates.
+    res_omitted = ingestor.resolve_soil_with_provenance(
+        db_session,
+        farmer_profile_id=prof.id,
+        state="Kerala",
+        district="Palakkad",
+        village="Pudussery",
+        allow_remote_soilgrids=False,
+    )
+    assert res_omitted["status"] == "AVAILABLE"
+    assert res_omitted["source_classification"] == "FARMER_LABORATORY"
+    assert res_omitted["geographic_coverage"]["plot_id"] == plot_shc.id
+
+    # Explicit plot with coordinates: the other plot's SHC must never leak.
+    res_explicit = ingestor.resolve_soil_with_provenance(
+        db_session,
+        farmer_profile_id=prof.id,
+        plot_id=plot_coords.id,
+        state="Kerala",
+        district="Palakkad",
+        village="Pudussery",
+        allow_remote_soilgrids=False,
+    )
+    assert res_explicit["status"] == "AVAILABLE"
+    assert res_explicit["source_classification"] == "SOILGRIDS_SPATIAL_ESTIMATE"
+    assert res_explicit["geographic_coverage"]["plot_id"] == plot_coords.id
+    assert res_explicit["ph_level"] == pytest.approx(6.4)
+
+    # Explicit SHC plot returns its own measured card.
+    res_shc_plot = ingestor.resolve_soil_with_provenance(
+        db_session,
+        farmer_profile_id=prof.id,
+        plot_id=plot_shc.id,
+        state="Kerala",
+        district="Palakkad",
+        allow_remote_soilgrids=False,
+    )
+    assert res_shc_plot["source_classification"] == "FARMER_LABORATORY"
+    assert res_shc_plot["ph_level"] == pytest.approx(6.1)
+    assert res_shc_plot["geographic_coverage"]["plot_id"] == plot_shc.id
+
+
+def test_chittur_taluk_only_is_low_confidence_non_exact_and_ambiguous_village_never_matches(db_session):
+    ingestor = SoilIngestor()
+
+    # Taluk-only request against village-scoped survey entries: partial coverage,
+    # LOW confidence, non-exact.
+    res_taluk = ingestor.resolve_soil_with_provenance(
+        db_session,
+        state="Kerala",
+        district="Palakkad",
+        taluk="Chittur",
+        allow_remote_soilgrids=False,
+    )
+    assert res_taluk["status"] == "AVAILABLE"
+    assert res_taluk["source_classification"] == "DISTRICT_SURVEY_ESTIMATE"
+    assert res_taluk["geographic_coverage"]["scope"] == "BLOCK_TALUK"
+    assert res_taluk["geographic_coverage"]["is_exact_match"] is False
+    assert res_taluk["confidence"] == "LOW"
+    assert any("not whole-taluk" in lim for lim in res_taluk["limitations"])
+
+    # "Chittur" is an ambiguous locality (Block Panchayat + Municipality); a
+    # village-scoped request must never be satisfied by taluk-level survey data.
+    for kwargs in (
+        {"village": "Chittur"},
+        {"village": "Chittur", "taluk": "Chittur"},
+    ):
+        res_village = ingestor.resolve_soil_with_provenance(
+            db_session,
+            state="Kerala",
+            district="Palakkad",
+            allow_remote_soilgrids=False,
+            **kwargs,
+        )
+        assert res_village["status"] == "INSUFFICIENT_DATA", kwargs
+        assert res_village["confidence"] == "INSUFFICIENT"
+
+
+def test_long_survey_authority_source_does_not_break_decision_endpoint(db_session):
+    """Survey authority + locality labels longer than 160 chars must not 500."""
+    long_authority = (
+        "Kerala State Soil Survey and Soil Testing Laboratory Directorate of "
+        "Agriculture Development and Farmers Welfare Department Government of "
+        "Kerala (long-running village soil health monitoring programme)"
+    )
+    assert len(long_authority) > 160
+    injected = {
+        "state": "Kerala",
+        "district": "Longdist",
+        "survey_authority": long_authority,
+        "last_updated": "2026-06-01",
+        "panchayaths_and_taluks": [
+            {
+                "taluk": "Testtaluk",
+                "village_panchayath": "Testville",
+                "predominant_soil_type": "LATERITE",
+                "ph_level": 6.4,
+                "organic_carbon_percent": 0.7,
+                "nitrogen_kg_ha": 240.0,
+                "phosphorus_kg_ha": 20.0,
+                "potassium_kg_ha": 200.0,
+                "water_table_depth_m": 8.0,
+                "suitable_crops": ["Paddy"],
+            }
+        ],
+    }
+    district_registry._soil_surveys["longdist"] = injected
+    try:
+        ingestor = SoilIngestor()
+        res = ingestor.resolve_soil_with_provenance(
+            db_session,
+            state="Kerala",
+            district="Longdist",
+            village="Testville",
+            allow_remote_soilgrids=False,
+        )
+        assert res["status"] == "AVAILABLE"
+        assert len(res["source"]) > 160
+        assert long_authority in res["source"]
+
+        _, prof = _make_farmer(
+            db_session, "+919870002003",
+            district="Longdist", village="Testville",
+        )
+
+        def _ov():
+            yield db_session
+
+        app.dependency_overrides[get_db] = _ov
+        try:
+            client = TestClient(app)
+            user = db_session.query(User).filter(User.phone_number == "+919870002003").first()
+            tok = create_access_token(str(user.id))
+            resp = client.post(
+                "/api/v1/decision/auto-recommend",
+                headers={"Authorization": f"Bearer {tok}"},
+                json={"season": "KHARIF"},
+            )
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            soil_status = body["data_collection_status"]["soil"]
+            assert soil_status["status"] == "AVAILABLE"
+            # Full source label preserved in provenance (not truncated to 160).
+            assert soil_status["source"] == res["source"]
+            assert len(soil_status["source"]) > 160
+        finally:
+            app.dependency_overrides.clear()
+    finally:
+        district_registry._soil_surveys.pop("longdist", None)
+
+
+def test_crop_endpoints_resolve_district_from_profile_and_reject_foreign_plots(db_session):
+    """Authenticated farmer's profile supplies omitted state/district; foreign plots 404."""
+    _, prof_co = _make_farmer(
+        db_session, "+919870002004",
+        state="Tamil Nadu", district="Coimbatore", village=None,
+    )
+    _, prof_a = _make_farmer(db_session, "+919870002005", district="Palakkad")
+    _, prof_b = _make_farmer(db_session, "+919870002006", district="Palakkad")
+    own_plot = AgriculturalPlot(
+        farmer_profile_id=prof_a.id, plot_name="Own", acreage=1.0,
+        soil_type="LOAMY", water_source="CANAL",
+    )
+    foreign_plot = AgriculturalPlot(
+        farmer_profile_id=prof_b.id, plot_name="Foreign", acreage=1.0,
+        soil_type="LOAMY", water_source="CANAL",
+    )
+    db_session.add_all([own_plot, foreign_plot])
+    db_session.commit()
+
+    def _ov():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _ov
+    try:
+        client = TestClient(app)
+        tok_co = create_access_token(str(db_session.query(User).filter(
+            User.phone_number == "+919870002004").first().id))
+        tok_a = create_access_token(str(db_session.query(User).filter(
+            User.phone_number == "+919870002005").first().id))
+
+        # Coimbatore farmer, no explicit state/district -> profile location wins.
+        suit = client.get(
+            "/api/v1/crops/suitability",
+            headers={"Authorization": f"Bearer {tok_co}"},
+            params={"crop": "Paddy"},
+        )
+        assert suit.status_code == 200, suit.text
+        assert suit.json()["district"] == "Coimbatore"
+        assert suit.json()["state"] == "Tamil Nadu"
+
+        yld = client.post(
+            "/api/v1/crops/estimate-yield",
+            headers={"Authorization": f"Bearer {tok_co}"},
+            json={"crop_name": "Paddy"},
+        )
+        assert yld.status_code == 200, yld.text
+        assert yld.json()["district"] == "Coimbatore"
+
+        # Anonymous/public regional defaults are preserved.
+        anon = client.get("/api/v1/crops/suitability", params={"crop": "Paddy"})
+        assert anon.status_code == 200, anon.text
+        assert anon.json()["district"] == "Palakkad"
+        assert anon.json()["state"] == "Kerala"
+
+        # Foreign and nonexistent plot IDs return 404 on both crop endpoints.
+        for params_plot in (foreign_plot.id, 999999):
+            r1 = client.get(
+                "/api/v1/crops/suitability",
+                headers={"Authorization": f"Bearer {tok_a}"},
+                params={"crop": "Paddy", "plot_id": params_plot},
+            )
+            assert r1.status_code == 404, (params_plot, r1.text)
+            r2 = client.post(
+                "/api/v1/crops/estimate-yield",
+                headers={"Authorization": f"Bearer {tok_a}"},
+                json={"crop_name": "Paddy", "plot_id": params_plot},
+            )
+            assert r2.status_code == 404, (params_plot, r2.text)
+
+        # Anonymous callers cannot probe plot IDs either.
+        r3 = client.get(
+            "/api/v1/crops/suitability",
+            params={"crop": "Paddy", "plot_id": own_plot.id},
+        )
+        assert r3.status_code == 404
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_hybrid_shc_and_spatial_estimate_keep_field_level_provenance(db_session):
+    """Partial SHC supplemented by SoilGrids retains per-field evidence labels."""
+    lat, lon = 10.82, 76.70
+    _, prof = _make_farmer(db_session, "+919870002001")
+    db_session.add(
+        FarmerSoilHealthCard(
+            farmer_profile_id=prof.id,
+            plot_id=None,
+            ph_level=5.4,
+            organic_carbon_percent=None,  # missing -> must be supplemented
+            nitrogen_status="LOW",
+            phosphorus_status="MEDIUM",
+            potassium_status="HIGH",
+            testing_lab_name="KVK Hybrid Lab",
+            issue_date=datetime(2026, 5, 1, tzinfo=timezone.utc),
+        )
+    )
+    db_session.commit()
+    _soilgrids_row(db_session, lat, lon, ph=5.9, oc=0.95, texture="SANDY_CLAY_LOAM")
+
+    ctx = agricultural_data_service.resolve_environmental_context(
+        state="Kerala",
+        district="Palakkad",
+        village="Pudussery",
+        latitude=lat,
+        longitude=lon,
+        farmer_profile_id=prof.id,
+        use_regional_soil_estimate=True,
+        db=db_session,
+    )
+
+    prov = ctx["provenance"]
+    # Field-level labels: SHC fields keep lab provenance; supplemented fields
+    # keep ESTIMATED spatial-estimate provenance.
+    assert prov["soil_ph"].startswith("SHC_LAB:")
+    assert prov["soil_type"].startswith("ESTIMATED:")
+    assert prov["organic_carbon_pct"].startswith("ESTIMATED:")
+    assert prov["nitrogen_kg_ha"].startswith("SHC_STATUS:")
+
+    agg = ctx["soil_resolution"]
+    assert agg is not None
+    assert agg["evidence_type"] == "HYBRID"
+    assert agg["hybrid"] is True
+    assert set(agg["supplemented_fields"]) >= {"soil_type", "organic_carbon_pct"}
+    assert agg["supplemented_by"]["source_classification"] == "SOILGRIDS_SPATIAL_ESTIMATE"
+    assert agg["supplemented_by"]["evidence_type"] == "ESTIMATED"
+
+
+def test_rejected_soilgrids_cache_rows_are_not_reused(db_session):
+    """REJECTED SoilSpatialEstimate rows must not be served from cache."""
+    lat, lon = 10.85, 76.72
+    rejected = _soilgrids_row(
+        db_session, lat, lon, ph=4.1,
+        validation_status=ValidationStatus.REJECTED.value,
+    )
+    ingestor = SoilIngestor()
+
+    cached = ingestor.get_or_fetch_soilgrids(
+        db_session, latitude=lat, longitude=lon, allow_remote=False,
+    )
+    assert cached is None
+
+    res = ingestor.resolve_soil_with_provenance(
+        db_session,
+        state="Kerala",
+        district="Palakkad",
+        village="Pudussery",
+        latitude=lat,
+        longitude=lon,
+        allow_remote_soilgrids=False,
+    )
+    assert res["status"] == "INSUFFICIENT_DATA"
+    assert res["ph_level"] is None
+
+    # Re-validated rows become eligible again.
+    rejected.validation_status = ValidationStatus.VALID.value
+    db_session.commit()
+    cached2 = ingestor.get_or_fetch_soilgrids(
+        db_session, latitude=lat, longitude=lon, allow_remote=False,
+    )
+    assert cached2 is not None
+    assert cached2.id == rejected.id

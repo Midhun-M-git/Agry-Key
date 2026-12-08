@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.models.farm import AgriculturalPlot
 from app.models.user import FarmerProfile, User, UserRole
 from app.routers.auth import get_optional_user
 from app.schemas.crops import (
@@ -73,6 +74,40 @@ def _resolve_authorized_farmer_profile_id(
     return None
 
 
+def _resolve_authorized_plot(
+    plot_id: Optional[int],
+    authorized_farmer_profile_id: Optional[int],
+    db: Session,
+) -> Optional[AgriculturalPlot]:
+    """Validate explicit plot ownership; foreign or nonexistent plots return 404.
+
+    Anonymous callers and non-farmer roles have no owned profile, so any explicit
+    `plot_id` is treated as not found (public regional behavior is preserved when
+    `plot_id` is omitted).
+    """
+    if plot_id is None:
+        return None
+    if authorized_farmer_profile_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Farm plot not found.",
+        )
+    plot = (
+        db.query(AgriculturalPlot)
+        .filter(
+            AgriculturalPlot.id == plot_id,
+            AgriculturalPlot.farmer_profile_id == authorized_farmer_profile_id,
+        )
+        .first()
+    )
+    if plot is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Farm plot not found.",
+        )
+    return plot
+
+
 @router.get("/catalog", response_model=CropCatalogResponse)
 def get_crop_catalog():
     """Returns supported Kerala / Palakkad crops with official agronomic envelopes and data sources."""
@@ -104,8 +139,8 @@ def get_crop_catalog():
 
 @router.get("/suitability", response_model=CropSuitabilityResponse)
 def assess_crop_suitability(
-    state: str = Query(default="Kerala", min_length=1, max_length=80),
-    district: str = Query(default="Palakkad", min_length=1, max_length=80),
+    state: Optional[str] = Query(default=None, min_length=1, max_length=80),
+    district: Optional[str] = Query(default=None, min_length=1, max_length=80),
     taluk: Optional[str] = Query(default=None, max_length=80),
     season: Optional[str] = Query(default=None, max_length=40),
     soil_type: Optional[str] = Query(default=None, max_length=50),
@@ -142,18 +177,24 @@ def assess_crop_suitability(
         current_user,
         db,
     )
+    _resolve_authorized_plot(plot_id, authorized_profile_id, db)
+    eff_state, eff_district = state, district
     eff_taluk, eff_village, eff_lat, eff_lon = taluk, village, latitude, longitude
     if authorized_profile_id is not None:
         prof = db.query(FarmerProfile).filter(FarmerProfile.id == authorized_profile_id).first()
         if prof is not None:
+            eff_state = eff_state or prof.state
+            eff_district = eff_district or prof.district
             eff_taluk = eff_taluk or prof.sub_district
             eff_village = eff_village or prof.village
-            if eff_lat is None and eff_lon is None:
+            # An explicitly requested plot must never inherit profile coordinates;
+            # the resolver uses verified plot geometry or returns a scoped estimate.
+            if plot_id is None and eff_lat is None and eff_lon is None:
                 eff_lat, eff_lon = prof.latitude, prof.longitude
     return crop_suitability_service.assess_all(
         crop=crop,
-        state=state,
-        district=district,
+        state=eff_state,
+        district=eff_district,
         taluk=eff_taluk,
         block=block,
         panchayat=panchayat,
@@ -196,19 +237,23 @@ def estimate_crop_yield(
         current_user,
         db,
     )
+    _resolve_authorized_plot(req.plot_id, authorized_profile_id, db)
+    eff_state, eff_district = req.state, req.district
     eff_taluk, eff_village, eff_lat, eff_lon = req.taluk, req.village, req.latitude, req.longitude
     if authorized_profile_id is not None:
         prof = db.query(FarmerProfile).filter(FarmerProfile.id == authorized_profile_id).first()
         if prof is not None:
+            eff_state = eff_state or prof.state
+            eff_district = eff_district or prof.district
             eff_taluk = eff_taluk or prof.sub_district
             eff_village = eff_village or prof.village
-            if eff_lat is None and eff_lon is None:
+            if req.plot_id is None and eff_lat is None and eff_lon is None:
                 eff_lat, eff_lon = prof.latitude, prof.longitude
     return yield_estimation_service.estimate_crop_yield(
         crop_name=req.crop_name,
         db=db,
-        state=req.state,
-        district=req.district,
+        state=eff_state,
+        district=eff_district,
         taluk=eff_taluk,
         block=req.block,
         panchayat=req.panchayat,
