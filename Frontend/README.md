@@ -1,16 +1,72 @@
-# agrikey
+# Agry-Key Flutter Application
 
-A new Flutter project.
+The mobile and web frontend for Agry-Key is built with Flutter. It provides the user-facing experience for regional market intelligence, farm profiles, voice interactions, and agricultural information.
 
-## Getting Started
+## Prerequisites
 
-This project is a starting point for a Flutter application.
+- Flutter SDK (includes Dart)
+- Android Studio or VS Code
+- An Android emulator, physical device, or supported web browser
 
-A few resources to get you started if this is your first Flutter project:
+Verify your Flutter installation:
 
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
+```bash
+flutter doctor
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Setup
+
+From the repository root:
+
+```bash
+cd Frontend
+flutter pub get
+flutter run
+```
+
+To run on web:
+
+```bash
+flutter run -d chrome
+```
+
+## Backend URL
+
+Configure the app to use a local or hosted Agry-Key backend before testing API-dependent features. Keep environment-specific host values out of committed secrets/configuration.
+
+For an Android emulator reaching a backend on the host machine, the host is commonly available at:
+
+```text
+http://10.0.2.2:8000
+```
+
+`localhost:8000` may refer to the emulator itself, rather than your development machine.
+
+## Build an Android APK
+
+```bash
+flutter build apk --release
+```
+
+The generated APK is typically located at:
+
+```text
+build/app/outputs/flutter-apk/app-release.apk
+```
+
+## Tests and Analysis
+
+```bash
+flutter test
+flutter analyze
+```
+
+## Automated Builds
+
+GitHub Actions builds release APKs through [build-mobile-app.yml](../.github/workflows/build-mobile-app.yml). See the [root project README](../README.md) for release and download details.
+
+## Resources
+
+- [Flutter documentation](https://docs.flutter.dev/)
+- [Flutter codelab](https://docs.flutter.dev/get-started/codelab)
+- [Root project README](../README.md)
