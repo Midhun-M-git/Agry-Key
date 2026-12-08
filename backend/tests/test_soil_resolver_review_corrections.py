@@ -20,6 +20,7 @@ from app.core.regions import district_registry
 from app.intelligence.ingestion.soil_ingestor import _verified_geo_locality_terms
 from app.models.geography import GeographicLocation
 from app.services.agricultural_data_service import agricultural_data_service
+from app.routers.crops import _resolve_authenticated_geography
 from app.services.geographic_master_service import geographic_master_service
 from app.services.geographic_master_service import ensure_pilot_geographies_seeded
 
@@ -33,6 +34,10 @@ _TEST_PHONES = (
     "+919870002006",
     "+919870002007",
     "+919870002008",
+    "+919870002009",
+    "+919870002010",
+    "+919870002011",
+    "+919870002012",
 )
 
 
@@ -750,3 +755,205 @@ def test_verified_geo_locality_terms_rejects_missing_and_unverified_status(monke
     assert "alpha village" in terms
     for rejected in ("beta", "beta village", "gamma", "gamma village", "delta", "delta village"):
         assert rejected not in terms
+
+
+def _geo_call(db, prof, **overrides):
+    kwargs = dict(
+        authorized_profile_id=prof.id,
+        db=db,
+        state="Kerala",
+        district="Palakkad",
+        taluk=None,
+        village=None,
+        latitude=None,
+        longitude=None,
+        plot_id=None,
+    )
+    kwargs.update(overrides)
+    return _resolve_authenticated_geography(**kwargs)
+
+
+def test_explicit_taluk_does_not_inherit_contradictory_profile_locality(db_session):
+    """Kerala/Palakkad/Alathur/Kavassery profile + Chittur request must not inherit
+    Alathur, Kavassery, or the profile coordinates."""
+    prof_lat, prof_lon = 10.92, 76.65
+    _, prof = _make_farmer(
+        db_session, "+919870002009",
+        sub_district="Alathur", village="Kavassery",
+        latitude=prof_lat, longitude=prof_lon,
+    )
+
+    eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon = _geo_call(
+        db_session, prof, taluk="Chittur",
+    )
+    assert (eff_state, eff_district) == ("Kerala", "Palakkad")
+    assert eff_taluk == "Chittur"
+    assert eff_village is None
+    assert eff_lat is None and eff_lon is None
+
+    def _ov():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _ov
+    try:
+        client = TestClient(app)
+        user = db_session.query(User).filter(User.phone_number == "+919870002009").first()
+        tok = create_access_token(str(user.id))
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        suit = client.get(
+            "/api/v1/crops/suitability",
+            headers=headers,
+            params={"crop": "Paddy", "taluk": "Chittur"},
+        )
+        assert suit.status_code == 200, suit.text
+        body = suit.json()
+        assert body["taluk"] == "Chittur"
+        assert body["resolved_context"]["village"] is None
+        assert "Kavassery" not in str(body["resolved_context"])
+
+        yld = client.post(
+            "/api/v1/crops/estimate-yield",
+            headers=headers,
+            json={"crop_name": "Paddy", "taluk": "Chittur"},
+        )
+        assert yld.status_code == 200, yld.text
+        ybody = yld.json()
+        coverage = (ybody.get("soil_provenance") or {}).get("geographic_coverage") or {}
+        assert "Kavassery" not in str(coverage)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_explicit_village_does_not_inherit_contradictory_profile_taluk_or_coords(db_session):
+    """Malampuzha/Puthussery profile + Nallepilly request (geo-master places it
+    under Chittur Block) must not inherit Malampuzha or profile coordinates."""
+    prof_lat, prof_lon = 10.83, 76.71
+    _, prof = _make_farmer(
+        db_session, "+919870002010",
+        sub_district="Malampuzha", village="Puthussery",
+        latitude=prof_lat, longitude=prof_lon,
+    )
+
+    eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon = _geo_call(
+        db_session, prof, village="Nallepilly",
+    )
+    assert (eff_state, eff_district) == ("Kerala", "Palakkad")
+    assert eff_taluk is None
+    assert eff_village == "Nallepilly"
+    assert eff_lat is None and eff_lon is None
+
+    def _ov():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _ov
+    try:
+        client = TestClient(app)
+        user = db_session.query(User).filter(User.phone_number == "+919870002010").first()
+        tok = create_access_token(str(user.id))
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        for method in ("get", "post"):
+            if method == "get":
+                resp = client.get(
+                    "/api/v1/crops/suitability",
+                    headers=headers,
+                    params={"crop": "Paddy", "village": "Nallepilly"},
+                )
+            else:
+                resp = client.post(
+                    "/api/v1/crops/estimate-yield",
+                    headers=headers,
+                    json={"crop_name": "Paddy", "village": "Nallepilly"},
+                )
+            assert resp.status_code == 200, resp.text
+        suit = client.get(
+            "/api/v1/crops/suitability",
+            headers=headers,
+            params={"crop": "Paddy", "village": "Nallepilly"},
+        ).json()
+        assert suit["resolved_context"]["village"] == "Nallepilly"
+        assert suit["resolved_context"]["taluk"] is None
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_consistent_partial_locality_keeps_profile_enrichment(db_session):
+    """Requests consistent with the profile locality still receive taluk/village
+    and coordinate enrichment; geo-master-verified aliases count as consistent."""
+    prof_lat, prof_lon = 10.84, 76.72
+    _, prof = _make_farmer(
+        db_session, "+919870002011",
+        sub_district="Malampuzha", village="Puthussery",
+        latitude=prof_lat, longitude=prof_lon,
+    )
+
+    # Explicit taluk equal to the profile taluk -> village + coords inherited.
+    r = _geo_call(db_session, prof, taluk="Malampuzha")
+    assert r[3] == "Puthussery"
+    assert r[4] == prof_lat and r[5] == prof_lon
+
+    # Explicit village matching the profile village -> taluk + coords inherited.
+    r = _geo_call(db_session, prof, village="Puthussery")
+    assert r[2] == "Malampuzha"
+    assert r[4] == prof_lat and r[5] == prof_lon
+
+    # Geo-master-verified alias (Pudussery == Puthussery GP) -> consistent,
+    # taluk inherited and coordinates retained.
+    r = _geo_call(db_session, prof, village="Pudussery")
+    assert r[2] == "Malampuzha"
+    assert r[3] == "Pudussery"
+    assert r[4] == prof_lat and r[5] == prof_lon
+
+    # Endpoint: explicit consistent taluk still resolves the profile village.
+    def _ov():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _ov
+    try:
+        client = TestClient(app)
+        user = db_session.query(User).filter(User.phone_number == "+919870002011").first()
+        tok = create_access_token(str(user.id))
+        suit = client.get(
+            "/api/v1/crops/suitability",
+            headers={"Authorization": f"Bearer {tok}"},
+            params={"crop": "Paddy", "taluk": "Malampuzha"},
+        )
+        assert suit.status_code == 200, suit.text
+        body = suit.json()
+        assert body["resolved_context"]["taluk"] == "Malampuzha"
+        assert body["resolved_context"]["village"] == "Puthussery"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_plot_and_explicit_coordinates_stay_scoped_under_locality_override(db_session):
+    """plot_id and caller-supplied coordinates are never replaced by profile
+    coordinates, even when the locality is consistent."""
+    prof_lat, prof_lon = 10.85, 76.73
+    _, prof = _make_farmer(
+        db_session, "+919870002012",
+        sub_district="Malampuzha", village="Puthussery",
+        latitude=prof_lat, longitude=prof_lon,
+    )
+    plot = AgriculturalPlot(
+        farmer_profile_id=prof.id,
+        plot_name="Located Plot",
+        acreage=1.0,
+        soil_type="LOAMY",
+        water_source="CANAL",
+        latitude=10.50,
+        longitude=76.40,
+    )
+    db_session.add(plot)
+    db_session.commit()
+
+    # Explicit plot: helper never substitutes profile coordinates.
+    r = _geo_call(db_session, prof, plot_id=plot.id, taluk="Malampuzha")
+    assert r[4] is None and r[5] is None
+
+    # Caller-supplied coordinates win over profile coordinates.
+    r = _geo_call(
+        db_session, prof, taluk="Malampuzha", latitude=11.0, longitude=77.0,
+    )
+    assert r[4] == 11.0 and r[5] == 77.0

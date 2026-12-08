@@ -1,5 +1,6 @@
 """Phase 3 FastAPI router for Crop Catalog, Multi-Factor Suitability, and Regional Yield Estimation."""
 
+import re
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -8,6 +9,10 @@ from app.core.database import get_db
 from app.intelligence.processing.normalizer import (
     normalize_district_name,
     normalize_state_name,
+)
+from app.services.geographic_master_service import (
+    geographic_master_service,
+    normalize_geo_name,
 )
 from app.models.farm import AgriculturalPlot
 from app.models.user import FarmerProfile, User, UserRole
@@ -119,6 +124,76 @@ def _geo_value_conflicts(requested: Optional[str], profile_value: Optional[str],
     return normalizer(requested) != normalizer(profile_value)
 
 
+_ADMIN_SUFFIX_RE = re.compile(
+    r"\b(grama\s+panchayath?|block\s+panchayath?|panchayath?|municipality|corporation|taluk|block|village|district)\b"
+)
+
+
+def _locality_name_terms(value: Optional[str]) -> set:
+    """Normalized name plus admin-suffix-stripped variant for locality comparison."""
+    norm = normalize_geo_name(value)
+    if not norm:
+        return set()
+    stripped = " ".join(_ADMIN_SUFFIX_RE.sub(" ", norm).split())
+    return {t for t in (norm, stripped) if t}
+
+
+def _geo_values_equivalent(
+    db: Session,
+    name_a: Optional[str],
+    name_b: Optional[str],
+    *,
+    state: Optional[str],
+    district: Optional[str],
+) -> bool:
+    """True when two locality names are identical or resolve to the same verified geo node."""
+    if not name_a or not name_b:
+        return False
+    if normalize_geo_name(name_a) == normalize_geo_name(name_b):
+        return True
+    res_a = geographic_master_service.resolve_location(
+        db, locality_name=name_a, district=district, state=state
+    )
+    res_b = geographic_master_service.resolve_location(
+        db, locality_name=name_b, district=district, state=state
+    )
+    return (
+        res_a.status == "RESOLVED"
+        and res_b.status == "RESOLVED"
+        and res_a.location is not None
+        and res_b.location is not None
+        and res_a.location.geo_id == res_b.location.geo_id
+    )
+
+
+def _locality_under_taluk(
+    db: Session,
+    locality_name: Optional[str],
+    taluk_name: Optional[str],
+    *,
+    state: Optional[str],
+    district: Optional[str],
+) -> bool:
+    """True when geographic master data places ``locality_name`` under ``taluk_name``.
+
+    Never invents relationships: returns False for unresolved localities.
+    """
+    if not locality_name or not taluk_name:
+        return False
+    if normalize_geo_name(locality_name) == normalize_geo_name(taluk_name):
+        return True
+    res = geographic_master_service.resolve_location(
+        db, locality_name=locality_name, district=district, state=state
+    )
+    if res.status != "RESOLVED" or res.location is None:
+        return False
+    taluk_terms = _locality_name_terms(taluk_name)
+    for node in [res.location, *res.parent_chain]:
+        if taluk_terms & _locality_name_terms(node.official_name):
+            return True
+    return False
+
+
 def _resolve_authenticated_geography(
     *,
     authorized_profile_id: Optional[int],
@@ -170,9 +245,50 @@ def _resolve_authenticated_geography(
 
     eff_state = eff_state or prof.state
     eff_district = eff_district or prof.district
-    eff_taluk = eff_taluk or prof.sub_district
-    eff_village = eff_village or prof.village
-    if plot_id is None and eff_lat is None and eff_lon is None:
+
+    prof_taluk = prof.sub_district
+    prof_village = prof.village
+
+    # Taluk: explicit request wins; the profile taluk is inherited only when it
+    # cannot contradict an explicit village (same village, or geo-master proof
+    # that the requested village sits under the profile taluk).
+    if eff_taluk is None and prof_taluk:
+        if village is None or _geo_values_equivalent(
+            db, village, prof_village, state=eff_state, district=eff_district
+        ) or _locality_under_taluk(
+            db, village, prof_taluk, state=eff_state, district=eff_district
+        ):
+            eff_taluk = prof_taluk
+
+    # Village: explicit request wins; the profile village is inherited only when
+    # consistent with the effective taluk (same taluk, or geo-master proof that
+    # the profile village sits under the requested taluk).
+    if eff_village is None and prof_village:
+        if eff_taluk is None or _geo_values_equivalent(
+            db, eff_taluk, prof_taluk, state=eff_state, district=eff_district
+        ) or _locality_under_taluk(
+            db, prof_village, eff_taluk, state=eff_state, district=eff_district
+        ):
+            eff_village = prof_village
+
+    # Coordinates: profile coordinates are inherited only when the effective
+    # locality does not diverge from the profile's own locality. An explicit
+    # locality override that changes the geographic context suppresses them;
+    # verified-boundary proof is unavailable for point coordinates, so divergent
+    # locality always wins over coordinate inheritance.
+    locality_diverged = (
+        (
+            eff_taluk is not None
+            and prof_taluk
+            and not _geo_values_equivalent(db, eff_taluk, prof_taluk, state=eff_state, district=eff_district)
+        )
+        or (
+            eff_village is not None
+            and prof_village
+            and not _geo_values_equivalent(db, eff_village, prof_village, state=eff_state, district=eff_district)
+        )
+    )
+    if plot_id is None and eff_lat is None and eff_lon is None and not locality_diverged:
         eff_lat, eff_lon = prof.latitude, prof.longitude
     return eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon
 
