@@ -17,7 +17,10 @@ from app.models.farm import AgriculturalPlot
 from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard, SoilSpatialEstimate
 from app.models.user import FarmerProfile, User, UserRole
 from app.core.regions import district_registry
+from app.intelligence.ingestion.soil_ingestor import _verified_geo_locality_terms
+from app.models.geography import GeographicLocation
 from app.services.agricultural_data_service import agricultural_data_service
+from app.services.geographic_master_service import geographic_master_service
 from app.services.geographic_master_service import ensure_pilot_geographies_seeded
 
 
@@ -28,6 +31,8 @@ _TEST_PHONES = (
     "+919870002004",
     "+919870002005",
     "+919870002006",
+    "+919870002007",
+    "+919870002008",
 )
 
 
@@ -532,3 +537,216 @@ def test_rejected_soilgrids_cache_rows_are_not_reused(db_session):
     )
     assert cached2 is not None
     assert cached2.id == rejected.id
+
+
+def test_crop_endpoints_reject_geography_contradicting_farmer_profile(db_session):
+    """Explicit state/district inconsistent with the profile is rejected (422), never merged."""
+    _, prof = _make_farmer(
+        db_session, "+919870002007",
+        state="Tamil Nadu", district="Coimbatore", village=None,
+    )
+
+    def _ov():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _ov
+    try:
+        client = TestClient(app)
+        user = db_session.query(User).filter(User.phone_number == "+919870002007").first()
+        tok = create_access_token(str(user.id))
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        # Tamil Nadu/Coimbatore profile + explicit Kerala state, district omitted.
+        r1 = client.get(
+            "/api/v1/crops/suitability",
+            headers=headers,
+            params={"crop": "Paddy", "state": "Kerala"},
+        )
+        assert r1.status_code == 422, r1.text
+        r2 = client.post(
+            "/api/v1/crops/estimate-yield",
+            headers=headers,
+            json={"crop_name": "Paddy", "state": "Kerala"},
+        )
+        assert r2.status_code == 422, r2.text
+
+        # Tamil Nadu/Coimbatore profile + omitted state, explicit Palakkad district.
+        r3 = client.get(
+            "/api/v1/crops/suitability",
+            headers=headers,
+            params={"crop": "Paddy", "district": "Palakkad"},
+        )
+        assert r3.status_code == 422, r3.text
+        r4 = client.post(
+            "/api/v1/crops/estimate-yield",
+            headers=headers,
+            json={"crop_name": "Paddy", "district": "Palakkad"},
+        )
+        assert r4.status_code == 422, r4.text
+
+        # Consistent partial enrichment: explicit state matching the profile
+        # inherits the profile district; explicit district inherits the state.
+        r5 = client.get(
+            "/api/v1/crops/suitability",
+            headers=headers,
+            params={"crop": "Paddy", "state": "tamil nadu"},
+        )
+        assert r5.status_code == 200, r5.text
+        assert r5.json()["state"] == "Tamil Nadu"
+        assert r5.json()["district"] == "Coimbatore"
+
+        r6 = client.post(
+            "/api/v1/crops/estimate-yield",
+            headers=headers,
+            json={"crop_name": "Paddy", "district": "Coimbatore"},
+        )
+        assert r6.status_code == 200, r6.text
+        assert r6.json()["district"] == "Coimbatore"
+        assert r6.json()["state"] == "Tamil Nadu"
+
+        r7 = client.get(
+            "/api/v1/crops/suitability",
+            headers=headers,
+            params={"crop": "Paddy", "state": "Tamil Nadu", "district": "Coimbatore"},
+        )
+        assert r7.status_code == 200, r7.text
+
+        # Anonymous regional defaults are preserved.
+        r8 = client.get("/api/v1/crops/suitability", params={"crop": "Paddy"})
+        assert r8.status_code == 200, r8.text
+        assert r8.json()["district"] == "Palakkad"
+        assert r8.json()["state"] == "Kerala"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_survey_aliases_require_explicit_verified_status(db_session):
+    """Only aliases on VERIFIED geographic master records may extend survey matching."""
+    verified_node = GeographicLocation(
+        geo_id="IN-KL-PKD-GP-TESTVER",
+        official_name="Verifiedville Grama Panchayat",
+        normalized_name="verifiedville grama panchayat",
+        aliases=["Verifiedville"],
+        geo_type="GRAMA_PANCHAYAT",
+        parent_geo_id="IN-KL-PKD",
+        state="Kerala",
+        district=None,
+        verification_status="VERIFIED",
+        source_reference="TestCorr:verified node",
+    )
+    unverified_node = GeographicLocation(
+        geo_id="IN-KL-PKD-GP-TESTUNVER",
+        official_name="Unverifiedville Grama Panchayat",
+        normalized_name="unverifiedville grama panchayat",
+        aliases=["Unverifiedville"],
+        geo_type="GRAMA_PANCHAYAT",
+        parent_geo_id="IN-KL-PKD",
+        state="Kerala",
+        district=None,
+        verification_status="UNVERIFIED",
+        source_reference="TestCorr:unverified node",
+    )
+    db_session.add_all([verified_node, unverified_node])
+    db_session.commit()
+
+    injected = {
+        "state": "Kerala",
+        "district": "Aliasdist",
+        "survey_authority": "TestCorr Alias Survey",
+        "last_updated": "2026-06-01",
+        "panchayaths_and_taluks": [
+            {
+                "taluk": "AliasTaluk",
+                "village_panchayath": "Aliasville",
+                "aliases": ["Verifiedville", "Unverifiedville"],
+                "predominant_soil_type": "LATERITE",
+                "ph_level": 6.4,
+                "organic_carbon_percent": 0.7,
+                "nitrogen_kg_ha": 240.0,
+                "phosphorus_kg_ha": 20.0,
+                "potassium_kg_ha": 200.0,
+                "water_table_depth_m": 8.0,
+                "suitable_crops": ["Paddy"],
+            }
+        ],
+    }
+    district_registry._soil_surveys["aliasdist"] = injected
+    try:
+        ingestor = SoilIngestor()
+
+        # VERIFIED alias is accepted and produces an exact village match.
+        res_ok = ingestor.resolve_soil_with_provenance(
+            db_session,
+            state="Kerala",
+            district="Aliasdist",
+            village="Verifiedville",
+            allow_remote_soilgrids=False,
+        )
+        assert res_ok["status"] == "AVAILABLE"
+        assert res_ok["geographic_coverage"]["is_exact_match"] is True
+
+        # UNVERIFIED alias must not broaden survey matching.
+        res_bad = ingestor.resolve_soil_with_provenance(
+            db_session,
+            state="Kerala",
+            district="Aliasdist",
+            village="Unverifiedville",
+            allow_remote_soilgrids=False,
+        )
+        assert res_bad["status"] == "INSUFFICIENT_DATA"
+
+        # The verified official-name locality itself still matches.
+        res_name = ingestor.resolve_soil_with_provenance(
+            db_session,
+            state="Kerala",
+            district="Aliasdist",
+            village="Aliasville",
+            allow_remote_soilgrids=False,
+        )
+        assert res_name["status"] == "AVAILABLE"
+        assert res_name["geographic_coverage"]["is_exact_match"] is True
+    finally:
+        district_registry._soil_surveys.pop("aliasdist", None)
+        db_session.query(GeographicLocation).filter(
+            GeographicLocation.geo_id.in_(
+                ["IN-KL-PKD-GP-TESTVER", "IN-KL-PKD-GP-TESTUNVER"]
+            )
+        ).delete(synchronize_session=False)
+        db_session.commit()
+
+
+def test_verified_geo_locality_terms_rejects_missing_and_unverified_status(monkeypatch):
+    """Missing/UNVERIFIED verification_status never contributes locality terms."""
+    fake_nodes = [
+        {
+            "geo_id": "N1",
+            "official_name": "Alpha Village",
+            "aliases": ["Alpha"],
+            "verification_status": "VERIFIED",
+        },
+        {
+            "geo_id": "N2",
+            "official_name": "Beta Village",
+            "aliases": ["Beta"],
+            "verification_status": "UNVERIFIED",
+        },
+        {
+            "geo_id": "N3",
+            "official_name": "Gamma Village",
+            "aliases": ["Gamma"],
+            "verification_status": None,
+        },
+        {
+            "geo_id": "N4",
+            "official_name": "Delta Village",
+            "aliases": ["Delta"],
+            "verification_status": "",
+        },
+    ]
+    monkeypatch.setattr(geographic_master_service, "_load_nodes", lambda db: fake_nodes)
+    terms = _verified_geo_locality_terms(None)
+
+    assert "alpha" in terms
+    assert "alpha village" in terms
+    for rejected in ("beta", "beta village", "gamma", "gamma village", "delta", "delta village"):
+        assert rejected not in terms

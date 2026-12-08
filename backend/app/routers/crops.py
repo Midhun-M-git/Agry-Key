@@ -5,6 +5,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.intelligence.processing.normalizer import (
+    normalize_district_name,
+    normalize_state_name,
+)
 from app.models.farm import AgriculturalPlot
 from app.models.user import FarmerProfile, User, UserRole
 from app.routers.auth import get_optional_user
@@ -108,6 +112,71 @@ def _resolve_authorized_plot(
     return plot
 
 
+def _geo_value_conflicts(requested: Optional[str], profile_value: Optional[str], normalizer) -> bool:
+    """True when both values are present and normalize to different geography names."""
+    if not requested or not profile_value:
+        return False
+    return normalizer(requested) != normalizer(profile_value)
+
+
+def _resolve_authenticated_geography(
+    *,
+    authorized_profile_id: Optional[int],
+    db: Session,
+    state: Optional[str],
+    district: Optional[str],
+    taluk: Optional[str],
+    village: Optional[str],
+    latitude: Optional[float],
+    longitude: Optional[float],
+    plot_id: Optional[int],
+):
+    """Resolve request geography against the authenticated farmer's profile.
+
+    - Explicit state/district inconsistent with the profile is rejected (422);
+      contradictory geography is never silently merged.
+    - Missing state/district are inherited from the profile only after the
+      supplied values are proven consistent.
+    - Profile taluk, village, and coordinates are inherited only under the same
+      consistency guarantee; an explicit plot never inherits profile coordinates.
+    - Anonymous callers (``authorized_profile_id is None``) keep regional defaults.
+    """
+    eff_state, eff_district = state, district
+    eff_taluk, eff_village = taluk, village
+    eff_lat, eff_lon = latitude, longitude
+    if authorized_profile_id is None:
+        return eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon
+
+    prof = db.query(FarmerProfile).filter(FarmerProfile.id == authorized_profile_id).first()
+    if prof is None:
+        return eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon
+
+    if _geo_value_conflicts(state, prof.state, normalize_state_name):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Requested state '{state}' is inconsistent with the farmer profile "
+                f"state '{prof.state}'."
+            ),
+        )
+    if _geo_value_conflicts(district, prof.district, normalize_district_name):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Requested district '{district}' is inconsistent with the farmer profile "
+                f"district '{prof.district}'."
+            ),
+        )
+
+    eff_state = eff_state or prof.state
+    eff_district = eff_district or prof.district
+    eff_taluk = eff_taluk or prof.sub_district
+    eff_village = eff_village or prof.village
+    if plot_id is None and eff_lat is None and eff_lon is None:
+        eff_lat, eff_lon = prof.latitude, prof.longitude
+    return eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon
+
+
 @router.get("/catalog", response_model=CropCatalogResponse)
 def get_crop_catalog():
     """Returns supported Kerala / Palakkad crops with official agronomic envelopes and data sources."""
@@ -178,19 +247,24 @@ def assess_crop_suitability(
         db,
     )
     _resolve_authorized_plot(plot_id, authorized_profile_id, db)
-    eff_state, eff_district = state, district
-    eff_taluk, eff_village, eff_lat, eff_lon = taluk, village, latitude, longitude
-    if authorized_profile_id is not None:
-        prof = db.query(FarmerProfile).filter(FarmerProfile.id == authorized_profile_id).first()
-        if prof is not None:
-            eff_state = eff_state or prof.state
-            eff_district = eff_district or prof.district
-            eff_taluk = eff_taluk or prof.sub_district
-            eff_village = eff_village or prof.village
-            # An explicitly requested plot must never inherit profile coordinates;
-            # the resolver uses verified plot geometry or returns a scoped estimate.
-            if plot_id is None and eff_lat is None and eff_lon is None:
-                eff_lat, eff_lon = prof.latitude, prof.longitude
+    (
+        eff_state,
+        eff_district,
+        eff_taluk,
+        eff_village,
+        eff_lat,
+        eff_lon,
+    ) = _resolve_authenticated_geography(
+        authorized_profile_id=authorized_profile_id,
+        db=db,
+        state=state,
+        district=district,
+        taluk=taluk,
+        village=village,
+        latitude=latitude,
+        longitude=longitude,
+        plot_id=plot_id,
+    )
     return crop_suitability_service.assess_all(
         crop=crop,
         state=eff_state,
@@ -238,17 +312,24 @@ def estimate_crop_yield(
         db,
     )
     _resolve_authorized_plot(req.plot_id, authorized_profile_id, db)
-    eff_state, eff_district = req.state, req.district
-    eff_taluk, eff_village, eff_lat, eff_lon = req.taluk, req.village, req.latitude, req.longitude
-    if authorized_profile_id is not None:
-        prof = db.query(FarmerProfile).filter(FarmerProfile.id == authorized_profile_id).first()
-        if prof is not None:
-            eff_state = eff_state or prof.state
-            eff_district = eff_district or prof.district
-            eff_taluk = eff_taluk or prof.sub_district
-            eff_village = eff_village or prof.village
-            if req.plot_id is None and eff_lat is None and eff_lon is None:
-                eff_lat, eff_lon = prof.latitude, prof.longitude
+    (
+        eff_state,
+        eff_district,
+        eff_taluk,
+        eff_village,
+        eff_lat,
+        eff_lon,
+    ) = _resolve_authenticated_geography(
+        authorized_profile_id=authorized_profile_id,
+        db=db,
+        state=req.state,
+        district=req.district,
+        taluk=req.taluk,
+        village=req.village,
+        latitude=req.latitude,
+        longitude=req.longitude,
+        plot_id=req.plot_id,
+    )
     return yield_estimation_service.estimate_crop_yield(
         crop_name=req.crop_name,
         db=db,

@@ -159,11 +159,15 @@ def _expand_locality_terms(values: Iterable[Optional[str]]) -> Set[str]:
 
 
 def _verified_geo_locality_terms(db: Optional[Session]) -> Set[str]:
-    """Locality name/alias terms backed exclusively by verified geographic master records."""
+    """Locality name/alias terms backed exclusively by records explicitly marked VERIFIED.
+
+    Missing or non-VERIFIED ``verification_status`` values are never treated as
+    verified; only ``VERIFIED`` records contribute official names and aliases.
+    """
     terms: Set[str] = set()
     for node_raw in geographic_master_service._load_nodes(db):
         status = geographic_master_service._get_field(node_raw, "verification_status")
-        if status is not None and str(status).strip().upper() != "VERIFIED":
+        if str(status or "").strip().upper() != "VERIFIED":
             continue
         official = geographic_master_service._get_field(node_raw, "official_name")
         aliases = geographic_master_service._get_field(node_raw, "aliases") or []
