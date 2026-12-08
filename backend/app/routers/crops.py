@@ -1,10 +1,12 @@
 """Phase 3 FastAPI router for Crop Catalog, Multi-Factor Suitability, and Regional Yield Estimation."""
 
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.models.user import FarmerProfile, User, UserRole
+from app.routers.auth import get_optional_user
 from app.schemas.crops import (
     CropCatalogItemSchema,
     CropCatalogResponse,
@@ -20,6 +22,55 @@ from app.services.cultivation_cost_service import cultivation_cost_service
 from app.services.yield_estimation_service import yield_estimation_service
 
 router = APIRouter(prefix="/crops", tags=["Crop Suitability & Yield"])
+
+
+def _resolve_authorized_farmer_profile_id(
+    requested_farmer_profile_id: Optional[int],
+    current_user: Optional[User],
+    db: Session,
+) -> Optional[int]:
+    """Enforce server-derived FarmerProfile ownership while preserving public regional access.
+
+    Authorization contract:
+    - Anonymous callers: allowed only when `farmer_profile_id` is omitted (public regional
+      mode, `None` returned); supplying `farmer_profile_id` raises 401 Unauthorized.
+    - Authenticated callers (`FARMER`, `ADMIN`): never granted cross-farmer SHC access via
+      a client-supplied `farmer_profile_id`. Any mismatch with the caller's own
+      `FarmerProfile.id` (including by an `ADMIN`) raises 403 Forbidden. When omitted, the
+      caller's own `FarmerProfile.id` is derived server-side if present.
+    - Non-farmer roles (`BUYER`): supplying `farmer_profile_id` raises 403 Forbidden.
+    """
+    if current_user is None:
+        if requested_farmer_profile_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to access farmer-specific soil health data.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return None
+
+    owned_profile = (
+        db.query(FarmerProfile)
+        .filter(FarmerProfile.user_id == current_user.id)
+        .first()
+    )
+
+    if requested_farmer_profile_id is not None:
+        if current_user.role not in (UserRole.FARMER, UserRole.ADMIN):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Farmer profile access requires a FARMER or ADMIN account.",
+            )
+        if owned_profile is None or owned_profile.id != requested_farmer_profile_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: cannot access another farmer's profile.",
+            )
+        return owned_profile.id
+
+    if current_user.role in (UserRole.FARMER, UserRole.ADMIN) and owned_profile is not None:
+        return owned_profile.id
+    return None
 
 
 @router.get("/catalog", response_model=CropCatalogResponse)
@@ -74,9 +125,15 @@ def assess_crop_suitability(
     crop: Optional[str] = Query(default=None, max_length=100),
     farmer_profile_id: Optional[int] = Query(default=None, gt=0),
     use_regional_soil_estimate: bool = Query(default=False),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
     """Evaluates rule-based multi-factor crop suitability with explicit missing-input & confidence tracking."""
+    authorized_profile_id = _resolve_authorized_farmer_profile_id(
+        farmer_profile_id,
+        current_user,
+        db,
+    )
     return crop_suitability_service.assess_all(
         crop=crop,
         state=state,
@@ -97,7 +154,7 @@ def assess_crop_suitability(
         humidity_pct=humidity_pct,
         area_ha=area_ha,
         area_acres=area_acres,
-        farmer_profile_id=farmer_profile_id,
+        farmer_profile_id=authorized_profile_id,
         use_regional_soil_estimate=use_regional_soil_estimate,
         db=db,
     )
@@ -106,9 +163,15 @@ def assess_crop_suitability(
 @router.post("/estimate-yield", response_model=YieldEstimationResponse)
 def estimate_crop_yield(
     req: YieldEstimationRequest,
+    current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
     """Estimates expected regional crop yield (tonnes/ha) and farm production (tonnes) using evidence-based adjustments."""
+    authorized_profile_id = _resolve_authorized_farmer_profile_id(
+        req.farmer_profile_id,
+        current_user,
+        db,
+    )
     return yield_estimation_service.estimate_crop_yield(
         crop_name=req.crop_name,
         db=db,
@@ -130,7 +193,7 @@ def estimate_crop_yield(
         humidity_pct=req.humidity_pct,
         area_ha=req.area_ha,
         area_acres=req.area_acres,
-        farmer_profile_id=req.farmer_profile_id,
+        farmer_profile_id=authorized_profile_id,
         use_regional_soil_estimate=req.use_regional_soil_estimate,
     )
 
