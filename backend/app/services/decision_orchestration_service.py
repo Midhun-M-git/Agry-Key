@@ -146,7 +146,11 @@ class DecisionOrchestrationService:
             missing_status=MissingDataStatus.AVAILABLE,
             original_value=request.farm_area,
             original_unit=request.area_unit,
-            conversion_method="area_to_hectares",
+            conversion_method=(
+                persisted_land.conversion_method
+                if persisted_land is not None and persisted_land.conversion_method
+                else "area_to_hectares"
+            ),
             notes=persisted_land.notes if persisted_land is not None else None,
         )
 
@@ -853,6 +857,10 @@ def summarize_saved_plots(plots: List[Any]) -> Dict[str, Any]:
     for plot in plots:
         plot_label = getattr(plot, "plot_name", None) or f"Plot #{getattr(plot, 'id', '?')}"
         raw_acreage = getattr(plot, "acreage", None)
+        stored_area_ha = getattr(plot, "area_ha", None)
+        method = getattr(plot, "measurement_method", None)
+        source = getattr(plot, "measurement_source", None)
+        farmer_confirmed = bool(getattr(plot, "farmer_confirmed", False))
         sanitized_acreage: Optional[float] = None
         area_ha: Optional[float] = None
 
@@ -872,7 +880,16 @@ def summarize_saved_plots(plots: List[Any]) -> Dict[str, Any]:
                 else:
                     sanitized_acreage = acreage_float
                     sum_acreage += acreage_float
-                    area_ha = round(area_to_hectares(acreage_float, "acres"), 6)
+                    if (
+                        farmer_confirmed
+                        and method in ("MANUAL_MAP", "GPS_WALK")
+                        and stored_area_ha is not None
+                        and math.isfinite(float(stored_area_ha))
+                        and float(stored_area_ha) > 0.0
+                    ):
+                        area_ha = round(float(stored_area_ha), 6)
+                    else:
+                        area_ha = round(area_to_hectares(acreage_float, "acres"), 6)
 
         plot_summaries.append(
             {
@@ -880,10 +897,23 @@ def summarize_saved_plots(plots: List[Any]) -> Dict[str, Any]:
                 "plot_name": plot.plot_name,
                 "acreage": sanitized_acreage,
                 "area_ha": area_ha,
+                "area_sq_m": getattr(plot, "area_sq_m", None),
+                "area_cents": getattr(plot, "area_cents", None),
+                "perimeter_m": getattr(plot, "perimeter_m", None),
                 "soil_type": getattr(plot, "soil_type", None),
                 "water_source": getattr(plot, "water_source", None),
                 "latitude": getattr(plot, "latitude", None),
                 "longitude": getattr(plot, "longitude", None),
+                "boundary_geojson": getattr(plot, "boundary_geojson", None),
+                "measurement_method": method,
+                "measurement_source": source,
+                "measured_at": getattr(plot, "measured_at", None),
+                "gps_accuracy_metadata": getattr(plot, "gps_accuracy_metadata", None),
+                "calculation_version": getattr(plot, "calculation_version", None),
+                "farmer_confirmed": farmer_confirmed,
+                "farmer_confirmed_at": getattr(plot, "farmer_confirmed_at", None),
+                "geo_id": getattr(plot, "geo_id", None),
+                "official_survey_verified": bool(getattr(plot, "official_survey_verified", False)),
             }
         )
 
@@ -1002,29 +1032,59 @@ def apply_authoritative_farm_profile(
         total_acreage = float(plot_summary["total_acreage"])
         persisted_ha = float(plot_summary["total_area_ha"])
         req_farm_ha = request.normalized_farm_area_ha()
-        land_note = f"Derived from {len(plots)} persisted AgriculturalPlot record(s) for FarmerProfile #{profile.id}."
+        confirmed_mapped_methods = sorted(
+            {
+                str(p.get("measurement_method"))
+                for p in plot_summary["plots"]
+                if p.get("farmer_confirmed") and p.get("measurement_method") in ("MANUAL_MAP", "GPS_WALK")
+            }
+        )
+        unconfirmed_mapped_count = sum(
+            1
+            for p in plot_summary["plots"]
+            if p.get("boundary_geojson") is not None and not p.get("farmer_confirmed")
+        )
+        method_tag = (
+            f"confirmed geodesic measurement ({', '.join(confirmed_mapped_methods)})"
+            if confirmed_mapped_methods
+            else "farmer-entered acreage"
+        )
+        land_note = (
+            f"Derived from {len(plots)} persisted AgriculturalPlot record(s) for FarmerProfile #{profile.id} "
+            f"using {method_tag}."
+        )
+        if unconfirmed_mapped_count > 0:
+            land_note += (
+                f" ({unconfirmed_mapped_count} plot(s) have unconfirmed boundary drafts; "
+                "using previously confirmed/entered acreage until farmer confirmation.)"
+            )
         if abs(req_farm_ha - persisted_ha) > 1e-4:
             override_msg = (
-                f"Persisted farm plot area ({total_acreage:.4f} acres / {persisted_ha:.4f} ha) "
+                f"Persisted farm plot area ({total_acreage:.4f} acres / {persisted_ha:.4f} ha, {method_tag}) "
                 f"overrode request farm_area ({request.farm_area} {request.area_unit})."
             )
             notes.append(override_msg)
             land_note = override_msg
+
+        if not payload.get("geo_id"):
+            plot_geo_ids = [p.get("geo_id") for p in plot_summary["plots"] if p.get("geo_id")]
+            if plot_geo_ids:
+                payload["geo_id"] = plot_geo_ids[0]
 
         payload["farm_area"] = total_acreage
         payload["area_unit"] = "acres"
         persisted_provenance["total_available_ha"] = ProvenanceObservation[float](
             value=persisted_ha,
             unit=CanonicalUnit.HECTARE.value,
-            source=f"Persisted FarmerProfile #{profile.id} AgriculturalPlots ({len(plots)} plot(s))",
+            source=f"Persisted FarmerProfile #{profile.id} AgriculturalPlots ({len(plots)} plot(s); {method_tag})",
             region=region,
             applicable_season=request.season,
             observation_date=request.observation_date,
-            data_quality=DataQuality.HISTORICAL,
+            data_quality=DataQuality.FARMER_PROVIDED if confirmed_mapped_methods else DataQuality.HISTORICAL,
             missing_status=MissingDataStatus.AVAILABLE,
             original_value=total_acreage,
             original_unit="acres",
-            conversion_method="area_to_hectares",
+            conversion_method="geodesic_wgs84" if confirmed_mapped_methods else "area_to_hectares",
             notes=land_note,
         )
     elif not plots:

@@ -8,25 +8,50 @@ import '../models/farm.dart';
 import '../services/api_service.dart';
 import '../services/decision_service.dart';
 import '../services/token_service.dart';
+import '../utils/farm_geometry.dart';
 import '../utils/localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import '../services/tts_service.dart';
 import 'dashboard_screen.dart';
+import 'farm_map_measurement_screen.dart';
 
 class _PlotFormEntry {
+  int? plotId;
   final TextEditingController plotNameController;
   final TextEditingController acreageController;
   final TextEditingController soilTypeController;
   final TextEditingController waterSourceController;
   final TextEditingController cropController;
+  Map<String, dynamic>? boundaryGeoJson;
+  String? measurementMethod;
+  String? measurementSource;
+  Map<String, dynamic>? gpsAccuracyMetadata;
+  bool farmerConfirmed;
+  double? latitude;
+  double? longitude;
+  double? areaCents;
+  double? areaSqM;
+  double? perimeterM;
 
   _PlotFormEntry({
+    this.plotId,
     String plotName = '',
     String acreage = '',
     String soilType = '',
     String waterSource = '',
     String crop = '',
+    this.boundaryGeoJson,
+    this.measurementMethod,
+    this.measurementSource,
+    this.gpsAccuracyMetadata,
+    this.farmerConfirmed = false,
+    this.latitude,
+    this.longitude,
+    this.areaCents,
+    this.areaSqM,
+    this.perimeterM,
   })  : plotNameController = TextEditingController(text: plotName),
         acreageController = TextEditingController(text: acreage),
         soilTypeController = TextEditingController(text: soilType),
@@ -285,11 +310,22 @@ class _FarmerOnboardingScreenState
         ..addAll(
           profile.plots.map(
             (p) => _PlotFormEntry(
+              plotId: p.id,
               plotName: p.plotName,
               acreage: p.acreage != null ? p.acreage.toString() : '',
               soilType: p.soilType ?? '',
               waterSource: p.waterSource ?? '',
               crop: p.cropsCurrentlyGrown.join(', '),
+              boundaryGeoJson: p.boundaryGeoJson,
+              measurementMethod: p.measurementMethod,
+              measurementSource: p.measurementSource,
+              gpsAccuracyMetadata: p.gpsAccuracyMetadata,
+              farmerConfirmed: p.farmerConfirmed,
+              latitude: p.latitude,
+              longitude: p.longitude,
+              areaCents: p.areaCents,
+              areaSqM: p.areaSqM,
+              perimeterM: p.perimeterM,
             ),
           ),
         );
@@ -373,6 +409,58 @@ class _FarmerOnboardingScreenState
     });
   }
 
+  Future<void> _openPlotMapping(int index) async {
+    if (index < 0 || index >= _plotEntries.length) return;
+    final entry = _plotEntries[index];
+    final initialVerts = FarmGeometry.fromGeoJsonPolygon(entry.boundaryGeoJson);
+    LatLng? center;
+    if (entry.latitude != null && entry.longitude != null) {
+      center = LatLng(entry.latitude!, entry.longitude!);
+    } else {
+      final loc = ref.read(locationProvider);
+      if (loc.latitude != 0.0 && loc.longitude != 0.0) {
+        center = LatLng(loc.latitude, loc.longitude);
+      }
+    }
+
+    final result = await Navigator.push<FarmMapMeasurementResult>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => FarmMapMeasurementScreen(
+          plotId: entry.plotId,
+          plotName: entry.plotNameController.text.trim().isNotEmpty
+              ? entry.plotNameController.text.trim()
+              : 'Plot ${index + 1}',
+          soilType: entry.soilTypeController.text.trim(),
+          waterSource: entry.waterSourceController.text.trim(),
+          initialVertices: initialVerts.isNotEmpty ? initialVerts : null,
+          initialCenter: center,
+          initialMode: entry.measurementMethod == 'GPS_WALK'
+              ? FarmMappingMode.gpsWalk
+              : FarmMappingMode.manualMap,
+          saveDirectlyToBackend: entry.plotId != null,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      entry.acreageController.text = result.areaAcres.toStringAsFixed(4);
+      entry.boundaryGeoJson = result.boundaryGeoJson;
+      entry.measurementMethod = result.measurementMethod;
+      entry.measurementSource = result.measurementSource;
+      entry.gpsAccuracyMetadata = result.gpsAccuracyMetadata;
+      entry.farmerConfirmed = result.farmerConfirmed;
+      entry.latitude = result.centroidLat;
+      entry.longitude = result.centroidLon;
+      entry.areaCents = result.areaCents;
+      entry.areaSqM = result.areaSqM;
+      entry.perimeterM = result.perimeterM;
+      if (result.savedPlot?.id != null) {
+        entry.plotId = result.savedPlot!.id;
+      }
+    });
+  }
+
   Future<void> saveFarmDetails() async {
     if (_isSaving) return;
 
@@ -434,11 +522,19 @@ class _FarmerOnboardingScreenState
 
       validatedPlots.add(
         Plot(
+          id: entry.plotId,
           plotName: plotName,
           acreage: parsedAcreage,
           soilType: soilType,
           waterSource: waterSource,
           cropsCurrentlyGrown: crops,
+          latitude: entry.latitude,
+          longitude: entry.longitude,
+          boundaryGeoJson: entry.boundaryGeoJson,
+          measurementMethod: entry.measurementMethod,
+          measurementSource: entry.measurementSource,
+          gpsAccuracyMetadata: entry.gpsAccuracyMetadata,
+          farmerConfirmed: entry.farmerConfirmed,
         ),
       );
     }
@@ -1054,11 +1150,57 @@ class _FarmerOnboardingScreenState
                             TextField(
                               controller: _plotEntries[i].acreageController,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              onChanged: (_) {
+                                if (_plotEntries[i].measurementMethod != null &&
+                                    _plotEntries[i].measurementMethod != 'FARMER_ENTERED') {
+                                  setState(() {
+                                    _plotEntries[i].measurementMethod = 'FARMER_ENTERED';
+                                    _plotEntries[i].measurementSource = 'FARMER_PROVIDED';
+                                  });
+                                }
+                              },
                               decoration: const InputDecoration(
                                 labelText: "Land Area (Acres) *",
                                 border: OutlineInputBorder(),
                               ),
                             ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    key: Key('map_plot_btn_$i'),
+                                    onPressed: () => _openPlotMapping(i),
+                                    icon: const Icon(Icons.satellite_alt, size: 18, color: Colors.green),
+                                    label: Text(
+                                      L10n.get(
+                                        'Measure on Satellite Map / GPS Walk',
+                                        'മാപ്പിലോ GPS വഴിയോ അളക്കുക',
+                                      ),
+                                      style: const TextStyle(fontSize: 12.5),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_plotEntries[i].boundaryGeoJson != null) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF1F8F1),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.green.shade200),
+                                ),
+                                child: Text(
+                                  '${_plotEntries[i].measurementMethod == 'GPS_WALK' ? 'GPS Walk' : 'Satellite Map'}'
+                                  '${_plotEntries[i].farmerConfirmed ? ' • Confirmed' : ' • Draft'}'
+                                  '${_plotEntries[i].areaCents != null ? ' • ${_plotEntries[i].areaCents!.toStringAsFixed(1)} cents' : ''}',
+                                  style: TextStyle(fontSize: 11.5, color: Colors.green.shade900, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 12),
                             TextField(
                               controller: _plotEntries[i].soilTypeController,
