@@ -52,8 +52,8 @@ def test_soil_priority_prefers_shc_then_survey_then_soilgrids(db_session):
 
     ingestor = SoilIngestor()
 
-    # 1. Without SHC, Palakkad resolves to regional District/JSON survey estimate
-    res_survey = ingestor.resolve_soil_with_provenance(
+    # 1a. District-only query without locality or coordinates must NOT fall back to Alathur/Kavassery
+    res_district_only = ingestor.resolve_soil_with_provenance(
         db_session,
         farmer_profile_id=profile.id,
         state="Kerala",
@@ -62,8 +62,21 @@ def test_soil_priority_prefers_shc_then_survey_then_soilgrids(db_session):
         longitude=76.6547,
         allow_remote_soilgrids=False,
     )
+    assert res_district_only["status"] == "INSUFFICIENT_DATA"
+
+    # 1b. Without SHC, matching Palakkad taluk/village resolves to official survey estimate
+    res_survey = ingestor.resolve_soil_with_provenance(
+        db_session,
+        farmer_profile_id=profile.id,
+        state="Kerala",
+        district="Palakkad",
+        taluk="Alathur",
+        village="Kavassery",
+        allow_remote_soilgrids=False,
+    )
     assert res_survey["status"] == "AVAILABLE"
     assert res_survey["data_quality"] == DataQuality.ESTIMATED.value
+    assert res_survey["evidence_type"] == "SURVEYED"
     assert "SURVEY" in res_survey["measurement_type"]
 
     # 2. Unknown district with cached SoilSpatialEstimate falls back to SoilGrids

@@ -13,12 +13,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
-from app.core.regions import district_registry
 from app.intelligence.constants import COMMODITY_ALIASES, DataQuality, ValidationStatus
+from app.intelligence.ingestion.soil_ingestor import soil_ingestor
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.models.climate import WeatherObservation
 from app.models.economics import CropCost, CropSuitability
-from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard
 
 logger = logging.getLogger(__name__)
 
@@ -432,6 +431,13 @@ class AgriculturalDataService:
         state: Optional[str] = "Kerala",
         district: Optional[str] = "Palakkad",
         taluk: Optional[str] = None,
+        block: Optional[str] = None,
+        panchayat: Optional[str] = None,
+        village: Optional[str] = None,
+        geo_id: Optional[str] = None,
+        plot_id: Optional[int] = None,
+        latitude: Optional[float] = None,
+        longitude: Optional[float] = None,
         season: Optional[str] = None,
         soil_type: Optional[str] = None,
         soil_ph: Optional[float] = None,
@@ -449,11 +455,20 @@ class AgriculturalDataService:
         area_acres: Optional[float] = None,
         farmer_profile_id: Optional[int] = None,
         use_regional_soil_estimate: bool = False,
+        allow_remote_soilgrids: bool = False,
+        soil_data_quality: Optional[str] = None,
+        soil_source_label: Optional[str] = None,
+        soil_evidence_type: Optional[str] = None,
+        soil_observation_date: Optional[str] = None,
+        soil_retrieved_at: Optional[str] = None,
+        soil_geographic_scope: Optional[str] = None,
+        soil_confidence: Optional[str] = None,
+        soil_limitations: Optional[List[str]] = None,
         db: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """
-        Combines verified user inputs with optional DB / regional survey observations.
-        Clearly tracks provenance (FARMER_PROVIDED, HISTORICAL, ESTIMATED) without fabricating missing inputs.
+        Combines verified user inputs with canonical soil/climate provenance resolution.
+        Delegates soil lookup to SoilIngestor (no district-wide fallback or cross-village substitution).
         """
         norm_state = normalize_state_name(state) if state else "Kerala"
         norm_district = normalize_district_name(district) if district else "Palakkad"
@@ -468,6 +483,10 @@ class AgriculturalDataService:
             "state": norm_state,
             "district": norm_district,
             "taluk": taluk.strip() if taluk else None,
+            "block": block.strip() if block else None,
+            "panchayat": panchayat.strip() if panchayat else None,
+            "village": village.strip() if village else None,
+            "geo_id": geo_id,
             "season": season.strip().upper() if season else None,
             "soil_type": soil_type.strip().upper().replace(" ", "_") if soil_type else None,
             "soil_ph": float(soil_ph) if soil_ph is not None else None,
@@ -483,8 +502,13 @@ class AgriculturalDataService:
             "humidity_pct": float(humidity_pct) if humidity_pct is not None else None,
             "area_ha": resolved_area_ha,
             "provenance": {},
+            "soil_resolution": None,
         }
 
+        soil_field_keys = {
+            "soil_type", "soil_ph", "nitrogen_kg_ha",
+            "phosphorus_kg_ha", "potassium_kg_ha", "organic_carbon_pct", "drainage",
+        }
         for k in (
             "soil_type", "soil_ph", "nitrogen_kg_ha", "phosphorus_kg_ha",
             "potassium_kg_ha", "organic_carbon_pct", "drainage",
@@ -492,91 +516,146 @@ class AgriculturalDataService:
             "temperature_c", "humidity_pct", "season", "area_ha",
         ):
             if ctx[k] is not None:
-                ctx["provenance"][k] = DataQuality.FARMER_PROVIDED.value
+                if k in soil_field_keys and soil_data_quality:
+                    ctx["provenance"][k] = (
+                        f"{soil_data_quality}:{soil_source_label}"
+                        if soil_source_label
+                        else str(soil_data_quality)
+                    )
+                else:
+                    ctx["provenance"][k] = DataQuality.FARMER_PROVIDED.value
+
+        if soil_data_quality or soil_source_label or soil_evidence_type:
+            ctx["soil_resolution"] = {
+                "status": "AVAILABLE",
+                "source": soil_source_label,
+                "evidence_type": soil_evidence_type or soil_data_quality,
+                "data_quality": soil_data_quality or DataQuality.FARMER_PROVIDED.value,
+                "measurement_or_publication_date": soil_observation_date,
+                "retrieved_at": soil_retrieved_at,
+                "geographic_coverage": {"scope": soil_geographic_scope} if soil_geographic_scope else None,
+                "confidence": soil_confidence,
+                "limitations": list(soil_limitations or []),
+            }
 
         # Descriptive water_source strings (Canal, Well, Pond, Rainfed) must never
         # manufacture an operational irrigation_available assertion or claim FARMER_PROVIDED.
 
-        # 1. Optional Farmer Soil Health Card lookup from DB (dated cards take precedence, ties broken by newest id)
-        if db is not None and farmer_profile_id is not None:
-            shc = (
-                db.query(FarmerSoilHealthCard)
-                .filter(FarmerSoilHealthCard.farmer_profile_id == farmer_profile_id)
-                .order_by(FarmerSoilHealthCard.issue_date.desc().nulls_last(), FarmerSoilHealthCard.id.desc())
-                .first()
-            )
-            if shc:
-                if ctx["soil_ph"] is None:
-                    ctx["soil_ph"] = float(shc.ph_level)
-                    ctx["provenance"]["soil_ph"] = f"SHC_LAB:{shc.testing_lab_name}"
-                if ctx["organic_carbon_pct"] is None and shc.organic_carbon_percent is not None:
-                    ctx["organic_carbon_pct"] = float(shc.organic_carbon_percent)
-                    ctx["provenance"]["organic_carbon_pct"] = f"SHC_LAB:{shc.testing_lab_name}"
+        def _apply_resolved_soil(res: Dict[str, Any]) -> None:
+            if not res:
+                return
+            if ctx["soil_resolution"] is None or (
+                res.get("status") == "AVAILABLE"
+                and res.get("source_classification") == "FARMER_LABORATORY"
+            ):
+                ctx["soil_resolution"] = {
+                    "status": res.get("status"),
+                    "source": res.get("source"),
+                    "source_classification": res.get("source_classification"),
+                    "evidence_type": res.get("evidence_type"),
+                    "data_quality": res.get("data_quality"),
+                    "measurement_or_publication_date": res.get("measurement_or_publication_date"),
+                    "retrieved_at": res.get("retrieved_at"),
+                    "geographic_coverage": res.get("geographic_coverage"),
+                    "spatial_resolution": res.get("spatial_resolution"),
+                    "is_plot_specific": res.get("is_plot_specific"),
+                    "confidence": res.get("confidence"),
+                    "limitations": res.get("limitations"),
+                    "recommended_action": res.get("recommended_action"),
+                    "total_nitrogen_cg_per_kg": res.get("total_nitrogen_cg_per_kg"),
+                    "total_nitrogen_unit": res.get("total_nitrogen_unit"),
+                }
+
+            if res.get("status") != "AVAILABLE":
+                return
+
+            src_cls = res.get("source_classification")
+            if src_cls == "FARMER_LABORATORY":
+                lab_name = res.get("source") or "Farmer Soil Health Card"
+                if ctx["soil_ph"] is None and res.get("ph_level") is not None:
+                    ctx["soil_ph"] = float(res["ph_level"])
+                    ctx["provenance"]["soil_ph"] = f"SHC_LAB:{lab_name}"
+                if ctx["organic_carbon_pct"] is None and res.get("organic_carbon_percent") is not None:
+                    ctx["organic_carbon_pct"] = float(res["organic_carbon_percent"])
+                    ctx["provenance"]["organic_carbon_pct"] = f"SHC_LAB:{lab_name}"
                 for nutrient, attr in (
                     ("nitrogen_kg_ha", "nitrogen_status"),
                     ("phosphorus_kg_ha", "phosphorus_status"),
                     ("potassium_kg_ha", "potassium_status"),
                 ):
                     if ctx[nutrient] is None:
-                        est = self._shc_status_to_estimate(getattr(shc, attr, None), nutrient.split("_")[0])
+                        status_val = res.get(attr)
+                        est = self._shc_status_to_estimate(status_val, nutrient.split("_")[0])
                         if est is not None:
                             ctx[nutrient] = est
-                            ctx["provenance"][nutrient] = f"SHC_STATUS:{getattr(shc, attr)}"
+                            ctx["provenance"][nutrient] = f"SHC_STATUS:{status_val}"
+                return
 
-        # 2. Optional Regional Soil Estimate (only if caller opts in via use_regional_soil_estimate=True)
-        if use_regional_soil_estimate:
-            survey_entry = None
-            if db is not None:
-                q = db.query(DistrictSoilSurvey).filter(DistrictSoilSurvey.district.ilike(norm_district))
-                if taluk:
-                    q = q.filter(DistrictSoilSurvey.taluk_block.ilike(f"%{taluk.strip()}%"))
-                row = q.first()
-                if row:
-                    survey_entry = {
-                        "soil_type": row.soil_type,
-                        "ph_level": row.ph_level,
-                        "organic_carbon_percent": row.organic_carbon_percent,
-                        "nitrogen_kg_ha": row.nitrogen_kg_per_hectare,
-                        "phosphorus_kg_ha": row.phosphorus_kg_per_hectare,
-                        "potassium_kg_ha": row.potassium_kg_per_hectare,
-                        "source": f"DistrictSoilSurvey:{row.surveyor_name}",
-                    }
-            if survey_entry is None:
-                reg = district_registry.get_soil_survey(norm_district)
-                if reg and reg.get("panchayaths_and_taluks"):
-                    taluks = reg["panchayaths_and_taluks"]
-                    picked = None
-                    if taluk:
-                        tl = taluk.strip().lower()
-                        for entry in taluks:
-                            if tl in str(entry.get("taluk", "")).lower():
-                                picked = entry
-                                break
-                    if picked is None:
-                        picked = taluks[0]
-                    survey_entry = {
-                        "soil_type": picked.get("predominant_soil_type"),
-                        "ph_level": picked.get("ph_level"),
-                        "organic_carbon_percent": picked.get("organic_carbon_percent"),
-                        "nitrogen_kg_ha": picked.get("nitrogen_kg_ha"),
-                        "phosphorus_kg_ha": picked.get("phosphorus_kg_ha"),
-                        "potassium_kg_ha": picked.get("potassium_kg_ha"),
-                        "source": f"ESTIMATED_REGIONAL_SURVEY:{picked.get('taluk', norm_district)}",
-                    }
-            if survey_entry:
-                mapping = {
-                    "soil_type": "soil_type",
-                    "ph_level": "soil_ph",
-                    "organic_carbon_percent": "organic_carbon_pct",
-                    "nitrogen_kg_ha": "nitrogen_kg_ha",
-                    "phosphorus_kg_ha": "phosphorus_kg_ha",
-                    "potassium_kg_ha": "potassium_kg_ha",
-                }
-                for src_k, dst_k in mapping.items():
-                    if ctx[dst_k] is None and survey_entry.get(src_k) is not None:
-                        val = survey_entry[src_k]
-                        ctx[dst_k] = str(val).upper() if dst_k == "soil_type" else float(val)
-                        ctx["provenance"][dst_k] = f"{DataQuality.ESTIMATED.value}:{survey_entry['source']}"
+            # Tier 2 (Matched Official Local Survey) or Tier 3 (SoilGrids v2.0 250m)
+            source_tag = res.get("source") or src_cls or "Soil Intelligence"
+            mapping = {
+                "soil_texture": "soil_type",
+                "ph_level": "soil_ph",
+                "organic_carbon_percent": "organic_carbon_pct",
+                "nitrogen_kg_per_hectare": "nitrogen_kg_ha",
+                "phosphorus_kg_per_hectare": "phosphorus_kg_ha",
+                "potassium_kg_per_hectare": "potassium_kg_ha",
+            }
+            for src_k, dst_k in mapping.items():
+                if ctx[dst_k] is None and res.get(src_k) is not None:
+                    val = res[src_k]
+                    ctx[dst_k] = str(val).upper().replace(" ", "_") if dst_k == "soil_type" else float(val)
+                    ctx["provenance"][dst_k] = f"{DataQuality.ESTIMATED.value}:{source_tag}"
+
+        # 1. Unified soil resolution via SoilIngestor (Tier 1 SHC when farmer_profile_id present;
+        #    Tier 2 local survey & Tier 3 SoilGrids ONLY when use_regional_soil_estimate=True)
+        if (db is not None and farmer_profile_id is not None) or use_regional_soil_estimate:
+            primary_res = soil_ingestor.resolve_soil_with_provenance(
+                db,
+                farmer_profile_id=farmer_profile_id if db is not None else None,
+                plot_id=plot_id,
+                state=norm_state,
+                district=norm_district,
+                taluk=taluk,
+                block=block,
+                panchayat=panchayat,
+                village=village,
+                geo_id=geo_id,
+                latitude=latitude,
+                longitude=longitude,
+                allow_remote_soilgrids=allow_remote_soilgrids,
+                allow_survey_fallback=use_regional_soil_estimate,
+                allow_geospatial_fallback=use_regional_soil_estimate,
+            )
+            _apply_resolved_soil(primary_res)
+
+            if (
+                use_regional_soil_estimate
+                and primary_res.get("source_classification") == "FARMER_LABORATORY"
+                and any(
+                    ctx[k] is None
+                    for k in ("soil_type", "soil_ph", "organic_carbon_pct", "nitrogen_kg_ha", "phosphorus_kg_ha", "potassium_kg_ha")
+                )
+            ):
+                fallback_res = soil_ingestor.resolve_soil_with_provenance(
+                    db,
+                    farmer_profile_id=None,
+                    plot_id=plot_id,
+                    state=norm_state,
+                    district=norm_district,
+                    taluk=taluk,
+                    block=block,
+                    panchayat=panchayat,
+                    village=village,
+                    geo_id=geo_id,
+                    latitude=latitude,
+                    longitude=longitude,
+                    allow_remote_soilgrids=allow_remote_soilgrids,
+                    allow_survey_fallback=True,
+                    allow_geospatial_fallback=True,
+                )
+                if fallback_res.get("status") == "AVAILABLE":
+                    _apply_resolved_soil(fallback_res)
 
         # 3. Optional Historical Weather DB aggregation when climate params omitted
         if db is not None and (ctx["rainfall_mm"] is None or ctx["temperature_c"] is None or ctx["humidity_pct"] is None):

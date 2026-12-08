@@ -1,12 +1,13 @@
 """Authenticated farm decision planning router."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.intelligence.constants import DataQuality
 from app.intelligence.decision.ranking_models import MCDAWeightConfig
 from app.models.user import FarmerProfile
 from app.routers.onboarding import get_authorized_farmer_profile
@@ -130,10 +131,35 @@ async def auto_recommend_crops_endpoint(
     soil_ctx = loc_ctx["soil"]
     soil_input = None
     if soil_ctx.get("status") == "AVAILABLE":
+        raw_dq = soil_ctx.get("data_quality")
+        try:
+            soil_dq = DataQuality(str(raw_dq)) if raw_dq else DataQuality.ESTIMATED
+        except ValueError:
+            soil_dq = DataQuality.ESTIMATED
+        raw_obs_date = soil_ctx.get("measurement_or_publication_date") or soil_ctx.get("observation_date")
+        parsed_obs_date = None
+        if isinstance(raw_obs_date, str) and raw_obs_date:
+            try:
+                parsed_obs_date = date.fromisoformat(raw_obs_date[:10])
+            except ValueError:
+                parsed_obs_date = None
+        raw_texture = soil_ctx.get("soil_texture")
         soil_input = SoilObservationInput(
+            soil_type=str(raw_texture).strip()[:50] if raw_texture else None,
             soil_ph=soil_ctx.get("ph_level"),
             organic_carbon_pct=soil_ctx.get("organic_carbon_percent"),
+            nitrogen_kg_ha=soil_ctx.get("nitrogen_kg_per_hectare"),
+            phosphorus_kg_ha=soil_ctx.get("phosphorus_kg_per_hectare"),
+            potassium_kg_ha=soil_ctx.get("potassium_kg_per_hectare"),
             source=soil_ctx.get("source") or "Knowledge Base",
+            observation_date=parsed_obs_date,
+            data_quality=soil_dq,
+            evidence_type=soil_ctx.get("evidence_type"),
+            retrieved_at=soil_ctx.get("retrieved_at"),
+            spatial_resolution=soil_ctx.get("spatial_resolution"),
+            geographic_scope=(soil_ctx.get("geographic_coverage") or {}).get("scope"),
+            confidence=soil_ctx.get("confidence"),
+            limitations=soil_ctx.get("limitations"),
         )
 
     weather_ctx = loc_ctx["weather"]
@@ -330,7 +356,20 @@ async def auto_recommend_crops_endpoint(
             "soil": {
                 "status": soil_ctx.get("status"),
                 "provenance": soil_ctx.get("source_classification") or soil_ctx.get("source"),
+                "source": soil_ctx.get("source"),
+                "evidence_type": soil_ctx.get("evidence_type"),
+                "data_quality": soil_ctx.get("data_quality"),
+                "measurement_or_publication_date": soil_ctx.get("measurement_or_publication_date")
+                or soil_ctx.get("observation_date"),
+                "retrieved_at": soil_ctx.get("retrieved_at"),
                 "geographic_resolution": soil_ctx.get("geographic_resolution"),
+                "geographic_coverage": soil_ctx.get("geographic_coverage"),
+                "is_plot_specific": soil_ctx.get("is_plot_specific"),
+                "confidence": soil_ctx.get("confidence"),
+                "limitations": soil_ctx.get("limitations"),
+                "recommended_action": soil_ctx.get("recommended_action"),
+                "total_nitrogen_cg_per_kg": soil_ctx.get("total_nitrogen_cg_per_kg"),
+                "total_nitrogen_unit": soil_ctx.get("total_nitrogen_unit"),
             },
             "market": {
                 "status": loc_ctx["market"]["status"],

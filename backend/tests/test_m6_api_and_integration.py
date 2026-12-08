@@ -66,15 +66,28 @@ def test_data_quality_and_models_endpoints(client_and_user):
 
 
 def test_soil_resolve_requires_auth_and_uses_own_profile(client_and_user):
-    client, token, _ = client_and_user
+    client, token, db = client_and_user
     unauth = client.get("/api/v1/soil/resolve")
     assert unauth.status_code == 401
+
+    # District-only profile without locality or SoilGrids cache must return INSUFFICIENT_DATA
+    auth_unresolved = client.get("/api/v1/soil/resolve", headers={"Authorization": f"Bearer {token}"})
+    assert auth_unresolved.status_code == 200
+    assert auth_unresolved.json()["status"] == "INSUFFICIENT_DATA"
+
+    # Once own profile specifies Kavassery / Alathur, matching official survey resolves as ESTIMATED
+    owner = db.query(User).filter(User.phone_number == "+919876500001").first()
+    profile = db.query(FarmerProfile).filter(FarmerProfile.user_id == owner.id).first()
+    profile.sub_district = "Alathur"
+    profile.village = "Kavassery"
+    db.commit()
 
     auth = client.get("/api/v1/soil/resolve", headers={"Authorization": f"Bearer {token}"})
     assert auth.status_code == 200
     data = auth.json()
     assert data["status"] == "AVAILABLE"
     assert data["data_quality"] == "ESTIMATED"
+    assert data["evidence_type"] == "SURVEYED"
 
 
 def test_cultivation_cost_uses_fuel_price_index_when_mandi_distance_given(client_and_user):

@@ -90,6 +90,7 @@ class YieldEstimationService:
                 "evidence_sources": [],
                 "missing_inputs": ["documented_crop_baseline"],
                 "limiting_factors": [f"No verified Kerala/Palakkad regional yield statistics found for '{crop_name}'."],
+                "soil_provenance": context.get("soil_resolution"),
                 "explanation": f"Cannot estimate yield for '{crop_name}' without verified regional productivity benchmarks.",
                 "disclaimer": "Evidence-based agronomic estimate, not a guaranteed harvest outcome.",
             }
@@ -142,6 +143,7 @@ class YieldEstimationService:
                 "evidence_sources": evidence_sources,
                 "missing_inputs": list(dict.fromkeys(suitability["missing_inputs"] + ["standardized_tonnes_per_ha_baseline"])),
                 "limiting_factors": list(suitability["negative_factors"]) + [profile.yield_notes],
+                "soil_provenance": context.get("soil_resolution"),
                 "explanation": (
                     f"{profile.crop_name} suitability is {suitability['suitability_score']}/100, "
                     f"but regional tonnes/hectare yield is not generated directly: {profile.yield_notes}"
@@ -279,6 +281,7 @@ class YieldEstimationService:
             "evidence_sources": evidence_sources,
             "missing_inputs": suitability["missing_inputs"],
             "limiting_factors": limiting_factors,
+            "soil_provenance": context.get("soil_resolution"),
             "explanation": explanation,
             "disclaimer": "Evidence-based agronomic estimate, not a guaranteed harvest outcome.",
         }

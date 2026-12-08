@@ -463,6 +463,14 @@ class DecisionOrchestrationService:
             seasonal_climate_normal=seasonal_w,
             crop_cycle_forecast=forecast_w,
             use_regional_soil_estimate=soil.use_regional_soil_estimate if soil else False,
+            soil_data_quality=soil.data_quality if soil else None,
+            soil_source=soil.source if soil else None,
+            soil_evidence_type=soil.evidence_type if soil else None,
+            soil_observation_date=soil.observation_date.isoformat() if soil and soil.observation_date else None,
+            soil_retrieved_at=soil.retrieved_at if soil else None,
+            soil_geographic_scope=soil.geographic_scope if soil else None,
+            soil_confidence=soil.confidence if soil else None,
+            soil_limitations=soil.limitations if soil else None,
         )
 
     def _normalize_crop_inputs(
@@ -549,6 +557,23 @@ class DecisionOrchestrationService:
                 applicable_season=request.season,
                 notes=f"{field_name} not provided by caller or persisted records.",
             )
+        extra_notes: List[str] = []
+        if soil and soil.evidence_type:
+            extra_notes.append(f"evidence_type={soil.evidence_type}")
+        if soil and soil.geographic_scope:
+            extra_notes.append(f"scope={soil.geographic_scope}")
+        if soil and soil.retrieved_at:
+            extra_notes.append(f"retrieved_at={soil.retrieved_at}")
+        if soil and soil.confidence:
+            extra_notes.append(f"confidence={soil.confidence}")
+        if soil and soil.limitations:
+            extra_notes.extend(soil.limitations)
+
+        resolved_quality = (
+            soil.data_quality
+            if soil is not None and soil.data_quality is not None
+            else DataQuality.FARMER_PROVIDED
+        )
         return ProvenanceObservation[Any](
             value=value,
             unit=unit,
@@ -558,8 +583,9 @@ class DecisionOrchestrationService:
             observation_date=(
                 soil.observation_date if soil and soil.observation_date is not None else request.observation_date
             ),
-            data_quality=DataQuality.FARMER_PROVIDED,
+            data_quality=resolved_quality,
             missing_status=MissingDataStatus.AVAILABLE,
+            notes=" | ".join(extra_notes) if extra_notes else None,
         )
 
     def _collect_input_provenance(

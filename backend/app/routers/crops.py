@@ -124,7 +124,15 @@ def assess_crop_suitability(
     area_acres: Optional[float] = Query(default=None, gt=0.0, le=25000.0),
     crop: Optional[str] = Query(default=None, max_length=100),
     farmer_profile_id: Optional[int] = Query(default=None, gt=0),
+    plot_id: Optional[int] = Query(default=None, gt=0),
+    block: Optional[str] = Query(default=None, max_length=80),
+    panchayat: Optional[str] = Query(default=None, max_length=80),
+    village: Optional[str] = Query(default=None, max_length=80),
+    geo_id: Optional[str] = Query(default=None, max_length=64),
+    latitude: Optional[float] = Query(default=None, ge=-90.0, le=90.0),
+    longitude: Optional[float] = Query(default=None, ge=-180.0, le=180.0),
     use_regional_soil_estimate: bool = Query(default=False),
+    allow_remote_soilgrids: bool = Query(default=False),
     current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
@@ -134,11 +142,26 @@ def assess_crop_suitability(
         current_user,
         db,
     )
+    eff_taluk, eff_village, eff_lat, eff_lon = taluk, village, latitude, longitude
+    if authorized_profile_id is not None:
+        prof = db.query(FarmerProfile).filter(FarmerProfile.id == authorized_profile_id).first()
+        if prof is not None:
+            eff_taluk = eff_taluk or prof.sub_district
+            eff_village = eff_village or prof.village
+            if eff_lat is None and eff_lon is None:
+                eff_lat, eff_lon = prof.latitude, prof.longitude
     return crop_suitability_service.assess_all(
         crop=crop,
         state=state,
         district=district,
-        taluk=taluk,
+        taluk=eff_taluk,
+        block=block,
+        panchayat=panchayat,
+        village=eff_village,
+        geo_id=geo_id,
+        plot_id=plot_id,
+        latitude=eff_lat,
+        longitude=eff_lon,
         season=season,
         soil_type=soil_type,
         soil_ph=soil_ph,
@@ -156,6 +179,7 @@ def assess_crop_suitability(
         area_acres=area_acres,
         farmer_profile_id=authorized_profile_id,
         use_regional_soil_estimate=use_regional_soil_estimate,
+        allow_remote_soilgrids=allow_remote_soilgrids,
         db=db,
     )
 
@@ -172,12 +196,27 @@ def estimate_crop_yield(
         current_user,
         db,
     )
+    eff_taluk, eff_village, eff_lat, eff_lon = req.taluk, req.village, req.latitude, req.longitude
+    if authorized_profile_id is not None:
+        prof = db.query(FarmerProfile).filter(FarmerProfile.id == authorized_profile_id).first()
+        if prof is not None:
+            eff_taluk = eff_taluk or prof.sub_district
+            eff_village = eff_village or prof.village
+            if eff_lat is None and eff_lon is None:
+                eff_lat, eff_lon = prof.latitude, prof.longitude
     return yield_estimation_service.estimate_crop_yield(
         crop_name=req.crop_name,
         db=db,
         state=req.state,
         district=req.district,
-        taluk=req.taluk,
+        taluk=eff_taluk,
+        block=req.block,
+        panchayat=req.panchayat,
+        village=eff_village,
+        geo_id=req.geo_id,
+        plot_id=req.plot_id,
+        latitude=eff_lat,
+        longitude=eff_lon,
         season=req.season,
         soil_type=req.soil_type,
         soil_ph=req.soil_ph,
@@ -195,6 +234,7 @@ def estimate_crop_yield(
         area_acres=req.area_acres,
         farmer_profile_id=authorized_profile_id,
         use_regional_soil_estimate=req.use_regional_soil_estimate,
+        allow_remote_soilgrids=req.allow_remote_soilgrids,
     )
 
 

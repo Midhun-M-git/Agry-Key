@@ -290,18 +290,28 @@ def resolve_location_agricultural_context(
         longitude=longitude if is_valid_coordinates(latitude, longitude) else None,
         state=resolved_state or "Kerala",
         district=resolved_district or None,
+        taluk=sub_district,
+        block=resolved_block,
+        panchayat=resolved_panchayat,
+        village=village,
+        geo_id=geo_resolution.location.geo_id if geo_resolution.location else None,
+        coordinate_source=location_source,
         allow_remote_soilgrids=allow_remote_soil,
     )
     src_cls = soil_res.get("source_classification")
-    soil_tier = (
-        "FARM_LEVEL"
-        if src_cls == "FARMER_LABORATORY"
-        else (
-            "DISTRICT"
-            if src_cls == "DISTRICT_SURVEY_ESTIMATE"
-            else ("NEARBY_OBSERVATIONS" if src_cls == "SOILGRIDS_SPATIAL_ESTIMATE" else "REGIONAL_BASELINE")
+    geo_cov = soil_res.get("geographic_coverage") or {}
+    if src_cls == "FARMER_LABORATORY":
+        soil_tier = "FARM_LEVEL"
+    elif src_cls == "DISTRICT_SURVEY_ESTIMATE":
+        soil_tier = soil_res.get("spatial_resolution") or "VILLAGE_PANCHAYAT"
+    elif src_cls == "SOILGRIDS_SPATIAL_ESTIMATE":
+        soil_tier = (
+            "DISTRICT_CENTROID"
+            if geo_cov.get("is_district_centroid")
+            else ("PLOT_COORDINATE_250M" if soil_res.get("is_plot_specific") else "NEARBY_OBSERVATIONS")
         )
-    )
+    else:
+        soil_tier = "UNAVAILABLE"
 
     weather_res = resolve_weather_for_location(
         db,

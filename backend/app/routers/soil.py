@@ -231,8 +231,8 @@ def resolve_farmer_soil_with_provenance(
 ):
     """
     Resolves soil properties for the authenticated farmer's own farm profile using strict priority:
-      FarmerSoilHealthCard -> DistrictSoilSurvey / Regional Registry -> SoilGrids v2.0 -> INSUFFICIENT_DATA.
-    Never allows client-supplied farmer_profile_id.
+      FarmerSoilHealthCard -> Matched Official Local Survey -> SoilGrids v2.0 (at plot coords) -> INSUFFICIENT_DATA.
+    Never allows client-supplied farmer_profile_id and never substitutes another village's survey.
     """
     profile = db.query(FarmerProfile).filter(FarmerProfile.user_id == current_user.id).first()
     if not profile:
@@ -240,13 +240,39 @@ def resolve_farmer_soil_with_provenance(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Farmer profile not found for current user.",
         )
+
+    eff_lat = profile.latitude
+    eff_lon = profile.longitude
+    coord_source: Optional[str] = None
+    if plot_id is not None:
+        plot = (
+            db.query(AgriculturalPlot)
+            .filter(
+                AgriculturalPlot.id == plot_id,
+                AgriculturalPlot.farmer_profile_id == profile.id,
+            )
+            .first()
+        )
+        if not plot:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Farm plot not found for current user.",
+            )
+        if plot.latitude is not None and plot.longitude is not None:
+            eff_lat = plot.latitude
+            eff_lon = plot.longitude
+            coord_source = "PLOT_COORDINATES"
+
     return soil_ingestor.resolve_soil_with_provenance(
         db,
         farmer_profile_id=profile.id,
         plot_id=plot_id,
         state=profile.state,
         district=profile.district,
-        latitude=profile.latitude,
-        longitude=profile.longitude,
+        taluk=profile.sub_district,
+        village=profile.village,
+        latitude=eff_lat,
+        longitude=eff_lon,
+        coordinate_source=coord_source,
         allow_remote_soilgrids=allow_remote_soilgrids,
     )

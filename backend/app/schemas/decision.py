@@ -10,6 +10,7 @@ import math
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.intelligence.constants import DataQuality
 from app.intelligence.decision.allocation_models import FarmAllocationResponse
 from app.intelligence.decision.models import (
     ClimateObservationScope,
@@ -128,6 +129,13 @@ class SoilObservationInput(BaseModel):
     use_regional_soil_estimate: bool = False
     source: Optional[str] = Field(default=None, max_length=160)
     observation_date: Optional[date] = None
+    data_quality: Optional[DataQuality] = None
+    evidence_type: Optional[str] = Field(default=None, max_length=40)
+    retrieved_at: Optional[str] = Field(default=None, max_length=64)
+    spatial_resolution: Optional[str] = Field(default=None, max_length=80)
+    geographic_scope: Optional[str] = Field(default=None, max_length=120)
+    confidence: Optional[str] = Field(default=None, max_length=32)
+    limitations: Optional[List[str]] = None
 
 
 class ClimateObservationInput(BaseModel):
