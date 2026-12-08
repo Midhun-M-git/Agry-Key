@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "backend/**"
+      - "Dockerfile"
       - "render.yaml"
       - ".github/workflows/backend.yml"
   pull_request:
@@ -125,3 +126,68 @@ jobs:
         env:
           CI_TEST_DATABASE_URL: postgresql+psycopg2://agrykey_ci:agrykey_ci_test_password@localhost:5432/agrykey_test
         run: python -m pytest -q
+
+  docker-smoke:
+    name: Docker Build & Startup Migration Smoke Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build root and backend Docker images
+        run: |
+          docker build -f Dockerfile -t agrykey-root:ci .
+          docker build -f backend/Dockerfile -t agrykey-backend:ci backend
+
+      - name: Verify Alembic layout and startup gates in both images
+        run: |
+          for img in agrykey-root:ci agrykey-backend:ci; do
+            echo "=== Testing $img ==="
+            docker run --rm --entrypoint python "$img" -c "from pathlib import Path; assert Path('/app/alembic.ini').is_file(); assert Path('/app/alembic/env.py').is_file(); assert Path('/app/scripts/docker_start.py').is_file()"
+            HEADS=$(docker run --rm --entrypoint python "$img" -m alembic heads)
+            echo "$HEADS"
+            echo "$HEADS" | grep -q "e4f5a6b7c8d9"
+
+            # Deployed mode must reject missing DATABASE_URL
+            ! docker run --rm \
+              -e ENVIRONMENT=production \
+              -e SECRET_KEY=ci-only-docker-secret-key-0123456789abcd \
+              -e OTP_PROVIDER=twilio \
+              -e TWILIO_VERIFY_SERVICE_SID=VA00000000000000000000000000000000 \
+              -e CORS_ORIGINS=https://agry-key.onrender.com \
+              "$img" python scripts/docker_start.py --migrate-only
+
+            # Deployed mode must reject SQLite DATABASE_URL
+            ! docker run --rm \
+              -e ENVIRONMENT=production \
+              -e DATABASE_URL=sqlite:///./bad.db \
+              -e SECRET_KEY=ci-only-docker-secret-key-0123456789abcd \
+              -e OTP_PROVIDER=twilio \
+              -e TWILIO_VERIFY_SERVICE_SID=VA00000000000000000000000000000000 \
+              -e CORS_ORIGINS=https://agry-key.onrender.com \
+              "$img" python scripts/docker_start.py --migrate-only
+
+            # Local development SQLite migration runs end-to-end via image default entrypoint
+            docker run --rm \
+              -e ENVIRONMENT=development \
+              -e DATABASE_URL=sqlite:////tmp/docker_smoke.db \
+              "$img" python scripts/docker_start.py --migrate-only
+
+            # Default image CMD runs migration then starts Uvicorn and serves liveness check
+            CID=$(docker run -d -p 18080:18080 \
+              -e PORT=18080 \
+              -e ENVIRONMENT=development \
+              -e DATABASE_URL=sqlite:////tmp/docker_cmd_smoke.db \
+              "$img")
+            READY=0
+            for _ in $(seq 1 20); do
+              if curl -sf http://localhost:18080/api/v1/health/liveness; then
+                READY=1
+                break
+              fi
+              sleep 1
+            done
+            docker logs "$CID"
+            docker rm -f "$CID"
+            test "$READY" -eq 1
+          done
