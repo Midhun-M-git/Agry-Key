@@ -169,20 +169,26 @@ def _seed_two_farmers(db) -> Tuple[User, FarmerProfile, User, FarmerProfile]:
     return u1, p1, u2, p2
 
 
+def _cleanup_test_users(db) -> None:
+    for phone in ("+919900001001", "+919900001002"):
+        old_u = db.query(User).filter(User.phone_number == phone).first()
+        if old_u is not None:
+            if old_u.profile is not None:
+                db.query(FarmerSoilHealthCard).filter(
+                    FarmerSoilHealthCard.farmer_profile_id == old_u.profile.id
+                ).delete(synchronize_session=False)
+                for pl in list(old_u.profile.plots):
+                    db.query(CropRecord).filter(CropRecord.plot_id == pl.id).delete(synchronize_session=False)
+            db.delete(old_u)
+    db.commit()
+
+
 def test_plot_boundary_api_crud_ownership_history_and_decision_integration():
     from app.core.database import SessionLocal
 
     db = SessionLocal()
     try:
-        # Clean only test-created phones if re-run
-        for phone in ("+919900001001", "+919900001002"):
-            old_u = db.query(User).filter(User.phone_number == phone).first()
-            if old_u and old_u.profile:
-                for pl in list(old_u.profile.plots):
-                    db.query(CropRecord).filter(CropRecord.plot_id == pl.id).delete()
-                    db.query(FarmerSoilHealthCard).filter(FarmerSoilHealthCard.plot_id == pl.id).update({"plot_id": None})
-                db.delete(old_u)
-                db.commit()
+        _cleanup_test_users(db)
 
         u1, p1, u2, _p2 = _seed_two_farmers(db)
         active_user = {"user": u1}
@@ -400,14 +406,7 @@ def test_plot_boundary_api_crud_ownership_history_and_decision_integration():
         app.dependency_overrides.clear()
         try:
             db.rollback()
-            for phone in ("+919900001001", "+919900001002"):
-                old_u = db.query(User).filter(User.phone_number == phone).first()
-                if old_u and old_u.profile:
-                    for pl in list(old_u.profile.plots):
-                        db.query(CropRecord).filter(CropRecord.plot_id == pl.id).delete()
-                        db.query(FarmerSoilHealthCard).filter(FarmerSoilHealthCard.plot_id == pl.id).update({"plot_id": None})
-                    db.delete(old_u)
-            db.commit()
+            _cleanup_test_users(db)
         finally:
             db.close()
 
