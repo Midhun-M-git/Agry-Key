@@ -1,9 +1,12 @@
 """AI Voice Interview farm portfolio onboarding router."""
 
+from datetime import datetime, timezone
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.intelligence.decision.units import area_to_hectares
 from app.models.activity import (
     AquacultureRecord,
     CropRecord,
@@ -17,6 +20,10 @@ from app.routers.auth import get_current_user
 from app.schemas.onboarding import (
     FarmOnboardingRequest,
     FarmOnboardingResponse,
+    PlotBoundaryRecalculateRequest,
+    PlotBoundarySaveRequest,
+    PlotBoundaryValidateRequest,
+    PlotBoundaryValidateResponse,
     SavedAquacultureUnitResponse,
     SavedFarmProfileResponse,
     SavedLivestockUnitResponse,
@@ -27,6 +34,14 @@ from app.schemas.onboarding import (
 from app.services.decision_orchestration_service import (
     get_latest_soil_health_card,
     summarize_saved_plots,
+)
+from app.services.geographic_master_service import geographic_master_service
+from app.services.geospatial_service import (
+    PolygonValidationError,
+    VALID_MEASUREMENT_METHODS,
+    VALID_MEASUREMENT_SOURCES,
+    measure_geojson_polygon,
+    measure_polygon_vertices,
 )
 
 router = APIRouter(prefix="/onboarding", tags=["AI Voice Interview Onboarding"])
@@ -107,6 +122,131 @@ async def get_saved_farm_profile(
     )
 
 
+def _normalize_measurement_metadata(
+    method_raw: Optional[str],
+    source_raw: Optional[str],
+) -> tuple[str, str]:
+    method = (method_raw or "MANUAL_MAP").strip().upper()
+    if method not in VALID_MEASUREMENT_METHODS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unsupported measurement_method '{method_raw}'. Allowed: {sorted(VALID_MEASUREMENT_METHODS)}",
+        )
+    if source_raw and source_raw.strip():
+        source = source_raw.strip().upper()
+        if source not in VALID_MEASUREMENT_SOURCES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Unsupported measurement_source '{source_raw}'. Allowed: {sorted(VALID_MEASUREMENT_SOURCES)}",
+            )
+    else:
+        source = {
+            "MANUAL_MAP": "MAP_MARKED",
+            "GPS_WALK": "GPS_RECORDED",
+            "FARMER_ENTERED": "FARMER_PROVIDED",
+        }[method]
+    return method, source
+
+
+def _resolve_plot_geo_id(
+    db: Session,
+    *,
+    profile: FarmerProfile,
+    centroid_lat: Optional[float],
+    centroid_lon: Optional[float],
+) -> Optional[str]:
+    """Connect mapped plot centroid to M8.1 GeographicLocation without asserting official survey status."""
+    try:
+        res = geographic_master_service.resolve_location(
+            db,
+            locality_name=profile.village or profile.sub_district,
+            district=profile.district,
+            state=profile.state,
+            latitude=centroid_lat,
+            longitude=centroid_lon,
+        )
+        if res.status == "RESOLVED" and res.location is not None:
+            return res.location.geo_id
+    except Exception:
+        return None
+    return None
+
+
+def _compute_boundary_measurement(
+    *,
+    vertices=None,
+    boundary_geojson=None,
+):
+    try:
+        if vertices is not None:
+            pairs = [(v.latitude, v.longitude) for v in vertices]
+            return measure_polygon_vertices(pairs)
+        return measure_geojson_polygon(boundary_geojson)
+    except PolygonValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+
+def _apply_boundary_to_plot(
+    db: Session,
+    *,
+    plot: AgriculturalPlot,
+    profile: FarmerProfile,
+    measurement,
+    method: str,
+    source: str,
+    measured_at: Optional[datetime],
+    gps_accuracy_metadata: Optional[dict],
+    farmer_confirmed: bool,
+) -> None:
+    now = datetime.now(timezone.utc)
+    plot.boundary_geojson = measurement.boundary_geojson
+    plot.area_sq_m = measurement.area_sq_m
+    plot.area_cents = measurement.area_cents
+    plot.perimeter_m = measurement.perimeter_m
+    plot.latitude = measurement.centroid_lat
+    plot.longitude = measurement.centroid_lon
+    plot.measurement_method = method
+    plot.measurement_source = source
+    plot.measured_at = measured_at or now
+    plot.gps_accuracy_metadata = gps_accuracy_metadata
+    plot.calculation_version = measurement.calculation_version
+    plot.official_survey_verified = False
+    plot.geo_id = _resolve_plot_geo_id(
+        db,
+        profile=profile,
+        centroid_lat=measurement.centroid_lat,
+        centroid_lon=measurement.centroid_lon,
+    )
+    if farmer_confirmed:
+        plot.acreage = measurement.area_acres
+        plot.area_ha = measurement.area_ha
+        plot.farmer_confirmed = True
+        plot.farmer_confirmed_at = now
+    else:
+        plot.farmer_confirmed = False
+        plot.farmer_confirmed_at = None
+
+
+def _get_owned_plot(plot_id: int, profile: FarmerProfile, db: Session) -> AgriculturalPlot:
+    plot = (
+        db.query(AgriculturalPlot)
+        .filter(
+            AgriculturalPlot.id == plot_id,
+            AgriculturalPlot.farmer_profile_id == profile.id,
+        )
+        .first()
+    )
+    if plot is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Agricultural plot not found for the authenticated farmer profile.",
+        )
+    return plot
+
+
 def _sync_plots_for_profile(
     db: Session,
     *,
@@ -129,30 +269,110 @@ def _sync_plots_for_profile(
     configured: list[str] = []
 
     for p in req.plots:
+        has_boundary = p.boundary_geojson is not None or (
+            p.vertices is not None and len(p.vertices) > 0
+        )
+        measurement = None
+        method = p.measurement_method
+        source = p.measurement_source
+        if has_boundary:
+            measurement = _compute_boundary_measurement(
+                vertices=p.vertices,
+                boundary_geojson=p.boundary_geojson,
+            )
+            method, source = _normalize_measurement_metadata(
+                p.measurement_method or "MANUAL_MAP",
+                p.measurement_source,
+            )
+
         key = (p.plot_name or "").strip().lower()
         bucket = queues.get(key)
         if bucket:
             plot = bucket.pop(0)
             matched_ids.add(plot.id)
             plot.plot_name = p.plot_name
-            plot.acreage = p.acreage
             plot.soil_type = p.soil_type
             plot.water_source = p.water_source
-            plot.latitude = req.latitude
-            plot.longitude = req.longitude
-        else:
-            db.add(
-                AgriculturalPlot(
-                    farmer_profile_id=profile.id,
-                    plot_name=p.plot_name,
-                    acreage=p.acreage,
-                    soil_type=p.soil_type,
-                    water_source=p.water_source,
-                    latitude=req.latitude,
-                    longitude=req.longitude,
+            if measurement is not None:
+                # Preserve manual acreage unless farmer explicitly confirmed mapped measurement
+                if p.acreage is not None and not p.farmer_confirmed:
+                    plot.acreage = p.acreage
+                    plot.area_ha = round(area_to_hectares(p.acreage, "acres"), 6)
+                _apply_boundary_to_plot(
+                    db,
+                    plot=plot,
+                    profile=profile,
+                    measurement=measurement,
+                    method=method,
+                    source=source,
+                    measured_at=p.measured_at,
+                    gps_accuracy_metadata=(
+                        p.gps_accuracy_metadata.model_dump(exclude_none=True)
+                        if p.gps_accuracy_metadata is not None
+                        else None
+                    ),
+                    farmer_confirmed=p.farmer_confirmed,
                 )
+            else:
+                unchanged_manual_area = (
+                    plot.boundary_geojson is not None
+                    and p.acreage is not None
+                    and abs(float(plot.acreage or 0.0) - float(p.acreage)) <= 1e-4
+                )
+                plot.acreage = p.acreage
+                plot.area_ha = round(area_to_hectares(p.acreage, "acres"), 6)
+                if p.latitude is not None:
+                    plot.latitude = p.latitude
+                elif plot.latitude is None:
+                    plot.latitude = req.latitude
+                if p.longitude is not None:
+                    plot.longitude = p.longitude
+                elif plot.longitude is None:
+                    plot.longitude = req.longitude
+                if not unchanged_manual_area:
+                    plot.measurement_method = "FARMER_ENTERED"
+                    plot.measurement_source = "FARMER_PROVIDED"
+                    plot.farmer_confirmed = True
+                    plot.farmer_confirmed_at = datetime.now(timezone.utc)
+        else:
+            initial_acreage = (
+                measurement.area_acres
+                if (measurement is not None and (p.farmer_confirmed or p.acreage is None))
+                else p.acreage
             )
-        configured.append(f"Crop Plot: {p.acreage} acres ({p.soil_type} soil)")
+            plot = AgriculturalPlot(
+                farmer_profile_id=profile.id,
+                plot_name=p.plot_name,
+                acreage=initial_acreage,
+                area_ha=round(area_to_hectares(initial_acreage, "acres"), 6),
+                soil_type=p.soil_type,
+                water_source=p.water_source,
+                latitude=p.latitude if p.latitude is not None else req.latitude,
+                longitude=p.longitude if p.longitude is not None else req.longitude,
+                measurement_method="FARMER_ENTERED" if measurement is None else method,
+                measurement_source="FARMER_PROVIDED" if measurement is None else source,
+                farmer_confirmed=True if measurement is None else p.farmer_confirmed,
+                farmer_confirmed_at=datetime.now(timezone.utc) if measurement is None else None,
+                official_survey_verified=False,
+            )
+            db.add(plot)
+            if measurement is not None:
+                _apply_boundary_to_plot(
+                    db,
+                    plot=plot,
+                    profile=profile,
+                    measurement=measurement,
+                    method=method,
+                    source=source,
+                    measured_at=p.measured_at,
+                    gps_accuracy_metadata=(
+                        p.gps_accuracy_metadata.model_dump(exclude_none=True)
+                        if p.gps_accuracy_metadata is not None
+                        else None
+                    ),
+                    farmer_confirmed=p.farmer_confirmed,
+                )
+        configured.append(f"Crop Plot: {plot.acreage} acres ({p.soil_type} soil)")
 
     for old_plot in existing_plots:
         if old_plot.id in matched_ids:
@@ -336,3 +556,222 @@ def setup_farm_portfolio(
         configured_units=configured,
         summary_message=f"Farm portfolio successfully configured with {len(configured)} production units.",
     )
+
+
+def _plot_to_saved_response(plot: AgriculturalPlot) -> SavedPlotResponse:
+    area_ha = plot.area_ha
+    if area_ha is None and plot.acreage is not None and plot.acreage > 0:
+        area_ha = round(area_to_hectares(plot.acreage, "acres"), 6)
+    return SavedPlotResponse(
+        id=plot.id,
+        plot_name=plot.plot_name,
+        acreage=plot.acreage,
+        area_ha=area_ha,
+        area_sq_m=plot.area_sq_m,
+        area_cents=plot.area_cents,
+        perimeter_m=plot.perimeter_m,
+        soil_type=plot.soil_type,
+        water_source=plot.water_source,
+        latitude=plot.latitude,
+        longitude=plot.longitude,
+        boundary_geojson=plot.boundary_geojson,
+        measurement_method=plot.measurement_method,
+        measurement_source=plot.measurement_source,
+        measured_at=plot.measured_at,
+        gps_accuracy_metadata=plot.gps_accuracy_metadata,
+        calculation_version=plot.calculation_version,
+        farmer_confirmed=bool(plot.farmer_confirmed),
+        farmer_confirmed_at=plot.farmer_confirmed_at,
+        geo_id=plot.geo_id,
+        official_survey_verified=bool(plot.official_survey_verified),
+    )
+
+
+@router.post("/plots/validate", response_model=PlotBoundaryValidateResponse)
+def validate_plot_boundary(
+    req: PlotBoundaryValidateRequest,
+    profile: FarmerProfile = Depends(get_authorized_farmer_profile),
+):
+    """Validate a farmland boundary polygon and return canonical WGS84 geodesic measurements."""
+    _ = profile
+    _normalize_measurement_metadata(req.measurement_method, None)
+    measurement = _compute_boundary_measurement(
+        vertices=req.vertices,
+        boundary_geojson=req.boundary_geojson,
+    )
+    return PlotBoundaryValidateResponse(
+        valid=True,
+        area_sq_m=measurement.area_sq_m,
+        area_acres=measurement.area_acres,
+        area_cents=measurement.area_cents,
+        area_ha=measurement.area_ha,
+        perimeter_m=measurement.perimeter_m,
+        centroid_lat=measurement.centroid_lat,
+        centroid_lon=measurement.centroid_lon,
+        vertex_count=measurement.vertex_count,
+        boundary_geojson=measurement.boundary_geojson,
+        calculation_version=measurement.calculation_version,
+    )
+
+
+@router.post("/plots/mapped", response_model=SavedPlotResponse)
+def save_mapped_plot(
+    req: PlotBoundarySaveRequest,
+    profile: FarmerProfile = Depends(get_authorized_farmer_profile),
+    db: Session = Depends(get_db),
+):
+    """Idempotently save or update a single mapped plot without disturbing other plots or units."""
+    method, source = _normalize_measurement_metadata(req.measurement_method, req.measurement_source)
+    measurement = _compute_boundary_measurement(
+        vertices=req.vertices,
+        boundary_geojson=req.boundary_geojson,
+    )
+    gps_meta = (
+        req.gps_accuracy_metadata.model_dump(exclude_none=True)
+        if req.gps_accuracy_metadata is not None
+        else None
+    )
+
+    plot: AgriculturalPlot | None = None
+    if req.plot_id is not None:
+        plot = _get_owned_plot(req.plot_id, profile, db)
+    elif req.plot_name:
+        target_name = req.plot_name.strip().lower()
+        existing = (
+            db.query(AgriculturalPlot)
+            .filter(AgriculturalPlot.farmer_profile_id == profile.id)
+            .order_by(AgriculturalPlot.id.asc())
+            .all()
+        )
+        for row in existing:
+            if (row.plot_name or "").strip().lower() == target_name:
+                plot = row
+                break
+
+    if plot is None:
+        clean_name = (req.plot_name or "").strip()
+        if not clean_name:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="plot_name is required when creating a new mapped plot.",
+            )
+        plot = AgriculturalPlot(
+            farmer_profile_id=profile.id,
+            plot_name=clean_name,
+            acreage=measurement.area_acres,
+            area_ha=measurement.area_ha,
+            soil_type=(req.soil_type or "LOAMY").strip(),
+            water_source=(req.water_source or "RAINFED").strip(),
+            official_survey_verified=False,
+        )
+        db.add(plot)
+    else:
+        if req.plot_name and req.plot_name.strip():
+            plot.plot_name = req.plot_name.strip()
+        if req.soil_type and req.soil_type.strip():
+            plot.soil_type = req.soil_type.strip()
+        if req.water_source and req.water_source.strip():
+            plot.water_source = req.water_source.strip()
+
+    _apply_boundary_to_plot(
+        db,
+        plot=plot,
+        profile=profile,
+        measurement=measurement,
+        method=method,
+        source=source,
+        measured_at=req.measured_at,
+        gps_accuracy_metadata=gps_meta,
+        farmer_confirmed=req.farmer_confirmed,
+    )
+    db.commit()
+    db.refresh(plot)
+    return _plot_to_saved_response(plot)
+
+
+@router.get("/plots/{plot_id}/boundary", response_model=SavedPlotResponse)
+def get_plot_boundary(
+    plot_id: int,
+    profile: FarmerProfile = Depends(get_authorized_farmer_profile),
+    db: Session = Depends(get_db),
+):
+    """Retrieve a single plot and its saved boundary/measurement metadata for the authenticated farmer."""
+    plot = _get_owned_plot(plot_id, profile, db)
+    return _plot_to_saved_response(plot)
+
+
+@router.put("/plots/{plot_id}/boundary", response_model=SavedPlotResponse)
+def update_plot_boundary(
+    plot_id: int,
+    req: PlotBoundarySaveRequest,
+    profile: FarmerProfile = Depends(get_authorized_farmer_profile),
+    db: Session = Depends(get_db),
+):
+    """Validate and update an owned plot's boundary polygon while preserving historical crop records."""
+    plot = _get_owned_plot(plot_id, profile, db)
+    method, source = _normalize_measurement_metadata(req.measurement_method, req.measurement_source)
+    measurement = _compute_boundary_measurement(
+        vertices=req.vertices,
+        boundary_geojson=req.boundary_geojson,
+    )
+    if req.plot_name and req.plot_name.strip():
+        plot.plot_name = req.plot_name.strip()
+    if req.soil_type and req.soil_type.strip():
+        plot.soil_type = req.soil_type.strip()
+    if req.water_source and req.water_source.strip():
+        plot.water_source = req.water_source.strip()
+
+    _apply_boundary_to_plot(
+        db,
+        plot=plot,
+        profile=profile,
+        measurement=measurement,
+        method=method,
+        source=source,
+        measured_at=req.measured_at,
+        gps_accuracy_metadata=(
+            req.gps_accuracy_metadata.model_dump(exclude_none=True)
+            if req.gps_accuracy_metadata is not None
+            else None
+        ),
+        farmer_confirmed=req.farmer_confirmed,
+    )
+    db.commit()
+    db.refresh(plot)
+    return _plot_to_saved_response(plot)
+
+
+@router.post("/plots/{plot_id}/recalculate", response_model=SavedPlotResponse)
+def recalculate_plot_boundary(
+    plot_id: int,
+    req: PlotBoundaryRecalculateRequest = PlotBoundaryRecalculateRequest(),
+    profile: FarmerProfile = Depends(get_authorized_farmer_profile),
+    db: Session = Depends(get_db),
+):
+    """Recalculate canonical WGS84 geodesic area/perimeter from a saved plot's stored boundary."""
+    plot = _get_owned_plot(plot_id, profile, db)
+    if not plot.boundary_geojson:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Plot does not have a saved boundary_geojson to recalculate.",
+        )
+    measurement = _compute_boundary_measurement(boundary_geojson=plot.boundary_geojson)
+    if req.persist:
+        plot.area_sq_m = measurement.area_sq_m
+        plot.area_cents = measurement.area_cents
+        plot.perimeter_m = measurement.perimeter_m
+        plot.latitude = measurement.centroid_lat
+        plot.longitude = measurement.centroid_lon
+        plot.calculation_version = measurement.calculation_version
+        if plot.farmer_confirmed:
+            plot.acreage = measurement.area_acres
+            plot.area_ha = measurement.area_ha
+        plot.geo_id = _resolve_plot_geo_id(
+            db,
+            profile=profile,
+            centroid_lat=measurement.centroid_lat,
+            centroid_lon=measurement.centroid_lon,
+        )
+        db.commit()
+        db.refresh(plot)
+    return _plot_to_saved_response(plot)

@@ -41,7 +41,7 @@ jobs:
           echo "$HEADS"
           HEAD_COUNT=$(echo "$HEADS" | grep -c "(head)" || true)
           test "$HEAD_COUNT" -eq 1
-          echo "$HEADS" | grep -q "e4f5a6b7c8d9"
+          echo "$HEADS" | grep -q "f5a6b7c8d9e0"
 
       - name: Apply Alembic migrations on SQLite
         run: |
@@ -104,7 +104,7 @@ jobs:
           echo "$HEADS"
           HEAD_COUNT=$(echo "$HEADS" | grep -c "(head)" || true)
           test "$HEAD_COUNT" -eq 1
-          echo "$HEADS" | grep -q "e4f5a6b7c8d9"
+          echo "$HEADS" | grep -q "f5a6b7c8d9e0"
 
       - name: Apply Alembic migrations and check schema drift on PostgreSQL 16
         run: |
@@ -146,7 +146,7 @@ jobs:
             docker run --rm --entrypoint python "$img" -c "from pathlib import Path; assert Path('/app/alembic.ini').is_file(); assert Path('/app/alembic/env.py').is_file(); assert Path('/app/scripts/docker_start.py').is_file()"
             HEADS=$(docker run --rm --entrypoint python "$img" -m alembic heads)
             echo "$HEADS"
-            echo "$HEADS" | grep -q "e4f5a6b7c8d9"
+            echo "$HEADS" | grep -q "f5a6b7c8d9e0"
 
             # Deployed mode must reject missing DATABASE_URL
             ! docker run --rm \

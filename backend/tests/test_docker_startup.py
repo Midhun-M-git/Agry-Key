@@ -100,12 +100,15 @@ def test_local_sqlite_development_migrates_and_launches_uvicorn_with_port(
     assert len(launched) == 1
     assert launched[0][-5:] == ["app.main:app", "--host", "0.0.0.0", "--port", "9123"]
 
+    from app.main import get_expected_alembic_heads
+
+    expected_head = next(iter(get_expected_alembic_heads()))
     engine = create_engine(f"sqlite:///{local_db}", connect_args={"check_same_thread": False})
     try:
         with engine.connect() as conn:
             ver = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
             geo_count = conn.execute(text("SELECT COUNT(*) FROM geographic_locations")).scalar()
-        assert ver == [("e4f5a6b7c8d9",)]
+        assert ver == [(expected_head,)]
         assert geo_count == 8
     finally:
         engine.dispose()
@@ -449,7 +452,10 @@ def test_real_postgres_competing_startup_threads_full_alembic_upgrade(
                 if reacquired:
                     v_conn.execute(text("SELECT pg_advisory_unlock(:lid)"), {"lid": lock_id})
                 v_conn.commit()
-            assert ver == [("e4f5a6b7c8d9",)]
+            from app.main import get_expected_alembic_heads
+
+            expected_head = next(iter(get_expected_alembic_heads()))
+            assert ver == [(expected_head,)]
             assert geo_count == 8
             assert reacquired is True
         finally:

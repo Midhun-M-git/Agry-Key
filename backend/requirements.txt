@@ -10,6 +10,7 @@ pyjwt[crypto]>=2.8.0
 passlib[bcrypt]>=1.7.4
 python-multipart>=0.0.9
 geopy>=2.4.1
+geographiclib>=2.0
 numpy>=1.26.0
 pandas>=2.1.0
 scikit-learn>=1.4.0
