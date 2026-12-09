@@ -252,9 +252,20 @@ class SoilIngestor:
         )
         if cached is not None:
             return cached
+        # An invalid cached row (REJECTED/FLAGGED/etc.) is refreshed in place
+        # below rather than duplicated under the same unique dedupe_key.
+        existing = (
+            db.query(SoilSpatialEstimate)
+            .filter(SoilSpatialEstimate.dedupe_key == dedupe_key)
+            .first()
+        )
+        if existing is not None and existing.validation_status == ValidationStatus.VALID.value:
+            return existing
         if not allow_remote:
             return None
 
+        # Fetch/parse outside any write transaction so a remote failure never
+        # disturbs the caller's pending changes.
         try:
             raw = self.adapter.fetch_point(latitude=lat_r, longitude=lon_r, depth=depth_cm)
             if not raw:
@@ -262,34 +273,49 @@ class SoilIngestor:
             parsed = self.adapter.parse_record(raw, datetime.now(timezone.utc))
             if parsed["ph_level"] is None and parsed["organic_carbon_percent"] is None:
                 return None
-            row = SoilSpatialEstimate(
-                state=normalize_state_name(state) if state else None,
-                district=normalize_district_name(district) if district else None,
-                latitude=lat_r,
-                longitude=lon_r,
-                depth_cm=depth_cm,
-                ph_level=parsed["ph_level"],
-                organic_carbon_percent=parsed["organic_carbon_percent"],
-                nitrogen_kg_per_hectare=None,
-                total_nitrogen_cg_per_kg=parsed["total_nitrogen_cg_per_kg"],
-                total_nitrogen_unit=parsed["total_nitrogen_unit"],
-                clay_percent=parsed["clay_percent"],
-                sand_percent=parsed["sand_percent"],
-                soil_texture=parsed["soil_texture"],
-                official_source="SoilGrids v2.0",
-                spatial_resolution="250m",
-                data_quality=DataQuality.ESTIMATED.value,
-                validation_status=ValidationStatus.VALID.value,
-                dedupe_key=dedupe_key,
-                fetched_at=parsed["fetched_at"],
-            )
-            db.add(row)
+        except Exception as exc:
+            logger.warning(f"[SoilIngestor] SoilGrids lookup failed for ({lat_r}, {lon_r}): {exc}")
+            return None
+
+        fields = dict(
+            state=normalize_state_name(state) if state else None,
+            district=normalize_district_name(district) if district else None,
+            latitude=lat_r,
+            longitude=lon_r,
+            depth_cm=depth_cm,
+            ph_level=parsed["ph_level"],
+            organic_carbon_percent=parsed["organic_carbon_percent"],
+            nitrogen_kg_per_hectare=None,
+            total_nitrogen_cg_per_kg=parsed["total_nitrogen_cg_per_kg"],
+            total_nitrogen_unit=parsed["total_nitrogen_unit"],
+            clay_percent=parsed["clay_percent"],
+            sand_percent=parsed["sand_percent"],
+            soil_texture=parsed["soil_texture"],
+            official_source="SoilGrids v2.0",
+            spatial_resolution="250m",
+            data_quality=DataQuality.ESTIMATED.value,
+            validation_status=ValidationStatus.VALID.value,
+            dedupe_key=dedupe_key,
+            fetched_at=parsed["fetched_at"],
+        )
+        try:
+            # SAVEPOINT-scoped write: a failure rolls back only this refresh,
+            # never unrelated caller changes pending on the session.
+            with db.begin_nested():
+                if existing is not None:
+                    # Refresh the invalid cached row in place instead of
+                    # inserting a duplicate unique dedupe_key.
+                    for key, value in fields.items():
+                        setattr(existing, key, value)
+                    row = existing
+                else:
+                    row = SoilSpatialEstimate(**fields)
+                    db.add(row)
             db.commit()
             db.refresh(row)
             return row
         except Exception as exc:
-            db.rollback()
-            logger.warning(f"[SoilIngestor] SoilGrids lookup failed for ({lat_r}, {lon_r}): {exc}")
+            logger.warning(f"[SoilIngestor] SoilGrids cache write failed for ({lat_r}, {lon_r}): {exc}")
             return None
 
     def _resolve_local_survey_match(

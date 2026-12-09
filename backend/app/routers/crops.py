@@ -186,7 +186,14 @@ def _verified_geo_id_node_and_chain(db: Session, geo_id: str):
     )
     if node is None or str(node.verification_status or "").strip().upper() != "VERIFIED":
         return None, []
-    by_id = {n.geo_id: n for n in db.query(GeographicLocation).all()}
+    # Only explicitly VERIFIED records may appear in the parent chain, matching
+    # resolve_location semantics: an UNVERIFIED ancestor can neither be traversed
+    # nor establish geographic consistency.
+    by_id = {
+        n.geo_id: n
+        for n in db.query(GeographicLocation).all()
+        if str(n.verification_status or "").strip().upper() == "VERIFIED"
+    }
     chain, cur, seen = [], node, set()
     while cur is not None and cur.geo_id not in seen:
         seen.add(cur.geo_id)

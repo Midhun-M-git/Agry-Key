@@ -12,7 +12,7 @@ from app.core.database import SessionLocal, get_db
 from app.core.security import create_access_token
 from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.ingestion.base_ingestor import build_stable_dedupe_key
-from app.intelligence.ingestion.soil_ingestor import SoilIngestor
+from app.intelligence.ingestion.soil_ingestor import SoilGridsAdapter, SoilIngestor
 from app.main import app
 from app.models.farm import AgriculturalPlot
 from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard, SoilSpatialEstimate
@@ -41,6 +41,8 @@ _TEST_PHONES = (
     "+919870002012",
     "+919870002013",
     "+919870002014",
+    "+919870002015",
+    "+919870002016",
 )
 
 
@@ -1339,3 +1341,113 @@ def test_soilgrids_cache_reuses_only_valid_rows(db_session):
     )
     assert cached2 is not None
     assert cached2.id == flagged.id
+
+
+_SOILGRIDS_RAW = {
+    "properties": {
+        "layers": [
+            {"name": "phh2o", "depths": [{"values": {"mean": 62.0}}]},
+            {"name": "soc", "depths": [{"values": {"mean": 90.0}}]},
+            {"name": "nitrogen", "depths": [{"values": {"mean": 150.0}}]},
+            {"name": "clay", "depths": [{"values": {"mean": 250.0}}]},
+            {"name": "sand", "depths": [{"values": {"mean": 400.0}}]},
+        ]
+    }
+}
+
+
+class _FakeSoilGridsAdapter(SoilGridsAdapter):
+    def __init__(self, raw=None, exc=None):
+        self._raw = raw
+        self._exc = exc
+
+    def fetch_point(self, latitude, longitude, depth="0-5cm"):
+        if self._exc is not None:
+            raise self._exc
+        return self._raw
+
+
+def test_soilgrids_invalid_cache_row_is_refreshed_not_duplicated(db_session):
+    """A remote refresh updates an existing REJECTED/FLAGGED row in place
+    (same dedupe_key, no unique violation) and a failed fetch never rolls
+    back unrelated caller changes pending on the session."""
+    lat, lon = 10.88, 76.75
+    _, pending_user = _make_farmer(db_session, "+919870002015")  # flushed, uncommitted
+
+    failing = SoilIngestor(adapter=_FakeSoilGridsAdapter(exc=RuntimeError("remote down")))
+    assert failing.get_or_fetch_soilgrids(
+        db_session, latitude=lat, longitude=lon, allow_remote=True,
+    ) is None
+    # The caller's pending farmer must survive the failed lookup untouched.
+    db_session.flush()
+    assert db_session.query(User).filter(User.id == pending_user.id).count() == 1
+    db_session.commit()
+
+    for status in (ValidationStatus.REJECTED.value, ValidationStatus.FLAGGED.value):
+        row = _soilgrids_row(db_session, lat, lon, ph=4.0, validation_status=status)
+        ingestor = SoilIngestor(adapter=_FakeSoilGridsAdapter(raw=_SOILGRIDS_RAW))
+        refreshed = ingestor.get_or_fetch_soilgrids(
+            db_session, latitude=lat, longitude=lon, allow_remote=True,
+        )
+        assert refreshed is not None
+        assert refreshed.id == row.id
+        assert refreshed.validation_status == ValidationStatus.VALID.value
+        assert refreshed.ph_level == pytest.approx(6.2)
+        # Exactly one row exists for the dedupe key (updated, not duplicated).
+        assert (
+            db_session.query(SoilSpatialEstimate)
+            .filter(SoilSpatialEstimate.dedupe_key == row.dedupe_key)
+            .count()
+            == 1
+        )
+        db_session.delete(refreshed)
+        db_session.commit()
+
+
+def test_unverified_geo_ancestor_cannot_establish_consistency(db_session):
+    """A VERIFIED geo_id whose only link to the profile locality runs through
+    an UNVERIFIED ancestor must not establish geographic consistency."""
+    prof_lat, prof_lon = 10.97, 76.82
+    _, prof = _make_farmer(
+        db_session, "+919870002016",
+        sub_district="Malampuzha", village="Puthussery",
+        latitude=prof_lat, longitude=prof_lon,
+    )
+    unver_bridge = GeographicLocation(
+        geo_id="IN-TEST-UNVER-BRIDGE",
+        official_name="Unverified Bridge Block",
+        normalized_name="unverified bridge block",
+        geo_type="BLOCK",
+        parent_geo_id="IN-KL-PKD-BLK-6360",  # Malampuzha Block (VERIFIED)
+        state="Kerala",
+        district="Palakkad",
+        verification_status="UNVERIFIED",
+        source_reference="TestCorr:unverified bridge",
+    )
+    ver_child = GeographicLocation(
+        geo_id="IN-TEST-VER-CHILD",
+        official_name="Verified Child Locality",
+        normalized_name="verified child locality",
+        geo_type="GRAMA_PANCHAYAT",
+        parent_geo_id="IN-TEST-UNVER-BRIDGE",
+        state="Kerala",
+        district="Palakkad",
+        verification_status="VERIFIED",
+        source_reference="TestCorr:verified child",
+    )
+    db_session.add_all([unver_bridge, ver_child])
+    db_session.commit()
+    try:
+        r = _geo_call(db_session, prof, geo_id="IN-TEST-VER-CHILD")
+        # The unverified bridge must not relate the child to Malampuzha /
+        # Puthussery: inherited profile locality and coordinates are suppressed.
+        assert r[2] is None and r[3] is None
+        assert r[4] is None and r[5] is None
+        assert r[8] == "IN-TEST-VER-CHILD"
+    finally:
+        db_session.query(GeographicLocation).filter(
+            GeographicLocation.geo_id.in_(
+                ["IN-TEST-UNVER-BRIDGE", "IN-TEST-VER-CHILD"]
+            )
+        ).delete(synchronize_session=False)
+        db_session.commit()
