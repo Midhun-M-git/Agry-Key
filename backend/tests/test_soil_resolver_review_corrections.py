@@ -38,6 +38,7 @@ _TEST_PHONES = (
     "+919870002010",
     "+919870002011",
     "+919870002012",
+    "+919870002013",
 )
 
 
@@ -957,3 +958,118 @@ def test_plot_and_explicit_coordinates_stay_scoped_under_locality_override(db_se
         db_session, prof, taluk="Malampuzha", latitude=11.0, longitude=77.0,
     )
     assert r[4] == 11.0 and r[5] == 77.0
+
+
+def test_partial_profile_locality_suppresses_coordinates_under_override(db_session):
+    """Profiles missing taluk or village cannot validate an explicit locality
+    override, so contradictory profile locality and coordinates are never merged."""
+    # Profile A: village but NO sub_district, with coordinates.
+    prof_lat, prof_lon = 10.95, 76.80
+    _, prof_a = _make_farmer(
+        db_session, "+919870002008",
+        sub_district=None, village="Puthussery",
+        latitude=prof_lat, longitude=prof_lon,
+    )
+    # Profile B: sub_district but NO village, with coordinates.
+    _, prof_b = _make_farmer(
+        db_session, "+919870002013",
+        sub_district="Malampuzha", village=None,
+        latitude=prof_lat, longitude=prof_lon,
+    )
+    _soilgrids_row(db_session, prof_lat, prof_lon, ph=5.5)
+
+    # Explicit taluk override: profile village is not merged and coordinates
+    # are suppressed because the profile has no taluk to validate against.
+    r = _geo_call(db_session, prof_a, taluk="Chittur")
+    assert (r[0], r[1], r[2], r[3]) == ("Kerala", "Palakkad", "Chittur", None)
+    assert r[4] is None and r[5] is None
+
+    # Explicit divergent village override on the village-only profile.
+    r = _geo_call(db_session, prof_a, village="Nallepilly")
+    assert r[3] == "Nallepilly"
+    assert r[4] is None and r[5] is None
+
+    # Explicit village override on the taluk-only profile: the profile taluk
+    # is not merged (Nallepilly is geo-verified under Chittur, not Malampuzha)
+    # and coordinates are suppressed.
+    r = _geo_call(db_session, prof_b, village="Nallepilly")
+    assert (r[2], r[3]) == (None, "Nallepilly")
+    assert r[4] is None and r[5] is None
+
+    # Consistent enrichment is preserved: a geo-master-verified alias of the
+    # profile village keeps coordinate inheritance.
+    r = _geo_call(db_session, prof_a, village="Pudussery")
+    assert r[4] == prof_lat and r[5] == prof_lon
+
+    # No locality override: full profile enrichment including coordinates.
+    r = _geo_call(db_session, prof_a)
+    assert r[3] == "Puthussery"
+    assert r[4] == prof_lat and r[5] == prof_lon
+
+    def _ov():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _ov
+    try:
+        client = TestClient(app)
+        user_a = db_session.query(User).filter(User.phone_number == "+919870002008").first()
+        tok_a = create_access_token(str(user_a.id))
+        headers_a = {"Authorization": f"Bearer {tok_a}"}
+
+        # Conflicting explicit village on both endpoints: the unresolvable
+        # override must not inherit profile coordinates (no COORDINATE_250M).
+        suit_bad = client.get(
+            "/api/v1/crops/suitability",
+            headers=headers_a,
+            params={
+                "crop": "Paddy",
+                "village": "Nowhereville",
+                "use_regional_soil_estimate": "true",
+            },
+        )
+        assert suit_bad.status_code == 200, suit_bad.text
+        bad_soil = suit_bad.json()["resolved_context"].get("soil_resolution") or {}
+        bad_scope = (bad_soil.get("geographic_coverage") or {}).get("scope")
+        assert bad_soil.get("status") == "INSUFFICIENT_DATA"
+        assert bad_scope != "COORDINATE_250M"
+
+        yld_bad = client.post(
+            "/api/v1/crops/estimate-yield",
+            headers=headers_a,
+            json={
+                "crop_name": "Paddy",
+                "village": "Nowhereville",
+                "use_regional_soil_estimate": True,
+            },
+        )
+        assert yld_bad.status_code == 200, yld_bad.text
+        ybad_soil = yld_bad.json().get("soil_provenance") or {}
+        ybad_scope = (ybad_soil.get("geographic_coverage") or {}).get("scope")
+        assert ybad_soil.get("status") == "INSUFFICIENT_DATA"
+        assert ybad_scope != "COORDINATE_250M"
+
+        # Consistent enrichment on both endpoints: no override keeps the
+        # profile village and coordinates -> coordinate-scoped SoilGrids estimate.
+        suit_ok = client.get(
+            "/api/v1/crops/suitability",
+            headers=headers_a,
+            params={"crop": "Paddy", "use_regional_soil_estimate": "true"},
+        )
+        assert suit_ok.status_code == 200, suit_ok.text
+        ok_soil = suit_ok.json()["resolved_context"].get("soil_resolution") or {}
+        ok_scope = (ok_soil.get("geographic_coverage") or {}).get("scope")
+        assert ok_soil.get("status") == "AVAILABLE"
+        assert ok_scope == "COORDINATE_250M"
+
+        yld_ok = client.post(
+            "/api/v1/crops/estimate-yield",
+            headers=headers_a,
+            json={"crop_name": "Paddy", "use_regional_soil_estimate": True},
+        )
+        assert yld_ok.status_code == 200, yld_ok.text
+        yok_soil = yld_ok.json().get("soil_provenance") or {}
+        yok_scope = (yok_soil.get("geographic_coverage") or {}).get("scope")
+        assert yok_soil.get("status") == "AVAILABLE"
+        assert yok_scope == "COORDINATE_250M"
+    finally:
+        app.dependency_overrides.clear()

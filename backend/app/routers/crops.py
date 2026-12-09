@@ -274,19 +274,21 @@ def _resolve_authenticated_geography(
     # Coordinates: profile coordinates are inherited only when the effective
     # locality does not diverge from the profile's own locality. An explicit
     # locality override that changes the geographic context suppresses them;
-    # verified-boundary proof is unavailable for point coordinates, so divergent
-    # locality always wins over coordinate inheritance.
-    locality_diverged = (
-        (
-            eff_taluk is not None
-            and prof_taluk
-            and not _geo_values_equivalent(db, eff_taluk, prof_taluk, state=eff_state, district=eff_district)
+    # a missing counterpart on either side cannot be validated against the
+    # profile locality, so it also counts as divergent. Verified-boundary
+    # proof is unavailable for point coordinates, so divergent locality always
+    # wins over coordinate inheritance.
+    def _locality_diverged(eff_value: Optional[str], prof_value: Optional[str]) -> bool:
+        if eff_value is None and prof_value is None:
+            return False
+        if eff_value is None or prof_value is None:
+            return True
+        return not _geo_values_equivalent(
+            db, eff_value, prof_value, state=eff_state, district=eff_district
         )
-        or (
-            eff_village is not None
-            and prof_village
-            and not _geo_values_equivalent(db, eff_village, prof_village, state=eff_state, district=eff_district)
-        )
+
+    locality_diverged = _locality_diverged(eff_taluk, prof_taluk) or _locality_diverged(
+        eff_village, prof_village
     )
     if plot_id is None and eff_lat is None and eff_lon is None and not locality_diverged:
         eff_lat, eff_lon = prof.latitude, prof.longitude
