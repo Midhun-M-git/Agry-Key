@@ -159,11 +159,15 @@ def _expand_locality_terms(values: Iterable[Optional[str]]) -> Set[str]:
 
 
 def _verified_geo_locality_terms(db: Optional[Session]) -> Set[str]:
-    """Locality name/alias terms backed exclusively by verified geographic master records."""
+    """Locality name/alias terms backed exclusively by records explicitly marked VERIFIED.
+
+    Missing or non-VERIFIED ``verification_status`` values are never treated as
+    verified; only ``VERIFIED`` records contribute official names and aliases.
+    """
     terms: Set[str] = set()
     for node_raw in geographic_master_service._load_nodes(db):
         status = geographic_master_service._get_field(node_raw, "verification_status")
-        if status is not None and str(status).strip().upper() != "VERIFIED":
+        if str(status or "").strip().upper() != "VERIFIED":
             continue
         official = geographic_master_service._get_field(node_raw, "official_name")
         aliases = geographic_master_service._get_field(node_raw, "aliases") or []
@@ -243,14 +247,25 @@ class SoilIngestor:
         cached = (
             db.query(SoilSpatialEstimate)
             .filter(SoilSpatialEstimate.dedupe_key == dedupe_key)
-            .filter(SoilSpatialEstimate.validation_status != ValidationStatus.REJECTED.value)
+            .filter(SoilSpatialEstimate.validation_status == ValidationStatus.VALID.value)
             .first()
         )
         if cached is not None:
             return cached
+        # An invalid cached row (REJECTED/FLAGGED/etc.) is refreshed in place
+        # below rather than duplicated under the same unique dedupe_key.
+        existing = (
+            db.query(SoilSpatialEstimate)
+            .filter(SoilSpatialEstimate.dedupe_key == dedupe_key)
+            .first()
+        )
+        if existing is not None and existing.validation_status == ValidationStatus.VALID.value:
+            return existing
         if not allow_remote:
             return None
 
+        # Fetch/parse outside any write transaction so a remote failure never
+        # disturbs the caller's pending changes.
         try:
             raw = self.adapter.fetch_point(latitude=lat_r, longitude=lon_r, depth=depth_cm)
             if not raw:
@@ -258,34 +273,50 @@ class SoilIngestor:
             parsed = self.adapter.parse_record(raw, datetime.now(timezone.utc))
             if parsed["ph_level"] is None and parsed["organic_carbon_percent"] is None:
                 return None
-            row = SoilSpatialEstimate(
-                state=normalize_state_name(state) if state else None,
-                district=normalize_district_name(district) if district else None,
-                latitude=lat_r,
-                longitude=lon_r,
-                depth_cm=depth_cm,
-                ph_level=parsed["ph_level"],
-                organic_carbon_percent=parsed["organic_carbon_percent"],
-                nitrogen_kg_per_hectare=None,
-                total_nitrogen_cg_per_kg=parsed["total_nitrogen_cg_per_kg"],
-                total_nitrogen_unit=parsed["total_nitrogen_unit"],
-                clay_percent=parsed["clay_percent"],
-                sand_percent=parsed["sand_percent"],
-                soil_texture=parsed["soil_texture"],
-                official_source="SoilGrids v2.0",
-                spatial_resolution="250m",
-                data_quality=DataQuality.ESTIMATED.value,
-                validation_status=ValidationStatus.VALID.value,
-                dedupe_key=dedupe_key,
-                fetched_at=parsed["fetched_at"],
-            )
-            db.add(row)
-            db.commit()
-            db.refresh(row)
+        except Exception as exc:
+            logger.warning(f"[SoilIngestor] SoilGrids lookup failed for ({lat_r}, {lon_r}): {exc}")
+            return None
+
+        fields = dict(
+            state=normalize_state_name(state) if state else None,
+            district=normalize_district_name(district) if district else None,
+            latitude=lat_r,
+            longitude=lon_r,
+            depth_cm=depth_cm,
+            ph_level=parsed["ph_level"],
+            organic_carbon_percent=parsed["organic_carbon_percent"],
+            nitrogen_kg_per_hectare=None,
+            total_nitrogen_cg_per_kg=parsed["total_nitrogen_cg_per_kg"],
+            total_nitrogen_unit=parsed["total_nitrogen_unit"],
+            clay_percent=parsed["clay_percent"],
+            sand_percent=parsed["sand_percent"],
+            soil_texture=parsed["soil_texture"],
+            official_source="SoilGrids v2.0",
+            spatial_resolution="250m",
+            data_quality=DataQuality.ESTIMATED.value,
+            validation_status=ValidationStatus.VALID.value,
+            dedupe_key=dedupe_key,
+            fetched_at=parsed["fetched_at"],
+        )
+        try:
+            # SAVEPOINT-scoped flush (never committed): the cache write stays
+            # inside the caller's transaction, so a successful refresh does not
+            # commit unrelated pending changes and a failure rolls back only
+            # this write — never the caller's. Invalid rows refresh in place
+            # instead of duplicating the unique dedupe_key.
+            with db.begin_nested():
+                if existing is not None:
+                    for key, value in fields.items():
+                        setattr(existing, key, value)
+                    row = existing
+                else:
+                    row = SoilSpatialEstimate(**fields)
+                    db.add(row)
+                db.flush()
+                db.refresh(row)
             return row
         except Exception as exc:
-            db.rollback()
-            logger.warning(f"[SoilIngestor] SoilGrids lookup failed for ({lat_r}, {lon_r}): {exc}")
+            logger.warning(f"[SoilIngestor] SoilGrids cache write failed for ({lat_r}, {lon_r}): {exc}")
             return None
 
     def _resolve_local_survey_match(
@@ -370,7 +401,9 @@ class SoilIngestor:
         valid_entries = [e for e in entries if not _is_placeholder_registry_entry(reg_survey, e)]
         verified_terms = _verified_geo_locality_terms(db)
 
-        # Pass 1: exact geo_id or village/panchayat token match
+        # Pass 1: exact village/panchayat match. A supplied geo_id may corroborate
+        # an entry but never independently authorizes an exact match: the locality
+        # terms must match, and a conflicting entry geo_id disqualifies the entry.
         if geo_id or locality_terms:
             for entry in valid_entries:
                 entry_geo_id = entry.get("geo_id")
@@ -380,10 +413,12 @@ class SoilIngestor:
                         *_trusted_entry_aliases(entry, verified_terms),
                     ]
                 )
-                geo_hit = bool(geo_id and entry_geo_id and str(entry_geo_id) == str(geo_id))
                 vill_hit = bool(locality_terms and entry_vill_terms and (locality_terms & entry_vill_terms))
-                if geo_hit or vill_hit:
-                    return self._format_registry_survey_result(
+                if not vill_hit:
+                    continue
+                if geo_id and entry_geo_id and str(entry_geo_id) != str(geo_id):
+                    continue
+                return self._format_registry_survey_result(
                         reg_survey,
                         entry,
                         norm_dist=norm_dist,
@@ -617,6 +652,7 @@ class SoilIngestor:
         block_taluk_terms = _expand_locality_terms([taluk, block])
         resolved_geo_id = geo_id
         requested_locality = village or panchayat or block or taluk
+        geo_res = None
 
         if village or panchayat or block or taluk:
             geo_res = geographic_master_service.resolve_location(
@@ -645,6 +681,35 @@ class SoilIngestor:
                 for parent in geo_res.parent_chain:
                     if parent.geo_type in ("BLOCK", "TALUK"):
                         block_taluk_terms.update(_expand_locality_terms([parent.official_name]))
+
+        # Reconcile a caller-supplied geo_id with verified geographic-master
+        # evidence: an unverifiable or contradictory ID is dropped (or replaced
+        # by the verified resolution) so it can neither anchor geographic
+        # coverage nor authorize a soil-survey match.
+        if resolved_geo_id:
+            nodes = geographic_master_service._load_nodes(db)
+            by_id = {
+                geographic_master_service._get_field(n, "geo_id"): n for n in nodes
+            }
+            caller_raw = by_id.get(resolved_geo_id)
+            caller_verified = caller_raw is not None and str(
+                geographic_master_service._get_field(caller_raw, "verification_status") or ""
+            ).strip().upper() == "VERIFIED"
+            if not caller_verified:
+                resolved_geo_id = None
+            elif (
+                geo_res is not None
+                and geo_res.status == "RESOLVED"
+                and geo_res.location is not None
+            ):
+                resolved_ids = {
+                    geo_res.location.geo_id,
+                    *(c.geo_id for c in geo_res.parent_chain),
+                }
+                caller_chain = geographic_master_service._build_parent_chain(caller_raw, by_id)
+                caller_ids = {resolved_geo_id, *(c.geo_id for c in caller_chain)}
+                if resolved_geo_id not in resolved_ids and geo_res.location.geo_id not in caller_ids:
+                    resolved_geo_id = geo_res.location.geo_id
 
         # Tier 1: Matching farm/plot Soil Health Card laboratory observation
         if db is not None and farmer_profile_id is not None:
