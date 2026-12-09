@@ -299,20 +299,21 @@ class SoilIngestor:
             fetched_at=parsed["fetched_at"],
         )
         try:
-            # SAVEPOINT-scoped write: a failure rolls back only this refresh,
-            # never unrelated caller changes pending on the session.
+            # SAVEPOINT-scoped flush (never committed): the cache write stays
+            # inside the caller's transaction, so a successful refresh does not
+            # commit unrelated pending changes and a failure rolls back only
+            # this write — never the caller's. Invalid rows refresh in place
+            # instead of duplicating the unique dedupe_key.
             with db.begin_nested():
                 if existing is not None:
-                    # Refresh the invalid cached row in place instead of
-                    # inserting a duplicate unique dedupe_key.
                     for key, value in fields.items():
                         setattr(existing, key, value)
                     row = existing
                 else:
                     row = SoilSpatialEstimate(**fields)
                     db.add(row)
-            db.commit()
-            db.refresh(row)
+                db.flush()
+                db.refresh(row)
             return row
         except Exception as exc:
             logger.warning(f"[SoilIngestor] SoilGrids cache write failed for ({lat_r}, {lon_r}): {exc}")
