@@ -15,6 +15,7 @@ from app.services.geographic_master_service import (
     normalize_geo_name,
 )
 from app.models.farm import AgriculturalPlot
+from app.models.geography import GeographicLocation
 from app.models.user import FarmerProfile, User, UserRole
 from app.routers.auth import get_optional_user
 from app.schemas.crops import (
@@ -166,6 +167,57 @@ def _geo_values_equivalent(
     )
 
 
+def _locality_node_and_chain(db: Session, name: Optional[str], *, state: Optional[str], district: Optional[str]):
+    """Resolve a locality name to a verified geo-master node plus its parent chain."""
+    res = geographic_master_service.resolve_location(
+        db, locality_name=name, district=district, state=state
+    )
+    if res.status == "RESOLVED" and res.location is not None:
+        return res.location, list(res.parent_chain)
+    return None, []
+
+
+def _verified_geo_id_node_and_chain(db: Session, geo_id: str):
+    """Load a caller-supplied geo_id only when it is a VERIFIED geographic master node."""
+    node = (
+        db.query(GeographicLocation)
+        .filter(GeographicLocation.geo_id == geo_id)
+        .first()
+    )
+    if node is None or str(node.verification_status or "").strip().upper() != "VERIFIED":
+        return None, []
+    by_id = {n.geo_id: n for n in db.query(GeographicLocation).all()}
+    chain, cur, seen = [], node, set()
+    while cur is not None and cur.geo_id not in seen:
+        seen.add(cur.geo_id)
+        chain.append(cur)
+        cur = by_id.get(cur.parent_geo_id)
+    return node, chain
+
+
+def _geo_node_ids(node, chain) -> set:
+    return {node.geo_id, *(n.geo_id for n in chain)}
+
+
+def _geo_nodes_related(node_a, chain_a, node_b, chain_b) -> bool:
+    """True when one node is the other or an ancestor of the other (same branch)."""
+    return (
+        node_a.geo_id in _geo_node_ids(node_b, chain_b)
+        or node_b.geo_id in _geo_node_ids(node_a, chain_a)
+    )
+
+
+def _geo_node_admin_conflict(node, state: Optional[str], district: Optional[str]) -> bool:
+    """True when a verified geo node's recorded state/district contradicts the request."""
+    node_state = normalize_geo_name(getattr(node, "state", None))
+    node_district = normalize_geo_name(getattr(node, "district", None))
+    if state and node_state and node_state != normalize_geo_name(state):
+        return True
+    if district and node_district and node_district != normalize_geo_name(district):
+        return True
+    return False
+
+
 def _locality_under_taluk(
     db: Session,
     locality_name: Optional[str],
@@ -202,6 +254,9 @@ def _resolve_authenticated_geography(
     district: Optional[str],
     taluk: Optional[str],
     village: Optional[str],
+    block: Optional[str] = None,
+    panchayat: Optional[str] = None,
+    geo_id: Optional[str] = None,
     latitude: Optional[float],
     longitude: Optional[float],
     plot_id: Optional[int],
@@ -212,19 +267,32 @@ def _resolve_authenticated_geography(
       contradictory geography is never silently merged.
     - Missing state/district are inherited from the profile only after the
       supplied values are proven consistent.
-    - Profile taluk, village, and coordinates are inherited only under the same
-      consistency guarantee; an explicit plot never inherits profile coordinates.
+    - Explicit block/panchayat/geo_id are verified against the effective
+      geography: provable contradictions are rejected (422); when consistency
+      cannot be established, inherited profile locality and coordinates are
+      suppressed instead of merged. An unverifiable geo_id is dropped so it
+      cannot anchor geographic coverage downstream.
+    - Profile taluk, village, and coordinates are inherited only under the
+      same consistency guarantee; an explicit plot never inherits profile
+      coordinates.
     - Anonymous callers (``authorized_profile_id is None``) keep regional defaults.
     """
     eff_state, eff_district = state, district
     eff_taluk, eff_village = taluk, village
+    eff_block, eff_panchayat, eff_geo_id = block, panchayat, geo_id
     eff_lat, eff_lon = latitude, longitude
     if authorized_profile_id is None:
-        return eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon
+        return (
+            eff_state, eff_district, eff_taluk, eff_village,
+            eff_lat, eff_lon, eff_block, eff_panchayat, eff_geo_id,
+        )
 
     prof = db.query(FarmerProfile).filter(FarmerProfile.id == authorized_profile_id).first()
     if prof is None:
-        return eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon
+        return (
+            eff_state, eff_district, eff_taluk, eff_village,
+            eff_lat, eff_lon, eff_block, eff_panchayat, eff_geo_id,
+        )
 
     if _geo_value_conflicts(state, prof.state, normalize_state_name):
         raise HTTPException(
@@ -246,38 +314,124 @@ def _resolve_authenticated_geography(
     eff_state = eff_state or prof.state
     eff_district = eff_district or prof.district
 
+    # Verify explicit block/panchayat/geo_id against the effective admin
+    # geography before any profile locality is inherited. Only VERIFIED
+    # geographic-master evidence counts; anything else is unverifiable.
+    verified_extras = []  # (label, raw, node, chain)
+    extras_unverifiable = False
+    for label, raw in (("block", block), ("panchayat", panchayat), ("geo_id", geo_id)):
+        if raw is None:
+            continue
+        if label == "geo_id":
+            node, chain = _verified_geo_id_node_and_chain(db, raw)
+        else:
+            node, chain = _locality_node_and_chain(
+                db, raw, state=eff_state, district=eff_district
+            )
+        if node is None:
+            extras_unverifiable = True
+            if label == "geo_id":
+                eff_geo_id = None
+            continue
+        if _geo_node_admin_conflict(node, eff_state, eff_district):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"Requested {label} '{raw}' is inconsistent with the effective "
+                    f"geography '{eff_state}/{eff_district}'."
+                ),
+            )
+        verified_extras.append((label, raw, node, chain))
+
     prof_taluk = prof.sub_district
     prof_village = prof.village
+    suppress_profile_locality = extras_unverifiable
+    coords_unverifiable = False
 
-    # Taluk: explicit request wins; the profile taluk is inherited only when it
-    # cannot contradict an explicit village (same village, or geo-master proof
-    # that the requested village sits under the profile taluk).
-    if eff_taluk is None and prof_taluk:
-        if village is None or _geo_values_equivalent(
-            db, village, prof_village, state=eff_state, district=eff_district
-        ) or _locality_under_taluk(
-            db, village, prof_taluk, state=eff_state, district=eff_district
-        ):
-            eff_taluk = prof_taluk
+    if not suppress_profile_locality:
+        # Taluk: explicit request wins; the profile taluk is inherited only when it
+        # cannot contradict an explicit village (same village, or geo-master proof
+        # that the requested village sits under the profile taluk).
+        if eff_taluk is None and prof_taluk:
+            if village is None or _geo_values_equivalent(
+                db, village, prof_village, state=eff_state, district=eff_district
+            ) or _locality_under_taluk(
+                db, village, prof_taluk, state=eff_state, district=eff_district
+            ):
+                eff_taluk = prof_taluk
 
-    # Village: explicit request wins; the profile village is inherited only when
-    # consistent with the effective taluk (same taluk, or geo-master proof that
-    # the profile village sits under the requested taluk).
-    if eff_village is None and prof_village:
-        if eff_taluk is None or _geo_values_equivalent(
-            db, eff_taluk, prof_taluk, state=eff_state, district=eff_district
-        ) or _locality_under_taluk(
-            db, prof_village, eff_taluk, state=eff_state, district=eff_district
-        ):
-            eff_village = prof_village
+        # Village: explicit request wins; the profile village is inherited only when
+        # consistent with the effective taluk (same taluk, or geo-master proof that
+        # the profile village sits under the requested taluk).
+        if eff_village is None and prof_village:
+            if eff_taluk is None or _geo_values_equivalent(
+                db, eff_taluk, prof_taluk, state=eff_state, district=eff_district
+            ) or _locality_under_taluk(
+                db, prof_village, eff_taluk, state=eff_state, district=eff_district
+            ):
+                eff_village = prof_village
+
+    taluk_inherited = taluk is None and eff_taluk is not None
+    village_inherited = village is None and eff_village is not None
+
+    if verified_extras:
+        # Verified extras must be mutually consistent (same geo branch).
+        for i in range(len(verified_extras)):
+            for j in range(i + 1, len(verified_extras)):
+                _, _, node_a, chain_a = verified_extras[i]
+                _, _, node_b, chain_b = verified_extras[j]
+                if not _geo_nodes_related(node_a, chain_a, node_b, chain_b):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=(
+                            "Requested block/panchayat/geo_id values are mutually "
+                            "inconsistent."
+                        ),
+                    )
+        # Each verified extra must be consistent with the effective taluk and
+        # village. A contradiction against an explicit request value is rejected;
+        # against inherited profile locality it suppresses the inheritance;
+        # an unverifiable counterpart means consistency cannot be established.
+        for _, _, extra_node, extra_chain in verified_extras:
+            for loc_name, loc_inherited in (
+                (eff_taluk, taluk_inherited),
+                (eff_village, village_inherited),
+            ):
+                if not loc_name:
+                    continue
+                loc_node, loc_chain = _locality_node_and_chain(
+                    db, loc_name, state=eff_state, district=eff_district
+                )
+                if loc_node is None:
+                    if loc_inherited:
+                        suppress_profile_locality = True
+                    else:
+                        coords_unverifiable = True
+                    continue
+                if not _geo_nodes_related(extra_node, extra_chain, loc_node, loc_chain):
+                    if loc_inherited:
+                        suppress_profile_locality = True
+                    else:
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=(
+                                f"Requested locality '{loc_name}' is inconsistent "
+                                "with the supplied block/panchayat/geo_id."
+                            ),
+                        )
+
+    if suppress_profile_locality:
+        eff_taluk, eff_village = taluk, village
 
     # Coordinates: profile coordinates are inherited only when the effective
     # locality does not diverge from the profile's own locality. An explicit
     # locality override that changes the geographic context suppresses them;
     # a missing counterpart on either side cannot be validated against the
-    # profile locality, so it also counts as divergent. Verified-boundary
-    # proof is unavailable for point coordinates, so divergent locality always
-    # wins over coordinate inheritance.
+    # profile locality, so it also counts as divergent. Verified block /
+    # panchayat / geo_id values additionally require a resolved effective
+    # locality anchor; without one the coordinates cannot be validated.
+    # Verified-boundary proof is unavailable for point coordinates, so
+    # divergent locality always wins over coordinate inheritance.
     def _locality_diverged(eff_value: Optional[str], prof_value: Optional[str]) -> bool:
         if eff_value is None and prof_value is None:
             return False
@@ -290,9 +444,22 @@ def _resolve_authenticated_geography(
     locality_diverged = _locality_diverged(eff_taluk, prof_taluk) or _locality_diverged(
         eff_village, prof_village
     )
+    if suppress_profile_locality or coords_unverifiable:
+        locality_diverged = True
+    elif verified_extras:
+        anchor_resolved = any(
+            _locality_node_and_chain(db, nm, state=eff_state, district=eff_district)[0] is not None
+            for nm in (eff_taluk, eff_village)
+            if nm
+        )
+        if not anchor_resolved:
+            locality_diverged = True
     if plot_id is None and eff_lat is None and eff_lon is None and not locality_diverged:
         eff_lat, eff_lon = prof.latitude, prof.longitude
-    return eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon
+    return (
+        eff_state, eff_district, eff_taluk, eff_village,
+        eff_lat, eff_lon, eff_block, eff_panchayat, eff_geo_id,
+    )
 
 
 @router.get("/catalog", response_model=CropCatalogResponse)
@@ -372,6 +539,9 @@ def assess_crop_suitability(
         eff_village,
         eff_lat,
         eff_lon,
+        eff_block,
+        eff_panchayat,
+        eff_geo_id,
     ) = _resolve_authenticated_geography(
         authorized_profile_id=authorized_profile_id,
         db=db,
@@ -379,6 +549,9 @@ def assess_crop_suitability(
         district=district,
         taluk=taluk,
         village=village,
+        block=block,
+        panchayat=panchayat,
+        geo_id=geo_id,
         latitude=latitude,
         longitude=longitude,
         plot_id=plot_id,
@@ -388,10 +561,10 @@ def assess_crop_suitability(
         state=eff_state,
         district=eff_district,
         taluk=eff_taluk,
-        block=block,
-        panchayat=panchayat,
+        block=eff_block,
+        panchayat=eff_panchayat,
         village=eff_village,
-        geo_id=geo_id,
+        geo_id=eff_geo_id,
         plot_id=plot_id,
         latitude=eff_lat,
         longitude=eff_lon,
@@ -437,6 +610,9 @@ def estimate_crop_yield(
         eff_village,
         eff_lat,
         eff_lon,
+        eff_block,
+        eff_panchayat,
+        eff_geo_id,
     ) = _resolve_authenticated_geography(
         authorized_profile_id=authorized_profile_id,
         db=db,
@@ -444,6 +620,9 @@ def estimate_crop_yield(
         district=req.district,
         taluk=req.taluk,
         village=req.village,
+        block=req.block,
+        panchayat=req.panchayat,
+        geo_id=req.geo_id,
         latitude=req.latitude,
         longitude=req.longitude,
         plot_id=req.plot_id,
@@ -454,10 +633,10 @@ def estimate_crop_yield(
         state=eff_state,
         district=eff_district,
         taluk=eff_taluk,
-        block=req.block,
-        panchayat=req.panchayat,
+        block=eff_block,
+        panchayat=eff_panchayat,
         village=eff_village,
-        geo_id=req.geo_id,
+        geo_id=eff_geo_id,
         plot_id=req.plot_id,
         latitude=eff_lat,
         longitude=eff_lon,

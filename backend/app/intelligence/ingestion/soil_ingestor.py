@@ -247,7 +247,7 @@ class SoilIngestor:
         cached = (
             db.query(SoilSpatialEstimate)
             .filter(SoilSpatialEstimate.dedupe_key == dedupe_key)
-            .filter(SoilSpatialEstimate.validation_status != ValidationStatus.REJECTED.value)
+            .filter(SoilSpatialEstimate.validation_status == ValidationStatus.VALID.value)
             .first()
         )
         if cached is not None:
@@ -374,7 +374,9 @@ class SoilIngestor:
         valid_entries = [e for e in entries if not _is_placeholder_registry_entry(reg_survey, e)]
         verified_terms = _verified_geo_locality_terms(db)
 
-        # Pass 1: exact geo_id or village/panchayat token match
+        # Pass 1: exact village/panchayat match. A supplied geo_id may corroborate
+        # an entry but never independently authorizes an exact match: the locality
+        # terms must match, and a conflicting entry geo_id disqualifies the entry.
         if geo_id or locality_terms:
             for entry in valid_entries:
                 entry_geo_id = entry.get("geo_id")
@@ -384,10 +386,12 @@ class SoilIngestor:
                         *_trusted_entry_aliases(entry, verified_terms),
                     ]
                 )
-                geo_hit = bool(geo_id and entry_geo_id and str(entry_geo_id) == str(geo_id))
                 vill_hit = bool(locality_terms and entry_vill_terms and (locality_terms & entry_vill_terms))
-                if geo_hit or vill_hit:
-                    return self._format_registry_survey_result(
+                if not vill_hit:
+                    continue
+                if geo_id and entry_geo_id and str(entry_geo_id) != str(geo_id):
+                    continue
+                return self._format_registry_survey_result(
                         reg_survey,
                         entry,
                         norm_dist=norm_dist,
@@ -621,6 +625,7 @@ class SoilIngestor:
         block_taluk_terms = _expand_locality_terms([taluk, block])
         resolved_geo_id = geo_id
         requested_locality = village or panchayat or block or taluk
+        geo_res = None
 
         if village or panchayat or block or taluk:
             geo_res = geographic_master_service.resolve_location(
@@ -649,6 +654,35 @@ class SoilIngestor:
                 for parent in geo_res.parent_chain:
                     if parent.geo_type in ("BLOCK", "TALUK"):
                         block_taluk_terms.update(_expand_locality_terms([parent.official_name]))
+
+        # Reconcile a caller-supplied geo_id with verified geographic-master
+        # evidence: an unverifiable or contradictory ID is dropped (or replaced
+        # by the verified resolution) so it can neither anchor geographic
+        # coverage nor authorize a soil-survey match.
+        if resolved_geo_id:
+            nodes = geographic_master_service._load_nodes(db)
+            by_id = {
+                geographic_master_service._get_field(n, "geo_id"): n for n in nodes
+            }
+            caller_raw = by_id.get(resolved_geo_id)
+            caller_verified = caller_raw is not None and str(
+                geographic_master_service._get_field(caller_raw, "verification_status") or ""
+            ).strip().upper() == "VERIFIED"
+            if not caller_verified:
+                resolved_geo_id = None
+            elif (
+                geo_res is not None
+                and geo_res.status == "RESOLVED"
+                and geo_res.location is not None
+            ):
+                resolved_ids = {
+                    geo_res.location.geo_id,
+                    *(c.geo_id for c in geo_res.parent_chain),
+                }
+                caller_chain = geographic_master_service._build_parent_chain(caller_raw, by_id)
+                caller_ids = {resolved_geo_id, *(c.geo_id for c in caller_chain)}
+                if resolved_geo_id not in resolved_ids and geo_res.location.geo_id not in caller_ids:
+                    resolved_geo_id = geo_res.location.geo_id
 
         # Tier 1: Matching farm/plot Soil Health Card laboratory observation
         if db is not None and farmer_profile_id is not None:

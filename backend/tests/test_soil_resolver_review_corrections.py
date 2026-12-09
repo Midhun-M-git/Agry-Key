@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
@@ -39,6 +40,7 @@ _TEST_PHONES = (
     "+919870002011",
     "+919870002012",
     "+919870002013",
+    "+919870002014",
 )
 
 
@@ -784,7 +786,7 @@ def test_explicit_taluk_does_not_inherit_contradictory_profile_locality(db_sessi
         latitude=prof_lat, longitude=prof_lon,
     )
 
-    eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon = _geo_call(
+    eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon, *_ = _geo_call(
         db_session, prof, taluk="Chittur",
     )
     assert (eff_state, eff_district) == ("Kerala", "Palakkad")
@@ -836,7 +838,7 @@ def test_explicit_village_does_not_inherit_contradictory_profile_taluk_or_coords
         latitude=prof_lat, longitude=prof_lon,
     )
 
-    eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon = _geo_call(
+    eff_state, eff_district, eff_taluk, eff_village, eff_lat, eff_lon, *_ = _geo_call(
         db_session, prof, village="Nallepilly",
     )
     assert (eff_state, eff_district) == ("Kerala", "Palakkad")
@@ -1073,3 +1075,267 @@ def test_partial_profile_locality_suppresses_coordinates_under_override(db_sessi
         assert yok_scope == "COORDINATE_250M"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_block_panchayat_geo_id_validated_against_profile_geography(db_session):
+    """Explicit block/panchayat/geo_id are verified against effective geography:
+    contradictions suppress inherited profile locality/coords (or 422 against
+    explicit values); unverifiable geo_id is dropped."""
+    prof_lat, prof_lon = 10.96, 76.81
+    _, prof = _make_farmer(
+        db_session, "+919870002014",
+        sub_district="Malampuzha", village="Puthussery",
+        latitude=prof_lat, longitude=prof_lon,
+    )
+    _soilgrids_row(db_session, prof_lat, prof_lon, ph=5.5)
+    tn_node = GeographicLocation(
+        geo_id="IN-TN-CBE-GP-TESTEXT",
+        official_name="Foreignville Grama Panchayat",
+        normalized_name="foreignville grama panchayat",
+        aliases=["Foreignville"],
+        geo_type="GRAMA_PANCHAYAT",
+        parent_geo_id=None,
+        state="Tamil Nadu",
+        district="Coimbatore",
+        verification_status="VERIFIED",
+        source_reference="TestCorr:foreign node",
+    )
+    db_session.add(tn_node)
+    db_session.commit()
+
+    # Consistent extras preserve full enrichment.
+    r = _geo_call(db_session, prof, block="Malampuzha Block Panchayat")
+    assert r[2] == "Malampuzha" and r[3] == "Puthussery"
+    assert r[4] == prof_lat and r[5] == prof_lon
+    assert r[6] == "Malampuzha Block Panchayat"
+
+    r = _geo_call(db_session, prof, panchayat="Pudussery Grama Panchayat")
+    assert r[3] == "Puthussery"
+    assert r[4] == prof_lat and r[5] == prof_lon
+
+    r = _geo_call(db_session, prof, geo_id="IN-KL-PKD-GP-221643")
+    assert r[3] == "Puthussery"
+    assert r[4] == prof_lat and r[5] == prof_lon
+    assert r[8] == "IN-KL-PKD-GP-221643"
+
+    # Verified extras contradicting INHERITED profile locality suppress the
+    # inherited taluk/village and coordinates; explicit extras are preserved.
+    for kwargs, idx in (
+        ({"block": "Chittur Block Panchayat"}, 6),
+        ({"panchayat": "Nallepilly Grama Panchayat"}, 7),
+        ({"geo_id": "IN-KL-PKD-GP-221620"}, 8),
+        ({"geo_id": "IN-KL-PKD-VIL-627658"}, 8),
+    ):
+        r = _geo_call(db_session, prof, **kwargs)
+        assert r[2] is None and r[3] is None, kwargs
+        assert r[4] is None and r[5] is None, kwargs
+        assert r[idx] == list(kwargs.values())[0]
+
+    # Unverifiable geo_id is dropped and inherited locality/coords suppressed.
+    r = _geo_call(db_session, prof, geo_id="IN-KL-PKD-GP-DOESNOTEXIST")
+    assert r[2] is None and r[3] is None
+    assert r[4] is None and r[5] is None
+    assert r[8] is None
+
+    # Ambiguous/unresolvable extras cannot be verified -> suppression, not merge.
+    r = _geo_call(db_session, prof, block="Chittur")
+    assert r[2] is None and r[3] is None
+    assert r[4] is None and r[5] is None
+
+    # Provable contradictions against EXPLICIT request locality are rejected.
+    with pytest.raises(HTTPException) as exc:
+        _geo_call(
+            db_session, prof,
+            taluk="Malampuzha Block Panchayat",
+            block="Chittur Block Panchayat",
+        )
+    assert exc.value.status_code == 422
+
+    # A verified geo_id outside the effective district is rejected.
+    with pytest.raises(HTTPException) as exc:
+        _geo_call(db_session, prof, geo_id="IN-TN-CBE-GP-TESTEXT")
+    assert exc.value.status_code == 422
+
+    def _ov():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _ov
+    try:
+        client = TestClient(app)
+        user = db_session.query(User).filter(User.phone_number == "+919870002014").first()
+        tok = create_access_token(str(user.id))
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        # Contradictory verified block on both endpoints: inherited profile
+        # locality and coordinates are suppressed (no profile merge).
+        for call in (
+            lambda: client.get(
+                "/api/v1/crops/suitability",
+                headers=headers,
+                params={
+                    "crop": "Paddy",
+                    "block": "Chittur Block Panchayat",
+                    "use_regional_soil_estimate": "true",
+                },
+            ),
+            lambda: client.post(
+                "/api/v1/crops/estimate-yield",
+                headers=headers,
+                json={
+                    "crop_name": "Paddy",
+                    "block": "Chittur Block Panchayat",
+                    "use_regional_soil_estimate": True,
+                },
+            ),
+        ):
+            resp = call()
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            if "resolved_context" in body:
+                ctx = body["resolved_context"]
+                assert ctx["taluk"] is None and ctx["village"] is None
+                soil = ctx.get("soil_resolution") or {}
+            else:
+                soil = body.get("soil_provenance") or {}
+            assert (soil.get("status") or "") != "AVAILABLE" or (
+                (soil.get("geographic_coverage") or {}).get("scope")
+                not in ("COORDINATE_250M", "PLOT_COORDINATE_250M")
+            )
+
+        # Consistent panchayat keeps profile enrichment on both endpoints.
+        suit_ok = client.get(
+            "/api/v1/crops/suitability",
+            headers=headers,
+            params={
+                "crop": "Paddy",
+                "panchayat": "Pudussery Grama Panchayat",
+                "use_regional_soil_estimate": "true",
+            },
+        )
+        assert suit_ok.status_code == 200, suit_ok.text
+        ok_ctx = suit_ok.json()["resolved_context"]
+        assert ok_ctx["village"] == "Puthussery"
+        ok_soil = ok_ctx.get("soil_resolution") or {}
+        assert (ok_soil.get("geographic_coverage") or {}).get("scope") == "COORDINATE_250M"
+
+        yld_ok = client.post(
+            "/api/v1/crops/estimate-yield",
+            headers=headers,
+            json={
+                "crop_name": "Paddy",
+                "panchayat": "Pudussery Grama Panchayat",
+                "use_regional_soil_estimate": True,
+            },
+        )
+        assert yld_ok.status_code == 200, yld_ok.text
+        yok_soil = yld_ok.json().get("soil_provenance") or {}
+        assert (yok_soil.get("geographic_coverage") or {}).get("scope") == "COORDINATE_250M"
+    finally:
+        app.dependency_overrides.clear()
+    db_session.query(GeographicLocation).filter(
+        GeographicLocation.geo_id == "IN-TN-CBE-GP-TESTEXT"
+    ).delete(synchronize_session=False)
+    db_session.commit()
+
+
+def test_geo_id_alone_cannot_authorize_exact_survey_match(db_session):
+    """A supplied geo_id must corroborate, never independently authorize, an
+    exact soil-survey match."""
+    injected = {
+        "state": "Kerala",
+        "district": "Geoiddist",
+        "survey_authority": "TestCorr GeoId Survey",
+        "last_updated": "2026-06-01",
+        "panchayaths_and_taluks": [
+            {
+                "taluk": "GeotTaluk",
+                "village_panchayath": "GeoOnlyville",
+                "geo_id": "IN-KL-PKD-GP-TESTGEOID",
+                "predominant_soil_type": "LATERITE",
+                "ph_level": 6.4,
+                "organic_carbon_percent": 0.7,
+                "nitrogen_kg_ha": 240.0,
+                "phosphorus_kg_ha": 20.0,
+                "potassium_kg_ha": 200.0,
+                "water_table_depth_m": 8.0,
+                "suitable_crops": ["Paddy"],
+            }
+        ],
+    }
+    district_registry._soil_surveys["geoiddist"] = injected
+    try:
+        ingestor = SoilIngestor()
+        base = dict(
+            state="Kerala",
+            district="Geoiddist",
+            allow_remote_soilgrids=False,
+        )
+
+        # geo_id alone: no exact survey match.
+        res = ingestor.resolve_soil_with_provenance(
+            db_session, geo_id="IN-KL-PKD-GP-TESTGEOID", **base
+        )
+        assert res["status"] == "INSUFFICIENT_DATA"
+
+        # Locality match without geo_id still authorizes the exact match.
+        res = ingestor.resolve_soil_with_provenance(
+            db_session, village="GeoOnlyville", **base
+        )
+        assert res["status"] == "AVAILABLE"
+        assert res["geographic_coverage"]["is_exact_match"] is True
+
+        # geo_id corroborating the same locality still authorizes exact match.
+        res = ingestor.resolve_soil_with_provenance(
+            db_session,
+            village="GeoOnlyville",
+            geo_id="IN-KL-PKD-GP-TESTGEOID",
+            **base,
+        )
+        assert res["status"] == "AVAILABLE"
+        assert res["geographic_coverage"]["is_exact_match"] is True
+
+        # geo_id pointing at a different entry cannot override a contradictory
+        # explicit locality.
+        res = ingestor.resolve_soil_with_provenance(
+            db_session,
+            village="Otherville",
+            geo_id="IN-KL-PKD-GP-TESTGEOID",
+            **base,
+        )
+        assert res["status"] == "INSUFFICIENT_DATA"
+    finally:
+        district_registry._soil_surveys.pop("geoiddist", None)
+
+
+def test_soilgrids_cache_reuses_only_valid_rows(db_session):
+    """FLAGGED/REJECTED SoilSpatialEstimate cache rows are never reused."""
+    lat, lon = 10.87, 76.74
+    flagged = _soilgrids_row(
+        db_session, lat, lon, ph=4.2,
+        validation_status=ValidationStatus.FLAGGED.value,
+    )
+    ingestor = SoilIngestor()
+    cached = ingestor.get_or_fetch_soilgrids(
+        db_session, latitude=lat, longitude=lon, allow_remote=False,
+    )
+    assert cached is None
+
+    res = ingestor.resolve_soil_with_provenance(
+        db_session,
+        state="Kerala",
+        district="Palakkad",
+        village="Pudussery",
+        latitude=lat,
+        longitude=lon,
+        allow_remote_soilgrids=False,
+    )
+    assert res["status"] == "INSUFFICIENT_DATA"
+    assert res["ph_level"] is None
+
+    flagged.validation_status = ValidationStatus.VALID.value
+    db_session.commit()
+    cached2 = ingestor.get_or_fetch_soilgrids(
+        db_session, latitude=lat, longitude=lon, allow_remote=False,
+    )
+    assert cached2 is not None
+    assert cached2.id == flagged.id
