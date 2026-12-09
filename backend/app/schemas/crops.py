@@ -50,8 +50,8 @@ class CropSuitabilityResponse(BaseModel):
 
 class YieldEstimationRequest(BaseModel):
     crop_name: str = Field(..., min_length=1, max_length=100)
-    state: str = Field(default="Kerala", min_length=1, max_length=80)
-    district: str = Field(default="Palakkad", min_length=1, max_length=80)
+    state: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    district: Optional[str] = Field(default=None, min_length=1, max_length=80)
     taluk: Optional[str] = Field(default=None, max_length=80)
     season: Optional[str] = Field(default=None, max_length=40)
     soil_type: Optional[str] = Field(default=None, max_length=50)

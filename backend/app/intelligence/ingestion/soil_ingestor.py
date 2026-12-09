@@ -158,6 +158,32 @@ def _expand_locality_terms(values: Iterable[Optional[str]]) -> Set[str]:
     return terms
 
 
+def _verified_geo_locality_terms(db: Optional[Session]) -> Set[str]:
+    """Locality name/alias terms backed exclusively by records explicitly marked VERIFIED.
+
+    Missing or non-VERIFIED ``verification_status`` values are never treated as
+    verified; only ``VERIFIED`` records contribute official names and aliases.
+    """
+    terms: Set[str] = set()
+    for node_raw in geographic_master_service._load_nodes(db):
+        status = geographic_master_service._get_field(node_raw, "verification_status")
+        if str(status or "").strip().upper() != "VERIFIED":
+            continue
+        official = geographic_master_service._get_field(node_raw, "official_name")
+        aliases = geographic_master_service._get_field(node_raw, "aliases") or []
+        terms.update(_expand_locality_terms([official, *aliases]))
+    return terms
+
+
+def _trusted_entry_aliases(entry: Dict[str, Any], verified_terms: Set[str]) -> List[str]:
+    """Keep only survey-entry aliases corroborated by verified geographic master data."""
+    trusted: List[str] = []
+    for alias in entry.get("aliases") or []:
+        if _expand_locality_terms([alias]) & verified_terms:
+            trusted.append(alias)
+    return trusted
+
+
 def _is_district_centroid_coordinate(
     latitude: Optional[float],
     longitude: Optional[float],
@@ -221,13 +247,25 @@ class SoilIngestor:
         cached = (
             db.query(SoilSpatialEstimate)
             .filter(SoilSpatialEstimate.dedupe_key == dedupe_key)
+            .filter(SoilSpatialEstimate.validation_status == ValidationStatus.VALID.value)
             .first()
         )
         if cached is not None:
             return cached
+        # An invalid cached row (REJECTED/FLAGGED/etc.) is refreshed in place
+        # below rather than duplicated under the same unique dedupe_key.
+        existing = (
+            db.query(SoilSpatialEstimate)
+            .filter(SoilSpatialEstimate.dedupe_key == dedupe_key)
+            .first()
+        )
+        if existing is not None and existing.validation_status == ValidationStatus.VALID.value:
+            return existing
         if not allow_remote:
             return None
 
+        # Fetch/parse outside any write transaction so a remote failure never
+        # disturbs the caller's pending changes.
         try:
             raw = self.adapter.fetch_point(latitude=lat_r, longitude=lon_r, depth=depth_cm)
             if not raw:
@@ -235,34 +273,50 @@ class SoilIngestor:
             parsed = self.adapter.parse_record(raw, datetime.now(timezone.utc))
             if parsed["ph_level"] is None and parsed["organic_carbon_percent"] is None:
                 return None
-            row = SoilSpatialEstimate(
-                state=normalize_state_name(state) if state else None,
-                district=normalize_district_name(district) if district else None,
-                latitude=lat_r,
-                longitude=lon_r,
-                depth_cm=depth_cm,
-                ph_level=parsed["ph_level"],
-                organic_carbon_percent=parsed["organic_carbon_percent"],
-                nitrogen_kg_per_hectare=None,
-                total_nitrogen_cg_per_kg=parsed["total_nitrogen_cg_per_kg"],
-                total_nitrogen_unit=parsed["total_nitrogen_unit"],
-                clay_percent=parsed["clay_percent"],
-                sand_percent=parsed["sand_percent"],
-                soil_texture=parsed["soil_texture"],
-                official_source="SoilGrids v2.0",
-                spatial_resolution="250m",
-                data_quality=DataQuality.ESTIMATED.value,
-                validation_status=ValidationStatus.VALID.value,
-                dedupe_key=dedupe_key,
-                fetched_at=parsed["fetched_at"],
-            )
-            db.add(row)
-            db.commit()
-            db.refresh(row)
+        except Exception as exc:
+            logger.warning(f"[SoilIngestor] SoilGrids lookup failed for ({lat_r}, {lon_r}): {exc}")
+            return None
+
+        fields = dict(
+            state=normalize_state_name(state) if state else None,
+            district=normalize_district_name(district) if district else None,
+            latitude=lat_r,
+            longitude=lon_r,
+            depth_cm=depth_cm,
+            ph_level=parsed["ph_level"],
+            organic_carbon_percent=parsed["organic_carbon_percent"],
+            nitrogen_kg_per_hectare=None,
+            total_nitrogen_cg_per_kg=parsed["total_nitrogen_cg_per_kg"],
+            total_nitrogen_unit=parsed["total_nitrogen_unit"],
+            clay_percent=parsed["clay_percent"],
+            sand_percent=parsed["sand_percent"],
+            soil_texture=parsed["soil_texture"],
+            official_source="SoilGrids v2.0",
+            spatial_resolution="250m",
+            data_quality=DataQuality.ESTIMATED.value,
+            validation_status=ValidationStatus.VALID.value,
+            dedupe_key=dedupe_key,
+            fetched_at=parsed["fetched_at"],
+        )
+        try:
+            # SAVEPOINT-scoped flush (never committed): the cache write stays
+            # inside the caller's transaction, so a successful refresh does not
+            # commit unrelated pending changes and a failure rolls back only
+            # this write — never the caller's. Invalid rows refresh in place
+            # instead of duplicating the unique dedupe_key.
+            with db.begin_nested():
+                if existing is not None:
+                    for key, value in fields.items():
+                        setattr(existing, key, value)
+                    row = existing
+                else:
+                    row = SoilSpatialEstimate(**fields)
+                    db.add(row)
+                db.flush()
+                db.refresh(row)
             return row
         except Exception as exc:
-            db.rollback()
-            logger.warning(f"[SoilIngestor] SoilGrids lookup failed for ({lat_r}, {lon_r}): {exc}")
+            logger.warning(f"[SoilIngestor] SoilGrids cache write failed for ({lat_r}, {lon_r}): {exc}")
             return None
 
     def _resolve_local_survey_match(
@@ -345,18 +399,26 @@ class SoilIngestor:
 
         entries = reg_survey.get("panchayaths_and_taluks") or []
         valid_entries = [e for e in entries if not _is_placeholder_registry_entry(reg_survey, e)]
+        verified_terms = _verified_geo_locality_terms(db)
 
-        # Pass 1: exact geo_id or village/panchayat token match
+        # Pass 1: exact village/panchayat match. A supplied geo_id may corroborate
+        # an entry but never independently authorizes an exact match: the locality
+        # terms must match, and a conflicting entry geo_id disqualifies the entry.
         if geo_id or locality_terms:
             for entry in valid_entries:
                 entry_geo_id = entry.get("geo_id")
                 entry_vill_terms = _expand_locality_terms(
-                    [entry.get("village_panchayath"), *(entry.get("aliases") or [])]
+                    [
+                        entry.get("village_panchayath"),
+                        *_trusted_entry_aliases(entry, verified_terms),
+                    ]
                 )
-                geo_hit = bool(geo_id and entry_geo_id and str(entry_geo_id) == str(geo_id))
                 vill_hit = bool(locality_terms and entry_vill_terms and (locality_terms & entry_vill_terms))
-                if geo_hit or vill_hit:
-                    return self._format_registry_survey_result(
+                if not vill_hit:
+                    continue
+                if geo_id and entry_geo_id and str(entry_geo_id) != str(geo_id):
+                    continue
+                return self._format_registry_survey_result(
                         reg_survey,
                         entry,
                         norm_dist=norm_dist,
@@ -376,13 +438,16 @@ class SoilIngestor:
                     continue
                 entry_taluk_terms = _expand_locality_terms([entry.get("taluk"), entry.get("block")])
                 if entry_taluk_terms and (block_taluk_terms & entry_taluk_terms):
+                    # A village-scoped entry matched only by taluk represents partial
+                    # village coverage, never whole-taluk measured data.
+                    is_exact = (not locality_terms) and not has_specific_villages
                     return self._format_registry_survey_result(
                         reg_survey,
                         entry,
                         norm_dist=norm_dist,
                         scope="BLOCK_TALUK",
                         spatial_resolution="BLOCK_TALUK",
-                        is_exact_match=not locality_terms,
+                        is_exact_match=is_exact,
                         requested_locality=requested_locality,
                         geo_id=geo_id,
                         retrieved_at=retrieved_at,
@@ -410,6 +475,11 @@ class SoilIngestor:
             limitations.append(
                 f"Block/taluk-level survey ({row.taluk_block}); plot-level soil chemistry may vary."
             )
+            if row.village_panchayath and str(row.village_panchayath).strip():
+                limitations.append(
+                    f"Survey represents sampled panchayath(s) '{row.village_panchayath}' within the taluk, "
+                    "not measured data for the entire taluk."
+                )
         return {
             "status": "AVAILABLE",
             "source_classification": "DISTRICT_SURVEY_ESTIMATE",
@@ -468,6 +538,11 @@ class SoilIngestor:
             limitations.append(
                 f"Taluk-level survey covering representative panchayaths ({vill_name or taluk_name}); plot-level variation may differ."
             )
+            if vill_name and not is_exact_match:
+                limitations.append(
+                    f"Survey data covers village/panchayath scope '{vill_name}' within the taluk only; "
+                    "it is not whole-taluk measured data."
+                )
         return {
             "status": "AVAILABLE",
             "source_classification": "DISTRICT_SURVEY_ESTIMATE",
@@ -531,15 +606,19 @@ class SoilIngestor:
         eff_lat = latitude
         eff_lon = longitude
         eff_coord_source = coordinate_source
-        eff_plot_id = plot_id
+        requested_plot_id = plot_id
+        coord_plot_id: Optional[int] = None
+        verified_plot_coords = False
 
-        # 0. Inspect owned plot coordinates when farmer_profile_id is supplied (prefer plot coords over centroid)
+        # 0. Resolve coordinates strictly from verified plot geometry.
+        #    An explicitly requested plot without coordinates never inherits
+        #    FarmerProfile or district-centroid coordinates as plot-specific data.
         if db is not None and farmer_profile_id is not None:
-            if plot_id is not None:
+            if requested_plot_id is not None:
                 selected_plot = (
                     db.query(AgriculturalPlot)
                     .filter(
-                        AgriculturalPlot.id == plot_id,
+                        AgriculturalPlot.id == requested_plot_id,
                         AgriculturalPlot.farmer_profile_id == farmer_profile_id,
                     )
                     .first()
@@ -548,6 +627,8 @@ class SoilIngestor:
                     eff_lat = float(selected_plot.latitude)
                     eff_lon = float(selected_plot.longitude)
                     eff_coord_source = "PLOT_COORDINATES"
+                    coord_plot_id = selected_plot.id
+                    verified_plot_coords = True
             elif not is_valid_coordinates(eff_lat, eff_lon):
                 plots = (
                     db.query(AgriculturalPlot)
@@ -560,7 +641,8 @@ class SoilIngestor:
                     eff_lat = float(coord_plots[0].latitude)
                     eff_lon = float(coord_plots[0].longitude)
                     eff_coord_source = "PLOT_COORDINATES"
-                    eff_plot_id = coord_plots[0].id
+                    coord_plot_id = coord_plots[0].id
+                    verified_plot_coords = True
 
         norm_state = normalize_state_name(state) if state else ""
         norm_dist = normalize_district_name(district) if district else ""
@@ -570,6 +652,7 @@ class SoilIngestor:
         block_taluk_terms = _expand_locality_terms([taluk, block])
         resolved_geo_id = geo_id
         requested_locality = village or panchayat or block or taluk
+        geo_res = None
 
         if village or panchayat or block or taluk:
             geo_res = geographic_master_service.resolve_location(
@@ -599,15 +682,46 @@ class SoilIngestor:
                     if parent.geo_type in ("BLOCK", "TALUK"):
                         block_taluk_terms.update(_expand_locality_terms([parent.official_name]))
 
+        # Reconcile a caller-supplied geo_id with verified geographic-master
+        # evidence: an unverifiable or contradictory ID is dropped (or replaced
+        # by the verified resolution) so it can neither anchor geographic
+        # coverage nor authorize a soil-survey match.
+        if resolved_geo_id:
+            nodes = geographic_master_service._load_nodes(db)
+            by_id = {
+                geographic_master_service._get_field(n, "geo_id"): n for n in nodes
+            }
+            caller_raw = by_id.get(resolved_geo_id)
+            caller_verified = caller_raw is not None and str(
+                geographic_master_service._get_field(caller_raw, "verification_status") or ""
+            ).strip().upper() == "VERIFIED"
+            if not caller_verified:
+                resolved_geo_id = None
+            elif (
+                geo_res is not None
+                and geo_res.status == "RESOLVED"
+                and geo_res.location is not None
+            ):
+                resolved_ids = {
+                    geo_res.location.geo_id,
+                    *(c.geo_id for c in geo_res.parent_chain),
+                }
+                caller_chain = geographic_master_service._build_parent_chain(caller_raw, by_id)
+                caller_ids = {resolved_geo_id, *(c.geo_id for c in caller_chain)}
+                if resolved_geo_id not in resolved_ids and geo_res.location.geo_id not in caller_ids:
+                    resolved_geo_id = geo_res.location.geo_id
+
         # Tier 1: Matching farm/plot Soil Health Card laboratory observation
         if db is not None and farmer_profile_id is not None:
             q = db.query(FarmerSoilHealthCard).filter(
                 FarmerSoilHealthCard.farmer_profile_id == farmer_profile_id
             )
             shc: Optional[FarmerSoilHealthCard] = None
-            if eff_plot_id is not None:
+            if requested_plot_id is not None:
+                # SHC filtering is bound to the explicitly requested plot only;
+                # coordinate-selected plots must never restrict or leak SHC across plots.
                 shc = (
-                    q.filter(FarmerSoilHealthCard.plot_id == eff_plot_id)
+                    q.filter(FarmerSoilHealthCard.plot_id == requested_plot_id)
                     .order_by(FarmerSoilHealthCard.issue_date.desc().nulls_last(), FarmerSoilHealthCard.id.desc())
                     .first()
                 )
@@ -619,6 +733,8 @@ class SoilIngestor:
                         .first()
                     )
             else:
+                # No explicit plot: any owned SHC is eligible (most recent first),
+                # regardless of which plot supplies coordinates.
                 shc = q.order_by(
                     FarmerSoilHealthCard.issue_date.desc().nulls_last(), FarmerSoilHealthCard.id.desc()
                 ).first()
@@ -686,7 +802,12 @@ class SoilIngestor:
             norm_dist or district,
             coordinate_source=eff_coord_source,
         )
-        plot_requested = eff_plot_id is not None or eff_coord_source == "DISTRICT_CENTROID"
+        plot_requested = (
+            requested_plot_id is not None
+            or coord_plot_id is not None
+            or eff_coord_source == "DISTRICT_CENTROID"
+        )
+        coverage_plot_id = coord_plot_id if coord_plot_id is not None else requested_plot_id
         if (
             allow_geospatial_fallback
             and is_valid_coordinates(eff_lat, eff_lon)
@@ -709,6 +830,10 @@ class SoilIngestor:
                     limitations.append(
                         "Coordinates match the district centroid reference point; this estimate is NOT plot-specific."
                     )
+                elif requested_plot_id is not None and not verified_plot_coords:
+                    limitations.append(
+                        "The requested plot has no verified coordinates; this is a coordinate-scoped estimate, not plot-specific data."
+                    )
                 return {
                     "status": "AVAILABLE",
                     "source_classification": "SOILGRIDS_SPATIAL_ESTIMATE",
@@ -718,18 +843,18 @@ class SoilIngestor:
                     "source": sg.official_source,
                     "depth_cm": sg.depth_cm,
                     "spatial_resolution": "DISTRICT_CENTROID_250M" if is_centroid else sg.spatial_resolution,
-                    "is_plot_specific": (not is_centroid) and (eff_coord_source == "PLOT_COORDINATES" or eff_plot_id is not None),
+                    "is_plot_specific": (not is_centroid) and verified_plot_coords,
                     "geographic_coverage": {
                         "scope": (
                             "DISTRICT_CENTROID"
                             if is_centroid
-                            else ("PLOT_COORDINATE_250M" if eff_coord_source == "PLOT_COORDINATES" else "COORDINATE_250M")
+                            else ("PLOT_COORDINATE_250M" if verified_plot_coords else "COORDINATE_250M")
                         ),
                         "state": norm_state or state,
                         "district": norm_dist or district,
                         "locality": requested_locality,
                         "geo_id": resolved_geo_id,
-                        "plot_id": eff_plot_id,
+                        "plot_id": coverage_plot_id,
                         "latitude": sg.latitude,
                         "longitude": sg.longitude,
                         "spatial_resolution": sg.spatial_resolution,
@@ -777,7 +902,7 @@ class SoilIngestor:
                 "district": norm_dist or district,
                 "locality": requested_locality,
                 "geo_id": resolved_geo_id,
-                "plot_id": eff_plot_id,
+                "plot_id": coverage_plot_id,
                 "is_exact_match": False,
             },
             "observation_date": None,
