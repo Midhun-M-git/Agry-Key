@@ -43,6 +43,8 @@ _TEST_PHONES = (
     "+919870002014",
     "+919870002015",
     "+919870002016",
+    "+919870002017",
+    "+919870002018",
 )
 
 
@@ -1368,23 +1370,48 @@ class _FakeSoilGridsAdapter(SoilGridsAdapter):
 
 
 def test_soilgrids_invalid_cache_row_is_refreshed_not_duplicated(db_session):
-    """A remote refresh updates an existing REJECTED/FLAGGED row in place
-    (same dedupe_key, no unique violation) and a failed fetch never rolls
-    back unrelated caller changes pending on the session."""
-    lat, lon = 10.88, 76.75
-    _, pending_user = _make_farmer(db_session, "+919870002015")  # flushed, uncommitted
+    """REJECTED/FLAGGED rows refresh in place under the same dedupe key.
 
+    Unrelated caller changes that are still pending on the session survive
+    both a failed SoilGrids fetch and a successful cache refresh.
+    """
+    lat, lon = 10.88, 76.75
+
+    def _track_pending(phone: str, marker: str):
+        user, prof = _make_farmer(db_session, phone)
+        user.full_name = marker
+        prof.village = marker
+        db_session.flush()
+        return user.id, prof.id
+
+    def _assert_pending(user_id: int, profile_id: int, marker: str) -> None:
+        user = db_session.query(User).filter(User.id == user_id).one()
+        assert user.full_name == marker
+        profile = (
+            db_session.query(FarmerProfile)
+            .filter(FarmerProfile.id == profile_id)
+            .one()
+        )
+        assert profile.user_id == user_id
+        assert profile.village == marker
+
+    fail_user_id, fail_profile_id = _track_pending(
+        "+919870002015", "pending-failed-fetch",
+    )
     failing = SoilIngestor(adapter=_FakeSoilGridsAdapter(exc=RuntimeError("remote down")))
     assert failing.get_or_fetch_soilgrids(
         db_session, latitude=lat, longitude=lon, allow_remote=True,
     ) is None
-    # The caller's pending farmer must survive the failed lookup untouched.
-    db_session.flush()
-    assert db_session.query(User).filter(User.id == pending_user.id).count() == 1
+    _assert_pending(fail_user_id, fail_profile_id, "pending-failed-fetch")
     db_session.commit()
 
-    for status in (ValidationStatus.REJECTED.value, ValidationStatus.FLAGGED.value):
+    refresh_cases = (
+        (ValidationStatus.REJECTED.value, "+919870002017", "pending-rejected-refresh"),
+        (ValidationStatus.FLAGGED.value, "+919870002018", "pending-flagged-refresh"),
+    )
+    for status, phone, marker in refresh_cases:
         row = _soilgrids_row(db_session, lat, lon, ph=4.0, validation_status=status)
+        user_id, profile_id = _track_pending(phone, marker)
         ingestor = SoilIngestor(adapter=_FakeSoilGridsAdapter(raw=_SOILGRIDS_RAW))
         refreshed = ingestor.get_or_fetch_soilgrids(
             db_session, latitude=lat, longitude=lon, allow_remote=True,
@@ -1393,13 +1420,14 @@ def test_soilgrids_invalid_cache_row_is_refreshed_not_duplicated(db_session):
         assert refreshed.id == row.id
         assert refreshed.validation_status == ValidationStatus.VALID.value
         assert refreshed.ph_level == pytest.approx(6.2)
-        # Exactly one row exists for the dedupe key (updated, not duplicated).
+        assert refreshed.dedupe_key == row.dedupe_key
         assert (
             db_session.query(SoilSpatialEstimate)
             .filter(SoilSpatialEstimate.dedupe_key == row.dedupe_key)
             .count()
             == 1
         )
+        _assert_pending(user_id, profile_id, marker)
         db_session.delete(refreshed)
         db_session.commit()
 
