@@ -1,9 +1,10 @@
 """Pydantic schemas for the Profit Intelligence API."""
 
+import json
 from datetime import date
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ProfitPredictRequest(BaseModel):
@@ -39,11 +40,26 @@ class ProfitPredictRequest(BaseModel):
     farmer_prices_by_crop: Optional[Dict[str, Dict[str, Any]]] = None
     marketable_yield_pct: Optional[float] = Field(default=None, gt=0.0, le=100.0)
     additional_selling_cost_inr: float = Field(default=0.0, ge=0.0, le=10000000.0)
+    # Optional per-crop post-harvest selling expenses (INR); crops without an
+    # entry fall back to additional_selling_cost_inr.
+    selling_costs_by_crop: Optional[Dict[str, float]] = Field(default=None)
     allow_scale_of_finance_estimates: bool = False
     allow_validated_forecast: bool = False
     use_regional_soil_estimate: bool = True
     share_regional_intention: bool = False
     intended_crop: Optional[str] = Field(default=None, max_length=120)
+
+    @field_validator("selling_costs_by_crop")
+    @classmethod
+    def _validate_selling_costs(cls, v):
+        if v is None:
+            return v
+        for crop, amount in v.items():
+            if not isinstance(amount, (int, float)) or amount < 0 or amount > 1e7:
+                raise ValueError(
+                    f"selling_costs_by_crop['{crop}'] must be a number between 0 and 10,000,000."
+                )
+        return v
 
 
 class FarmerCropOutcomeRequest(BaseModel):
@@ -54,3 +70,15 @@ class FarmerCropOutcomeRequest(BaseModel):
     crop_name: str = Field(..., min_length=1, max_length=120)
     plot_id: Optional[int] = Field(default=None, gt=0)
     actuals: Dict[str, Any]
+
+    @field_validator("actuals")
+    @classmethod
+    def _validate_actuals_size(cls, v):
+        if not isinstance(v, dict):
+            raise ValueError("actuals must be an object.")
+        if len(v) > 64:
+            raise ValueError("actuals may contain at most 64 fields.")
+        serialized = json.dumps(v, default=str)
+        if len(serialized) > 20000:
+            raise ValueError("actuals payload exceeds 20KB.")
+        return v

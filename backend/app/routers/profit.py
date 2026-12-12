@@ -115,6 +115,7 @@ def predict_profit(
             farmer_prices_by_crop=req.farmer_prices_by_crop,
             marketable_yield_pct=req.marketable_yield_pct,
             additional_selling_cost_inr=req.additional_selling_cost_inr,
+            selling_costs_by_crop=req.selling_costs_by_crop,
             allow_scale_of_finance_estimates=req.allow_scale_of_finance_estimates,
             allow_validated_forecast=req.allow_validated_forecast,
             use_regional_soil_estimate=req.use_regional_soil_estimate,
@@ -126,11 +127,11 @@ def predict_profit(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         )
-    except Exception as exc:  # noqa: BLE001 - surface engine failures cleanly
+    except Exception:  # noqa: BLE001 - never leak internals to API clients
         logger.exception("Profit prediction failed for farmer %s", profile_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Profit prediction failed: {exc}",
+            detail="Profit prediction failed due to an internal error. Please try again.",
         )
 
 

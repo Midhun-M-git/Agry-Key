@@ -526,12 +526,19 @@ class CultivationCostService:
 
         # Parse & normalize farmer-provided costs first (strict precedence)
         farmer_map: Dict[str, Dict[str, Any]] = {}
+        farmer_not_applicable: set = set()
         invalid_farmer_entries: List[str] = []
         for entry in farmer_costs or []:
             raw_cat = entry.get("category")
             std_cat = normalize_cost_category(raw_cat)
             if not std_cat:
                 invalid_farmer_entries.append(str(raw_cat))
+                continue
+            # Explicit farmer attestation that a category does not apply to this
+            # crop/cycle (e.g. "packaging" for a crop sold loose). Counted as
+            # accounted-for, never as a silent zero and never as missing.
+            if entry.get("not_applicable") is True or entry.get("applicable") is False:
+                farmer_not_applicable.add(std_cat)
                 continue
             amt = Decimal(str(entry["amount"]))
             if amt < Decimal("0"):
@@ -679,6 +686,20 @@ class CultivationCostService:
 
         for cat in COST_CATEGORIES:
             chosen: Optional[Dict[str, Any]] = None
+            if cat in farmer_not_applicable:
+                expense_breakdown.append({
+                    "category": cat,
+                    "label": COST_CATEGORY_LABELS[cat],
+                    "status": "NOT_APPLICABLE",
+                    "cost_per_acre_inr": None,
+                    "cost_per_hectare_inr": None,
+                    "total_cost_inr": None,
+                    "metadata": {
+                        "source": "Farmer Input",
+                        "attestation": "farmer_marked_not_applicable",
+                    },
+                })
+                continue
             if cat in farmer_map:
                 chosen = farmer_map[cat]
             elif cat in db_benchmarks:

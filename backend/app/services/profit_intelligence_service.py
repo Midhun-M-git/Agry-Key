@@ -28,7 +28,10 @@ from app.models.profit import (
     RegionalCropIntention,
 )
 from app.services.agricultural_data_service import agricultural_data_service
-from app.services.financial_decision_service import financial_decision_service
+from app.services.financial_decision_service import (
+    financial_decision_service,
+    is_reliable_financial_projection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +99,7 @@ class ProfitIntelligenceService:
         mandi_distance_km: Optional[float] = None,
         farmer_costs_by_crop: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         farmer_prices_by_crop: Optional[Dict[str, Dict[str, Any]]] = None,
+        selling_costs_by_crop: Optional[Dict[str, float]] = None,
         marketable_yield_pct: Optional[float] = None,
         additional_selling_cost_inr: float = 0.0,
         allow_scale_of_finance_estimates: bool = False,
@@ -137,11 +141,13 @@ class ProfitIntelligenceService:
         #    not override the area explicitly.
         eff_area = farm_area
         eff_unit = area_unit
-        if eff_area is None and plot is not None and getattr(plot, "acreage", None):
+        if eff_area is None and plot is not None and getattr(plot, "acreage", None) is not None:
             eff_area = float(plot.acreage)
             eff_unit = "acres"
-        if eff_area is None:
-            raise ValueError("farm_area is required when no plot with acreage is selected.")
+        if eff_area is None or eff_area <= 0:
+            raise ValueError(
+                "A positive farm_area is required; the selected plot has no usable acreage."
+            )
 
         # 3. Crop universe: explicit list minus exclusions.
         all_profiles = agricultural_data_service.list_supported_crops()
@@ -150,11 +156,25 @@ class ProfitIntelligenceService:
         else:
             target = [p.crop_name for p in all_profiles]
         excluded = {c.strip().lower() for c in (excluded_crops or [])}
-        target = [c for c in target if c.strip().lower() not in excluded]
+        # De-duplicate case-insensitively while preserving request order so a
+        # repeated crop name cannot produce duplicate ranked rows.
+        seen_crops = set()
+        deduped = []
+        for c in target:
+            key = c.strip().lower()
+            if key and key not in seen_crops and key not in excluded:
+                seen_crops.add(key)
+                deduped.append(c.strip())
+        target = deduped
         if not target:
             raise ValueError("No candidate crops remain after applying exclusions.")
 
         # 4. Delegate the financial comparison to the existing engine.
+        #    Soil/weather provenance resolved once above is forwarded so each
+        #    crop's internal re-resolution preserves field-level evidence
+        #    labels (SHC lab, regional survey, SoilGrids, weather observations)
+        #    instead of degrading everything to FARMER_PROVIDED.
+        soil_res = ctx.get("soil_resolution") or {}
         area_unit_norm = eff_unit.strip().lower()
         is_hectares = area_unit_norm in ("hectares", "hectare", "ha")
         comparison = financial_decision_service.compare_crops(
@@ -178,6 +198,17 @@ class ProfitIntelligenceService:
             temperature_c=ctx.get("temperature_c"),
             humidity_pct=ctx.get("humidity_pct"),
             use_regional_soil_estimate=use_regional_soil_estimate,
+            soil_data_quality=soil_res.get("data_quality"),
+            soil_source_label=soil_res.get("source"),
+            soil_evidence_type=soil_res.get("evidence_type"),
+            soil_observation_date=soil_res.get("measurement_or_publication_date"),
+            soil_retrieved_at=soil_res.get("retrieved_at"),
+            soil_geographic_scope=(
+                (soil_res.get("geographic_coverage") or {}).get("scope")
+            ),
+            soil_confidence=soil_res.get("confidence"),
+            soil_limitations=soil_res.get("limitations"),
+            field_provenance=ctx.get("provenance"),
             farmer_costs_by_crop=farmer_costs_by_crop,
             farmer_prices_by_crop=farmer_prices_by_crop,
             allow_scale_of_finance_estimates=allow_scale_of_finance_estimates,
@@ -185,6 +216,7 @@ class ProfitIntelligenceService:
             mandi_distance_km=mandi_distance_km,
             marketable_yield_pct=marketable_yield_pct,
             additional_selling_cost_inr=additional_selling_cost_inr,
+            additional_selling_costs_by_crop=selling_costs_by_crop,
             allow_validated_forecast=allow_validated_forecast,
             db=db,
         )
@@ -256,6 +288,18 @@ class ProfitIntelligenceService:
             "intended_crop": intended_crop,
         }
         recommended = (comparison.get("recommended_option") or {}).get("crop_name")
+        # Record which forecast model versions actually contributed so the
+        # immutable snapshot stays interpretable after model updates.
+        observed_models = sorted(
+            {
+                (item.get("market_price") or {}).get("model_version")
+                for item in complete + incomplete
+                if (item.get("market_price") or {}).get("model_version")
+            }
+        )
+        note = MODEL_NOTE
+        if observed_models:
+            note += f"; forecast_model_versions={','.join(observed_models)}"
         prediction = ProfitPrediction(
             farmer_profile_id=farmer_profile_id,
             plot_id=plot.id if plot is not None else None,
@@ -269,7 +313,7 @@ class ProfitIntelligenceService:
             results_json=json.dumps(payload, default=str),
             recommended_crop_name=recommended,
             status="COMPLETED",
-            model_note=MODEL_NOTE,
+            model_note=note,
         )
         db.add(prediction)
 
@@ -311,7 +355,17 @@ class ProfitIntelligenceService:
         budget_inr: Optional[float],
         risk_tolerance: Optional[str],
     ) -> Dict[str, Any]:
-        """Derive transparent recommendation categories from ranked results."""
+        """Derive transparent recommendation categories from ranked results.
+
+        Only projections passing ``is_reliable_financial_projection`` (complete
+        status + COMPLETE_COSTS coverage + HIGH/MEDIUM confidence) may back a
+        recommendation category. Complete-but-partial-cost projections stay
+        visible under ``partial_estimates`` with an explicit caveat — they are
+        directional estimates, never reliable winners.
+        """
+
+        reliable = [i for i in complete if is_reliable_financial_projection(i)]
+        partial = [i for i in complete if not is_reliable_financial_projection(i)]
 
         def _entry(item: Dict[str, Any]) -> Dict[str, Any]:
             return {
@@ -321,12 +375,14 @@ class ProfitIntelligenceService:
                 "expected_net_profit_inr": item.get("expected_net_profit_inr"),
                 "roi_percentage": item.get("roi_percentage"),
                 "confidence_level": item.get("confidence_level"),
+                "cost_coverage_status": item.get("cost_coverage_status"),
                 "budget_feasibility": item.get("budget_feasibility"),
             }
 
         rec: Dict[str, Any] = {}
-        if complete:
-            rec["best_expected_profit"] = _entry(complete[0])
+        pool = reliable
+        if pool:
+            rec["best_expected_profit"] = _entry(pool[0])
 
             # Risk-adjusted: LOW tolerance ranks by conservative (pessimistic)
             # scenario profit; HIGH by expected profit; default blends both.
@@ -342,13 +398,13 @@ class ProfitIntelligenceService:
                 return (cons + exp) / 2.0
 
             best_risk = max(
-                complete,
+                pool,
                 key=lambda i: (_risk_key(i), i.get("expected_net_profit_inr") or 0),
             )
             rec["best_risk_adjusted"] = _entry(best_risk)
 
             investable = [
-                i for i in complete
+                i for i in pool
                 if i.get("cultivation_investment_inr") is not None
             ]
             if investable:
@@ -356,7 +412,7 @@ class ProfitIntelligenceService:
                     min(investable, key=lambda i: i["cultivation_investment_inr"])
                 )
 
-            profitable = [i for i in complete if (i.get("expected_net_profit_inr") or 0) > 0]
+            profitable = [i for i in pool if (i.get("expected_net_profit_inr") or 0) > 0]
             if profitable:
                 # Climate risk proxy: fewer documented risk factors first,
                 # then higher profit. Clearly heuristic, not a weather model.
@@ -372,7 +428,7 @@ class ProfitIntelligenceService:
 
             if budget_inr is not None:
                 feasible = [
-                    i for i in complete
+                    i for i in pool
                     if i.get("budget_feasibility") == "WITHIN_BUDGET"
                 ]
                 rec["budget_compatible"] = (
@@ -382,12 +438,12 @@ class ProfitIntelligenceService:
                 )
                 if not feasible:
                     rec["budget_note"] = (
-                        "No complete projection fits the stated budget; "
+                        "No reliable projection fits the stated budget; "
                         "funding gap must be resolved before committing capital."
                     )
 
             with_upside = [
-                i for i in complete
+                i for i in pool
                 if _scenario_profit(i, "optimistic") is not None
             ]
             if with_upside:
@@ -396,9 +452,28 @@ class ProfitIntelligenceService:
                 )
         else:
             rec["note"] = (
-                "No crop had complete market price, yield, and cost evidence; "
-                "no definitive profit winner can be declared."
+                "No crop produced a reliable projection (complete evidence, "
+                "all cost categories accounted for, HIGH/MEDIUM confidence); "
+                "no definitive profit winner can be declared. Partial "
+                "estimates are listed separately and are directional only."
             )
+
+        # Complete-but-unreliable projections stay visible, clearly labeled.
+        rec["partial_estimates"] = [
+            {
+                **_entry(i),
+                "caveat": (
+                    f"Directional estimate only: cost coverage "
+                    f"{i.get('cost_coverage_status', 'UNKNOWN')} and "
+                    f"{i.get('confidence_level', 'UNKNOWN')} confidence — "
+                    "profit excludes unverified cost categories."
+                ),
+                "unknown_cost_categories": (
+                    (i.get("cost_coverage") or {}).get("unknown_categories") or []
+                ),
+            }
+            for i in partial
+        ]
 
         rec["not_recommended"] = [
             {
@@ -486,8 +561,13 @@ class ProfitIntelligenceService:
             results = json.loads(prediction.results_json)
         except (TypeError, ValueError):
             results = {}
+        try:
+            request_snapshot = json.loads(prediction.request_snapshot_json)
+        except (TypeError, ValueError):
+            request_snapshot = {}
         return {
             "id": prediction.id,
+            "request_snapshot": request_snapshot,
             "farmer_profile_id": prediction.farmer_profile_id,
             "plot_id": prediction.plot_id,
             "planting_date": prediction.planting_date.isoformat() if prediction.planting_date else None,
@@ -541,10 +621,15 @@ class ProfitIntelligenceService:
         if anomalies:
             notes.extend(anomalies)
 
+        # Canonicalize to the supported crop profile when possible so
+        # predicted-vs-actual matching is not defeated by free-text variants.
+        profile = agricultural_data_service.get_crop_profile(crop_name)
+        canonical_crop = profile.crop_name if profile else crop_name.strip()
+
         outcome = FarmerCropOutcome(
             prediction_id=prediction_id,
             farmer_profile_id=farmer_profile_id,
-            crop_name=crop_name.strip(),
+            crop_name=canonical_crop,
             plot_id=plot_id,
             actuals_json=json.dumps(actuals, default=str),
             validation_status="ANOMALY" if anomalies else "SUBMITTED",
@@ -569,11 +654,19 @@ class ProfitIntelligenceService:
             results = json.loads(prediction.results_json)
         except (TypeError, ValueError):
             results = {}
-        predicted_by_crop = {
-            (c.get("crop_name") or "").strip().lower(): c
-            for c in (results.get("comparison", {}).get("ranked_crops") or [])
-            + (results.get("comparison", {}).get("incomplete_or_excluded_crops") or [])
-        }
+        # Match outcomes to predictions by canonical crop name AND crop_id so
+        # free-text variants ("basmati paddy") still resolve when a profile
+        # exists, and legacy rows stored before canonicalization still match.
+        predicted_by_crop: Dict[str, Dict[str, Any]] = {}
+        for c in (results.get("comparison", {}).get("ranked_crops") or []) + (
+            results.get("comparison", {}).get("incomplete_or_excluded_crops") or []
+        ):
+            for key in {
+                (c.get("crop_name") or "").strip().lower(),
+                (c.get("crop_id") or "").strip().lower(),
+            }:
+                if key:
+                    predicted_by_crop[key] = c
 
         comparisons = []
         for oc in outcomes:
@@ -582,6 +675,10 @@ class ProfitIntelligenceService:
             except (TypeError, ValueError):
                 actuals = {}
             pred = predicted_by_crop.get(oc.crop_name.strip().lower(), {})
+            if not pred:
+                oc_profile = agricultural_data_service.get_crop_profile(oc.crop_name)
+                if oc_profile is not None:
+                    pred = predicted_by_crop.get(oc_profile.crop_id.strip().lower(), {})
             deltas = {}
             pairs = (
                 ("expected_net_profit_inr", "net_profit_inr"),
@@ -680,9 +777,17 @@ class ProfitIntelligenceService:
         season: Optional[str] = None,
         state: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Aggregated declared crop intentions. Individual farmer plans are
-        never exposed; crops below the minimum distinct-farmer threshold are
-        withheld to protect privacy."""
+        """Aggregated declared crop intentions.
+
+        Privacy policy (documented): the minimum distinct-farmer threshold is
+        enforced per (crop_id, district, season) bucket — the smallest unit
+        that could identify a geographic cohort. A bucket is disclosed only
+        when it contains >= MIN_DISTINCT_FARMERS_FOR_REGIONAL_STATS distinct
+        farmers; suppressed buckets contribute nothing to crop totals,
+        district lists, or counts, so unfiltered queries cannot leak small
+        cohorts through aggregation. Crop-level figures sum only disclosed
+        buckets. Individual farmer intentions are never returned.
+        """
         q = db.query(RegionalCropIntention)
         if district:
             q = q.filter(RegionalCropIntention.district.ilike(district.strip()))
@@ -692,46 +797,69 @@ class ProfitIntelligenceService:
             q = q.filter(RegionalCropIntention.season == season.strip())
         rows = q.all()
 
-        by_crop: Dict[str, Dict[str, Any]] = {}
+        # Bucket by (crop, district, season); dedupe farmers within a bucket.
+        buckets: Dict[tuple, Dict[str, Any]] = {}
         for r in rows:
-            key = r.crop_id
-            agg = by_crop.setdefault(
+            key = (r.crop_id, r.district or "", r.season or "")
+            b = buckets.setdefault(
                 key,
                 {
                     "crop_id": r.crop_id,
                     "crop_name": r.crop_name,
+                    "district": r.district or "",
+                    "season": r.season or "",
+                    "farmer_ids": set(),
+                    "declared_area_ha_total": 0.0,
+                    "intention_count": 0,
+                },
+            )
+            b["farmer_ids"].add(r.farmer_profile_id)
+            b["intention_count"] += 1
+            if r.area_ha is not None:
+                b["declared_area_ha_total"] += float(r.area_ha)
+
+        disclosed = [b for b in buckets.values() if len(b["farmer_ids"]) >= MIN_DISTINCT_FARMERS_FOR_REGIONAL_STATS]
+        withheld_buckets = len(buckets) - len(disclosed)
+
+        by_crop: Dict[str, Dict[str, Any]] = {}
+        for b in disclosed:
+            agg = by_crop.setdefault(
+                b["crop_id"],
+                {
+                    "crop_id": b["crop_id"],
+                    "crop_name": b["crop_name"],
                     "farmer_ids": set(),
                     "declared_area_ha_total": 0.0,
                     "intention_count": 0,
                     "districts": set(),
+                    "seasons": set(),
                 },
             )
-            agg["farmer_ids"].add(r.farmer_profile_id)
-            agg["intention_count"] += 1
-            if r.area_ha is not None:
-                agg["declared_area_ha_total"] += float(r.area_ha)
-            if r.district:
-                agg["districts"].add(r.district)
+            agg["farmer_ids"] |= b["farmer_ids"]
+            agg["intention_count"] += b["intention_count"]
+            agg["declared_area_ha_total"] += b["declared_area_ha_total"]
+            if b["district"]:
+                agg["districts"].add(b["district"])
+            if b["season"]:
+                agg["seasons"].add(b["season"])
 
         crops_out = []
-        withheld = 0
         for agg in by_crop.values():
-            farmer_count = len(agg["farmer_ids"])
-            if farmer_count < MIN_DISTINCT_FARMERS_FOR_REGIONAL_STATS:
-                withheld += 1
-                continue
             crops_out.append(
                 {
                     "crop_id": agg["crop_id"],
                     "crop_name": agg["crop_name"],
                     "declared_intentions": agg["intention_count"],
-                    "distinct_farmers": farmer_count,
+                    "distinct_farmers": len(agg["farmer_ids"]),
                     "declared_area_ha_total": round(agg["declared_area_ha_total"], 3),
                     "districts": sorted(agg["districts"]),
+                    "seasons": sorted(agg["seasons"]),
                     "participation_coverage": "PARTIAL",
                     "note": (
-                        "Declared intentions from participating Agry-Key farmers only; "
-                        "not a measure of total regional production or confirmed supply."
+                        "Aggregated declared intentions from participating "
+                        "Agry-Key farmers in districts meeting the minimum "
+                        "cohort threshold; not a measure of total regional "
+                        "production or confirmed supply."
                     ),
                 }
             )
@@ -741,8 +869,13 @@ class ProfitIntelligenceService:
             "state": state,
             "season": season,
             "min_distinct_farmers_required": MIN_DISTINCT_FARMERS_FOR_REGIONAL_STATS,
+            "privacy_policy": (
+                "Threshold applied per crop/district/season cohort; cohorts below "
+                "the minimum are fully suppressed and contribute nothing to "
+                "totals or district lists."
+            ),
             "crops": crops_out,
-            "withheld_below_threshold": withheld,
+            "withheld_below_threshold": withheld_buckets,
             "disclaimer": (
                 "Regional supply figures are aggregated farmer declarations, not "
                 "verified production; they indicate potential supply pressure only."

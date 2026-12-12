@@ -152,9 +152,14 @@ class CropCatalogResponse(BaseModel):
 
 class FarmerCostItemInput(BaseModel):
     category: str = Field(..., min_length=1, max_length=60)
-    amount: float = Field(..., ge=0.0, le=100000000.0)
+    amount: float = Field(default=0.0, ge=0.0, le=100000000.0)
     unit: str = Field(default="INR/acre", max_length=24)
     notes: Optional[str] = Field(default=None, max_length=120)
+    # Explicit attestation that this category does not apply to the crop/cycle.
+    # When true (or applicable=false), amount is ignored and the category is
+    # accounted as NOT_APPLICABLE rather than MISSING or ₹0.
+    not_applicable: bool = False
+    applicable: Optional[bool] = None
 
 
 class CultivationCostRequest(BaseModel):

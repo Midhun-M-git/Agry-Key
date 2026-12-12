@@ -82,6 +82,7 @@ def compare_crops_financial(
             mandi_distance_km=req.mandi_distance_km,
             marketable_yield_pct=req.marketable_yield_pct,
             additional_selling_cost_inr=req.additional_selling_cost_inr,
+            additional_selling_costs_by_crop=req.additional_selling_costs_by_crop,
             allow_validated_forecast=req.allow_validated_forecast,
             db=db,
         )

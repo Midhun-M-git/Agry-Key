@@ -61,6 +61,27 @@ DOCUMENTED_MARKETABLE_YIELD_ASSUMPTIONS: Dict[str, Tuple[Decimal, str]] = {
 MIN_HISTORICAL_PRICE_DATES_FOR_SCENARIOS = 3
 MIN_FORECAST_EVAL_SAMPLES = 3
 
+# Confidence levels permitted to back a reliable recommendation.
+RELIABLE_CONFIDENCE_LEVELS = ("HIGH", "MEDIUM")
+
+
+def is_reliable_financial_projection(item: Dict[str, Any]) -> bool:
+    """True only when a completed projection is backed by sufficient evidence:
+
+    - financial status ``complete`` (price + yield + itemized costs present),
+    - ``COMPLETE_COSTS`` coverage (every cost category accounted for as valued,
+      confirmed-zero, or farmer-attested not-applicable — never missing-as-zero),
+    - ``HIGH``/``MEDIUM`` evidence confidence.
+
+    Projections failing any condition remain visible in responses but must not
+    be promoted as reliable winners.
+    """
+    return (
+        item.get("status") == "complete"
+        and item.get("cost_coverage_status") == "COMPLETE_COSTS"
+        and item.get("confidence_level") in RELIABLE_CONFIDENCE_LEVELS
+    )
+
 
 def _r2(v: Decimal) -> Decimal:
     return v.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
@@ -468,6 +489,7 @@ class FinancialDecisionService:
         soil_geographic_scope: Optional[str] = None,
         soil_confidence: Optional[str] = None,
         soil_limitations: Optional[List[str]] = None,
+        field_provenance: Optional[Dict[str, str]] = None,
         farmer_costs: Optional[List[Dict[str, Any]]] = None,
         allow_scale_of_finance_estimates: bool = False,
         preferred_market: Optional[str] = None,
@@ -561,6 +583,7 @@ class FinancialDecisionService:
             soil_geographic_scope=soil_geographic_scope,
             soil_confidence=soil_confidence,
             soil_limitations=soil_limitations,
+            field_provenance=field_provenance,
             db=db,
         )
         suit_item = suit_res["assessments"][0]
@@ -594,6 +617,7 @@ class FinancialDecisionService:
             soil_geographic_scope=soil_geographic_scope,
             soil_confidence=soil_confidence,
             soil_limitations=soil_limitations,
+            field_provenance=field_provenance,
             db=db,
         )
 
@@ -613,6 +637,7 @@ class FinancialDecisionService:
             mandi_distance_km=None,  # keep selling-phase freight separate unless DB/farmer/SLTC includes it
             expected_yield_t_ha=expected_t_ha,
             allow_scale_of_finance_estimates=allow_scale_of_finance_estimates,
+            season=season,
             db=db,
         )
 
@@ -679,6 +704,41 @@ class FinancialDecisionService:
                 f"{cost_res['data_provenance']['estimated_categories']} cost categories use indicative estimates."
             )
 
+        # Cost completeness contract: every one of the 13 standard categories
+        # must be accounted for as VERIFIED_OR_ESTIMATED_VALUE, CONFIRMED_ZERO
+        # (farmer-entered 0), NOT_APPLICABLE (farmer attested), or UNKNOWN
+        # (missing). A missing category is never silently treated as ₹0 — it is
+        # excluded from totals AND counted here so recommendations can gate on it.
+        cost_coverage_detail: Dict[str, Any] = {
+            "valued_categories": 0,
+            "confirmed_zero_categories": 0,
+            "not_applicable_categories": 0,
+            "unknown_categories": [],
+        }
+        for _row in cost_res["expense_breakdown"]:
+            _st = _row["status"]
+            if _st == "MISSING":
+                cost_coverage_detail["unknown_categories"].append(_row["category"])
+            elif _st == "NOT_APPLICABLE":
+                cost_coverage_detail["not_applicable_categories"] += 1
+            elif _st == "FARMER_PROVIDED" and (_row.get("total_cost_inr") or 0) == 0:
+                cost_coverage_detail["confirmed_zero_categories"] += 1
+            else:
+                cost_coverage_detail["valued_categories"] += 1
+        _accounted = (
+            cost_coverage_detail["valued_categories"]
+            + cost_coverage_detail["confirmed_zero_categories"]
+            + cost_coverage_detail["not_applicable_categories"]
+        )
+        if _accounted == 0:
+            cost_coverage_status = "INSUFFICIENT_COSTS"
+        elif cost_coverage_detail["unknown_categories"]:
+            cost_coverage_status = "PARTIAL_COSTS"
+        else:
+            cost_coverage_status = "COMPLETE_COSTS"
+        cost_coverage_detail["status"] = cost_coverage_status
+        cost_coverage_detail["total_categories"] = len(cost_res["expense_breakdown"])
+
         # Check market price & forecast status
         if price_info.get("price_status") == "unavailable":
             missing_info.append("market_selling_price")
@@ -712,27 +772,32 @@ class FinancialDecisionService:
         # Avoid double-counting transport between cultivation cost and additional selling expenses
         cost_breakdown_by_cat = {x["category"]: x for x in cost_res["expense_breakdown"]}
         transport_in_cultivation = cost_breakdown_by_cat["transportation"]["status"] != "MISSING"
-        selling_exp_dec = Decimal(str(additional_selling_cost_inr))
+        additional_selling_dec = Decimal(str(additional_selling_cost_inr))
+        selling_exp_dec = additional_selling_dec
         selling_exp_notes: List[str] = []
         if additional_selling_cost_inr > 0:
             selling_exp_notes.append(f"Farmer/explicit selling fees: ₹{additional_selling_cost_inr:,.2f}")
 
-        if transport_in_cultivation:
-            assumptions.append(
-                f"Transportation (₹{cost_breakdown_by_cat['transportation']['total_cost_inr']:,.2f}) is already included "
-                "inside cultivation expenses and excluded from additional selling expenses to avoid double-counting."
-            )
-        elif mandi_distance_km is not None and total_prod_tonnes_dict is not None:
-            # Compute post-harvest freight strictly on marketable tonnes only if transport wasn't in cultivation costs
-            marketable_tonnes = Decimal(str(total_prod_tonnes_dict["expected"])) * (mkt_pct / Decimal("100"))
-            fuel_row = fuel_ingestor.get_latest_diesel_rate(db, norm_state, norm_district) if db is not None else None
-            used_fuel_model = False
+        fuel_row = (
+            fuel_ingestor.get_latest_diesel_rate(db, norm_state, norm_district)
+            if db is not None else None
+        )
+
+        def _post_harvest_freight_inr(marketable_tonnes: Decimal) -> Tuple[Decimal, str]:
+            """Post-harvest freight for a given marketable tonnage.
+
+            Returns (cost_inr, model_description). Returns (0, ...) when transport
+            is already inside cultivation costs, distance/yield inputs are absent,
+            or the quantity is non-positive. Scenario profits call this per
+            scenario so freight scales with each scenario's marketable output.
+            """
+            if transport_in_cultivation or mandi_distance_km is None or marketable_tonnes <= 0:
+                return Decimal("0.00"), "none"
             if (
                 fuel_row is not None
                 and fuel_row.diesel_rate_per_liter > 0
                 and vehicle_efficiency_km_per_litre is not None
                 and vehicle_capacity_tonnes is not None
-                and marketable_tonnes > 0
             ):
                 tc = calculate_transport_cost(
                     one_way_distance_km=float(mandi_distance_km),
@@ -746,26 +811,34 @@ class FinancialDecisionService:
                     loading_unloading_inr=loading_unloading_inr,
                 )
                 if tc["status"] == "ESTIMATED" and tc["total_transport_cost_inr"] is not None:
-                    freight_cost = Decimal(str(tc["total_transport_cost_inr"]))
-                    selling_exp_dec += freight_cost
-                    selling_exp_notes.append(
-                        f"Post-harvest fuel-indexed transport ({mandi_distance_km} km, "
-                        f"{float(marketable_tonnes):.2f} t, {tc['number_of_trips']} trip(s), "
-                        f"diesel ₹{fuel_row.diesel_rate_per_liter:.2f}/L): ₹{float(freight_cost):,.2f}"
+                    return Decimal(str(tc["total_transport_cost_inr"])), (
+                        f"fuel-indexed transport ({tc['number_of_trips']} trip(s), "
+                        f"diesel ₹{fuel_row.diesel_rate_per_liter:.2f}/L)"
                     )
-                    used_fuel_model = True
+            marketable_qtl = convert_tonnes_to_price_unit(marketable_tonnes, "quintal")
+            if marketable_qtl is None or marketable_qtl <= 0:
+                return Decimal("0.00"), "none"
+            freight = FinancialCropOptimizer.calculate_freight_cost(
+                Decimal(str(mandi_distance_km)), marketable_qtl
+            )
+            return Decimal(str(freight["total_freight_cost"])), (
+                f"freight model on {float(marketable_qtl):.2f} Q marketable"
+            )
 
-            if not used_fuel_model:
-                marketable_qtl = convert_tonnes_to_price_unit(marketable_tonnes, "quintal")
-                if marketable_qtl is not None and marketable_qtl > 0:
-                    freight = FinancialCropOptimizer.calculate_freight_cost(
-                        Decimal(str(mandi_distance_km)), marketable_qtl
-                    )
-                    freight_cost = Decimal(str(freight["total_freight_cost"]))
-                    selling_exp_dec += freight_cost
-                    selling_exp_notes.append(
-                        f"Post-harvest mandi freight ({mandi_distance_km} km on {float(marketable_qtl):.2f} Q marketable): ₹{float(freight_cost):,.2f}"
-                    )
+        if transport_in_cultivation:
+            assumptions.append(
+                f"Transportation (₹{cost_breakdown_by_cat['transportation']['total_cost_inr']:,.2f}) is already included "
+                "inside cultivation expenses and excluded from additional selling expenses to avoid double-counting."
+            )
+        elif mandi_distance_km is not None and total_prod_tonnes_dict is not None:
+            # Post-harvest freight strictly on marketable tonnes, only when transport wasn't in cultivation costs
+            marketable_tonnes = Decimal(str(total_prod_tonnes_dict["expected"])) * (mkt_pct / Decimal("100"))
+            freight_cost, freight_model = _post_harvest_freight_inr(marketable_tonnes)
+            if freight_cost > 0:
+                selling_exp_dec += freight_cost
+                selling_exp_notes.append(
+                    f"Post-harvest {freight_model} ({mandi_distance_km} km): ₹{float(freight_cost):,.2f}"
+                )
 
         cult_inv_dec = (
             Decimal(str(cost_res["total_investment_inr"]))
@@ -786,6 +859,7 @@ class FinancialDecisionService:
         profit_per_acre: Optional[Decimal] = None
         profit_per_ha: Optional[Decimal] = None
         roi_pct: Optional[Decimal] = None
+        roi_on_cultivation_inr: Optional[Decimal] = None
         break_even_price: Optional[Decimal] = None
         total_all_costs: Optional[Decimal] = None
 
@@ -796,8 +870,12 @@ class FinancialDecisionService:
             net_profit = _r2(expected_rev - total_all_costs)
             profit_per_acre = _r2(net_profit / resolved_acres)
             profit_per_ha = _r2(net_profit / resolved_ha)
+            # ROI is defined on TOTAL projected expenses (cultivation + selling)
+            # so it cannot be inflated by excluded cost categories.
+            if total_all_costs > Decimal("0"):
+                roi_pct = ((net_profit / total_all_costs) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
             if cult_inv_dec > Decimal("0"):
-                roi_pct = ((net_profit / cult_inv_dec) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+                roi_on_cultivation_inr = ((net_profit / cult_inv_dec) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
             if mkt_prod_expected > Decimal("0"):
                 break_even_price = _r2(total_all_costs / mkt_prod_expected)
 
@@ -824,9 +902,18 @@ class FinancialDecisionService:
                 mkt_qty = (conv_gross * (mkt_pct / Decimal("100"))).quantize(FOUR_PLACES, rounding=ROUND_HALF_UP)
                 s_price = Decimal(str(p_range[s_key]))
                 s_rev = _r2(mkt_qty * s_price)
-                s_cost = _r2(cult_inv_dec + selling_exp_dec)
+                # Freight is recomputed per scenario on that scenario's
+                # marketable tonnage so costs stay internally consistent.
+                s_marketable_tonnes = t_gross * (mkt_pct / Decimal("100"))
+                s_freight, _ = _post_harvest_freight_inr(s_marketable_tonnes)
+                s_cost = _r2(cult_inv_dec + additional_selling_dec + s_freight)
                 s_prof = _r2(s_rev - s_cost)
                 s_roi = (
+                    float(((s_prof / s_cost) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+                    if s_cost > Decimal("0")
+                    else None
+                )
+                s_roi_cult = (
                     float(((s_prof / cult_inv_dec) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
                     if cult_inv_dec > Decimal("0")
                     else None
@@ -839,6 +926,7 @@ class FinancialDecisionService:
                     "total_costs_inr": float(s_cost),
                     "net_profit_inr": float(s_prof),
                     "roi_percentage": s_roi,
+                    "roi_on_cultivation_investment_percentage": s_roi_cult,
                 }
             if valid_all:
                 scenarios_status = "available"
@@ -906,6 +994,12 @@ class FinancialDecisionService:
             "profit_per_acre_inr": float(profit_per_acre) if profit_per_acre is not None else None,
             "profit_per_hectare_inr": float(profit_per_ha) if profit_per_ha is not None else None,
             "roi_percentage": float(roi_pct) if roi_pct is not None else None,
+            "roi_on_cultivation_investment_percentage": (
+                float(roi_on_cultivation_inr) if roi_on_cultivation_inr is not None else None
+            ),
+            "cost_coverage_status": cost_coverage_status,
+            "cost_coverage": cost_coverage_detail,
+            "environmental_input_provenance": suit_res.get("input_provenance"),
             "break_even_price_per_unit": float(break_even_price) if break_even_price is not None else None,
             "scenarios_status": scenarios_status,
             "scenarios": scenarios_out,
@@ -947,6 +1041,15 @@ class FinancialDecisionService:
         temperature_c: Optional[float] = None,
         humidity_pct: Optional[float] = None,
         use_regional_soil_estimate: bool = False,
+        soil_data_quality: Optional[str] = None,
+        soil_source_label: Optional[str] = None,
+        soil_evidence_type: Optional[str] = None,
+        soil_observation_date: Optional[str] = None,
+        soil_retrieved_at: Optional[str] = None,
+        soil_geographic_scope: Optional[str] = None,
+        soil_confidence: Optional[str] = None,
+        soil_limitations: Optional[List[str]] = None,
+        field_provenance: Optional[Dict[str, str]] = None,
         farmer_costs_by_crop: Optional[Dict[str, List[Dict[str, Any]]]] = None,
         allow_scale_of_finance_estimates: bool = False,
         preferred_market: Optional[str] = None,
@@ -959,6 +1062,7 @@ class FinancialDecisionService:
         farmer_prices_by_crop: Optional[Dict[str, Dict[str, Any]]] = None,
         marketable_yield_pct: Optional[float] = None,
         additional_selling_cost_inr: float = 0.0,
+        additional_selling_costs_by_crop: Optional[Dict[str, float]] = None,
         allow_validated_forecast: bool = False,
         db: Optional[Session] = None,
     ) -> Dict[str, Any]:
@@ -967,8 +1071,19 @@ class FinancialDecisionService:
         from incomplete/excluded options. Never ranks incomplete data as valid financial winners.
         """
         target_crops = crops or [p.crop_name for p in agricultural_data_service.list_supported_crops()]
+        # Normalize + deduplicate case/whitespace variants of the same crop so a
+        # repeated name cannot be evaluated (and counted) twice.
+        _seen: set = set()
+        _deduped: List[str] = []
+        for _c in target_crops:
+            _key = (_c or "").strip().lower()
+            if _key and _key not in _seen:
+                _seen.add(_key)
+                _deduped.append(_c.strip())
+        target_crops = _deduped
         costs_map = {k.strip().lower(): v for k, v in (farmer_costs_by_crop or {}).items()}
         prices_map = {k.strip().lower(): v for k, v in (farmer_prices_by_crop or {}).items()}
+        selling_map = {k.strip().lower(): v for k, v in (additional_selling_costs_by_crop or {}).items()}
 
         complete_results: List[Dict[str, Any]] = []
         incomplete_results: List[Dict[str, Any]] = []
@@ -997,6 +1112,15 @@ class FinancialDecisionService:
                 temperature_c=temperature_c,
                 humidity_pct=humidity_pct,
                 use_regional_soil_estimate=use_regional_soil_estimate,
+                soil_data_quality=soil_data_quality,
+                soil_source_label=soil_source_label,
+                soil_evidence_type=soil_evidence_type,
+                soil_observation_date=soil_observation_date,
+                soil_retrieved_at=soil_retrieved_at,
+                soil_geographic_scope=soil_geographic_scope,
+                soil_confidence=soil_confidence,
+                soil_limitations=soil_limitations,
+                field_provenance=field_provenance,
                 farmer_costs=costs_map.get(c_key),
                 allow_scale_of_finance_estimates=allow_scale_of_finance_estimates,
                 preferred_market=preferred_market,
@@ -1004,7 +1128,10 @@ class FinancialDecisionService:
                 farmer_price_per_unit=p_override.get("price"),
                 farmer_price_unit=p_override.get("unit", "quintal"),
                 marketable_yield_pct=marketable_yield_pct,
-                additional_selling_cost_inr=additional_selling_cost_inr,
+                additional_selling_cost_inr=(
+                    selling_map.get(c_key, additional_selling_cost_inr)
+                    if selling_map else additional_selling_cost_inr
+                ),
                 allow_validated_forecast=allow_validated_forecast,
                 db=db,
             )
@@ -1026,7 +1153,7 @@ class FinancialDecisionService:
         recommended = None
         recommendation_note = "No crops had complete market price, yield, and cultivation cost data for reliable ranking."
         if complete_results:
-            reliable = [r for r in complete_results if r["confidence_level"] in ("HIGH", "MEDIUM")]
+            reliable = [r for r in complete_results if is_reliable_financial_projection(r)]
             top_profit = complete_results[0]
             if reliable:
                 chosen = reliable[0]
@@ -1059,8 +1186,12 @@ class FinancialDecisionService:
                     "confidence_level": top_profit["confidence_level"],
                 }
                 recommendation_note = (
-                    f"CAUTION: All complete options currently have LOW confidence; "
-                    f"{top_profit['crop_name']} ranks #1 purely on available inputs (₹{top_profit['expected_net_profit_inr']:,.2f}). "
+                    f"CAUTION: No complete option currently meets the reliability bar "
+                    f"(HIGH/MEDIUM confidence AND all cost categories accounted for); "
+                    f"{top_profit['crop_name']} ranks #1 purely on available inputs "
+                    f"(₹{top_profit['expected_net_profit_inr']:,.2f}, "
+                    f"{top_profit.get('cost_coverage_status', 'UNKNOWN_COSTS')}, "
+                    f"{top_profit['confidence_level']} confidence). "
                     "Supply verified soil/cost/price data before committing capital."
                 )
 
