@@ -47,6 +47,9 @@ class CropComparisonRequest(BaseModel):
     mandi_distance_km: Optional[float] = Field(default=None, ge=0.0, le=2000.0)
     marketable_yield_pct: Optional[float] = Field(default=None, gt=0.0, le=100.0)
     additional_selling_cost_inr: float = Field(default=0.0, ge=0.0, le=10000000.0)
+    # Optional per-crop selling expenses (INR); falls back to
+    # additional_selling_cost_inr when a crop has no entry.
+    additional_selling_costs_by_crop: Optional[Dict[str, float]] = None
     allow_validated_forecast: bool = False
 
     @model_validator(mode="after")
@@ -64,6 +67,7 @@ class FinancialScenarioItem(BaseModel):
     total_costs_inr: float
     net_profit_inr: float
     roi_percentage: Optional[float] = None
+    roi_on_cultivation_investment_percentage: Optional[float] = None
 
 
 class CropFinancialEvaluationSchema(BaseModel):
@@ -93,6 +97,10 @@ class CropFinancialEvaluationSchema(BaseModel):
     profit_per_acre_inr: Optional[float] = None
     profit_per_hectare_inr: Optional[float] = None
     roi_percentage: Optional[float] = None
+    roi_on_cultivation_investment_percentage: Optional[float] = None
+    cost_coverage_status: Optional[str] = None
+    cost_coverage: Optional[Dict[str, Any]] = None
+    environmental_input_provenance: Optional[Dict[str, Any]] = None
     break_even_price_per_unit: Optional[float] = None
     scenarios_status: str
     scenarios: Optional[Dict[str, FinancialScenarioItem]] = None

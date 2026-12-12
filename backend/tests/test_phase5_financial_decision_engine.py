@@ -126,8 +126,12 @@ def test_revenue_cost_no_double_counting_profit_roi_breakeven():
         assert res_a["break_even_price_per_unit"] == pytest.approx(
             res_a["total_costs_inr"] / res_a["marketable_production_in_price_unit"], abs=0.05
         )
-        expected_roi = (res_a["expected_net_profit_inr"] / res_a["cultivation_investment_inr"]) * 100.0
+        # ROI is defined on TOTAL projected expenses (cultivation + selling);
+        # the cultivation-investment-only variant is kept under an explicit name.
+        expected_roi = (res_a["expected_net_profit_inr"] / res_a["total_costs_inr"]) * 100.0
         assert res_a["roi_percentage"] == pytest.approx(expected_roi, abs=0.2)
+        expected_roi_cult = (res_a["expected_net_profit_inr"] / res_a["cultivation_investment_inr"]) * 100.0
+        assert res_a["roi_on_cultivation_investment_percentage"] == pytest.approx(expected_roi_cult, abs=0.2)
 
         # Case B: Transportation NOT in cultivation costs -> post-harvest freight IS added cleanly once
         costs_no_transport = [c for c in costs_with_transport if c["category"] != "transportation"]

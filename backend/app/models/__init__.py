@@ -38,6 +38,11 @@ from app.models.order import Order, OrderStatus
 from app.models.scheme import Scheme
 from app.models.notification import AlertType, Notification, NotificationSubscription
 from app.models.community import Comment, Post, PostLike
+from app.models.profit import (
+    FarmerCropOutcome,
+    ProfitPrediction,
+    RegionalCropIntention,
+)
 from app.models.payment import Payment, PaymentStatus
 
 __all__ = [
@@ -94,5 +99,8 @@ __all__ = [
     "PostLike",
     "Payment",
     "PaymentStatus",
+    "ProfitPrediction",
+    "FarmerCropOutcome",
+    "RegionalCropIntention",
 ]
 

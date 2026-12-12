@@ -8,6 +8,7 @@ Strictly avoids fabricating observations or presenting synthetic defaults as liv
 """
 
 from dataclasses import dataclass, field
+import copy
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -465,6 +466,7 @@ class AgriculturalDataService:
         soil_geographic_scope: Optional[str] = None,
         soil_confidence: Optional[str] = None,
         soil_limitations: Optional[List[str]] = None,
+        field_provenance: Optional[Dict[str, str]] = None,
         db: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """
@@ -473,6 +475,32 @@ class AgriculturalDataService:
         """
         norm_state = normalize_state_name(state) if state else "Kerala"
         norm_district = normalize_district_name(district) if district else "Palakkad"
+
+        # Per-session memoization: the financial pipeline resolves this context
+        # once per crop (suitability + yield), so identical parameter sets would
+        # otherwise repeat identical SHC/soil/weather queries within one request.
+        # Session.info is request-scoped, so entries can never leak across
+        # requests or outlive the session's unit of work.
+        _cache_key = None
+        if db is not None:
+            _cache_key = (
+                norm_state, norm_district, taluk, block, panchayat, village,
+                geo_id, plot_id, latitude, longitude, coordinate_source, season,
+                soil_type, soil_ph, nitrogen_kg_ha, phosphorus_kg_ha,
+                potassium_kg_ha, organic_carbon_pct, drainage,
+                irrigation_available, water_source, rainfall_mm,
+                temperature_c, humidity_pct, area_ha, area_acres,
+                farmer_profile_id, use_regional_soil_estimate,
+                allow_remote_soilgrids, soil_data_quality, soil_source_label,
+                soil_evidence_type, soil_observation_date, soil_retrieved_at,
+                soil_geographic_scope, soil_confidence,
+                tuple(sorted((soil_limitations or []))),
+                tuple(sorted((field_provenance or {}).items())),
+            )
+            _cache = db.info.setdefault("_env_ctx_cache", {})
+            _hit = _cache.get(_cache_key)
+            if _hit is not None:
+                return copy.deepcopy(_hit)
 
         resolved_area_ha: Optional[float] = None
         if area_ha is not None:
@@ -517,7 +545,13 @@ class AgriculturalDataService:
             "temperature_c", "humidity_pct", "season", "area_ha",
         ):
             if ctx[k] is not None:
-                if k in soil_field_keys and soil_data_quality:
+                # Caller-supplied per-field provenance (e.g. forwarded from an
+                # earlier resolution that already attributed SHC/survey/
+                # SoilGrids/weather evidence) always wins over the generic
+                # FARMER_PROVIDED default for explicitly passed values.
+                if field_provenance and k in field_provenance:
+                    ctx["provenance"][k] = field_provenance[k]
+                elif k in soil_field_keys and soil_data_quality:
                     ctx["provenance"][k] = (
                         f"{soil_data_quality}:{soil_source_label}"
                         if soil_source_label
@@ -710,6 +744,8 @@ class AgriculturalDataService:
                     ctx["humidity_pct"] = round(sum(hums) / len(hums), 1)
                     ctx["provenance"]["humidity_pct"] = f"{DataQuality.HISTORICAL.value}:weather_observations({len(hums)}d)"
 
+        if _cache_key is not None:
+            _cache[_cache_key] = copy.deepcopy(ctx)
         return ctx
 
     @staticmethod
