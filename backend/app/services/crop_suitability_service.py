@@ -490,6 +490,14 @@ class CropSuitabilityService:
                 "name": db_bench["suitability_rows"][0].source_reference or "Database CropSuitability Benchmark",
                 "url": "",
             })
+        soil_res = context.get("soil_resolution") or {}
+        if soil_res.get("status") == "AVAILABLE" and soil_res.get("source"):
+            ev_type = soil_res.get("evidence_type") or soil_res.get("data_quality") or "ESTIMATED"
+            evidence_sources.append({
+                "source_id": f"soil_{(soil_res.get('source_classification') or 'resolved').lower()}",
+                "name": f"[{ev_type}] {soil_res['source']}",
+                "url": "",
+            })
 
         explanation = (
             f"{profile.crop_name} scored {weighted_score}/100 ({self._classify_suitability(weighted_score)}) "

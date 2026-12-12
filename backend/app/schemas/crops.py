@@ -50,8 +50,8 @@ class CropSuitabilityResponse(BaseModel):
 
 class YieldEstimationRequest(BaseModel):
     crop_name: str = Field(..., min_length=1, max_length=100)
-    state: str = Field(default="Kerala", min_length=1, max_length=80)
-    district: str = Field(default="Palakkad", min_length=1, max_length=80)
+    state: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    district: Optional[str] = Field(default=None, min_length=1, max_length=80)
     taluk: Optional[str] = Field(default=None, max_length=80)
     season: Optional[str] = Field(default=None, max_length=40)
     soil_type: Optional[str] = Field(default=None, max_length=50)
@@ -69,7 +69,15 @@ class YieldEstimationRequest(BaseModel):
     area_ha: Optional[float] = Field(default=None, gt=0.0, le=10000.0)
     area_acres: Optional[float] = Field(default=None, gt=0.0, le=25000.0)
     farmer_profile_id: Optional[int] = Field(default=None, gt=0)
+    plot_id: Optional[int] = Field(default=None, gt=0)
+    block: Optional[str] = Field(default=None, max_length=80)
+    panchayat: Optional[str] = Field(default=None, max_length=80)
+    village: Optional[str] = Field(default=None, max_length=80)
+    geo_id: Optional[str] = Field(default=None, max_length=64)
+    latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
     use_regional_soil_estimate: bool = False
+    allow_remote_soilgrids: bool = False
 
 
 class YieldRangeSchema(BaseModel):
@@ -114,6 +122,7 @@ class YieldEstimationResponse(BaseModel):
     evidence_sources: List[EvidenceSourceSchema]
     missing_inputs: List[str]
     limiting_factors: List[str]
+    soil_provenance: Optional[Dict[str, Any]] = None
     explanation: str
     disclaimer: str
 
