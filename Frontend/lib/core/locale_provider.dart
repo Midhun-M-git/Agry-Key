@@ -23,7 +23,8 @@ class LocaleNotifier extends StateNotifier<Locale> {
 
       if (!_hasExplicitSelection) {
         _hasExplicitSelection = hasExplicit;
-        if (savedCode != null && (savedCode == 'en' || savedCode == 'ml')) {
+        if (savedCode != null &&
+            ['en', 'ml', 'ta', 'hi'].contains(savedCode)) {
           state = Locale(savedCode);
           L10n.setActiveLocale(savedCode);
           TTSService.setLanguage(savedCode);
@@ -36,7 +37,7 @@ class LocaleNotifier extends StateNotifier<Locale> {
 
   /// Sets the application locale immediately and persists the farmer's explicit choice.
   Future<void> setLocale(Locale newLocale, {bool isExplicit = true}) async {
-    if (newLocale.languageCode != 'en' && newLocale.languageCode != 'ml') {
+    if (!['en', 'ml', 'ta', 'hi'].contains(newLocale.languageCode)) {
       return;
     }
 

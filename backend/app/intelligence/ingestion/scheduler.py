@@ -73,12 +73,21 @@ class DataIngestionScheduler:
 
     def run_fuel_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
         resolved_path = csv_path or os.getenv("FUEL_PPAC_CSV_PATH")
-        if not resolved_path or not os.path.exists(resolved_path):
-            return {"status": "SKIPPED", "reason": "No PPAC fuel CSV path configured"}
         db = SessionLocal()
         try:
-            run = fuel_ingestor.ingest_from_csv(db, csv_path=resolved_path)
-            return {"status": run.status, "inserted": run.records_inserted}
+            if resolved_path and os.path.exists(resolved_path):
+                run = fuel_ingestor.ingest_from_csv(db, csv_path=resolved_path)
+                return {"status": run.status, "inserted": run.records_inserted, "source": "csv"}
+            # Live PPAC metro-city daily PDF fallback
+            from app.intelligence.ingestion.ppac_fuel_source import fetch_ppac_fuel_records
+            records = fetch_ppac_fuel_records()
+            if not records:
+                return {"status": "SKIPPED", "reason": "No PPAC fuel CSV path configured and live PPAC fetch returned no records"}
+            run = fuel_ingestor.ingest_records(db, records, job_name="ppac_fuel_pdf_ingestion")
+            return {"status": run.status, "inserted": run.records_inserted, "source": "ppac_pdf"}
+        except Exception as exc:
+            logger.warning(f"[DataIngestionScheduler] PPAC live fuel fetch failed: {exc}")
+            return {"status": "FAILED", "error": str(exc)}
         finally:
             db.close()
 

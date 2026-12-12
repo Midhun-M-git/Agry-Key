@@ -200,6 +200,10 @@ class FuelIngestor:
         seen_keys = set()
         eff_dates = []
 
+        # Normalize + dedupe-key all records first so existing keys can be
+        # bulk-fetched in one query instead of one SELECT per record.
+        normalized = []
+        pending_keys = []
         for raw in records:
             norm = self.adapter.parse_record(raw, started_at)
             diesel = norm["diesel_rate_per_liter"]
@@ -214,7 +218,6 @@ class FuelIngestor:
             ):
                 rejected += 1
                 continue
-
             dedupe_key = build_stable_dedupe_key(
                 norm["state"],
                 norm["district"],
@@ -224,23 +227,29 @@ class FuelIngestor:
             if dedupe_key in seen_keys:
                 skipped_dup += 1
                 continue
+            seen_keys.add(dedupe_key)
+            normalized.append((norm, dedupe_key))
+            pending_keys.append(dedupe_key)
 
-            exists = (
-                db.query(FuelPriceIndex.id)
-                .filter(FuelPriceIndex.dedupe_key == dedupe_key)
-                .first()
-            )
-            if exists:
+        existing_keys = set()
+        if pending_keys:
+            for (key,) in (
+                db.query(FuelPriceIndex.dedupe_key)
+                .filter(FuelPriceIndex.dedupe_key.in_(pending_keys))
+                .all()
+            ):
+                existing_keys.add(key)
+
+        for norm, dedupe_key in normalized:
+            if dedupe_key in existing_keys:
                 skipped_dup += 1
-                seen_keys.add(dedupe_key)
                 continue
-
             db.add(
                 FuelPriceIndex(
                     state=norm["state"],
                     district=norm["district"],
-                    diesel_rate_per_liter=diesel,
-                    petrol_rate_per_liter=petrol,
+                    diesel_rate_per_liter=norm["diesel_rate_per_liter"],
+                    petrol_rate_per_liter=norm["petrol_rate_per_liter"],
                     effective_date=norm["effective_date"],
                     official_source=norm["official_source"],
                     source_record_id=norm["source_record_id"],

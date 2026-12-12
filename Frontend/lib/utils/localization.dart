@@ -7,10 +7,18 @@ class L10n {
 
   static void setActiveLocale(String code) {
     _activeLocaleCode = code.toLowerCase();
-    if (_activeLocaleCode == 'ml') {
-      AppState.selectedLanguage = 'Malayalam';
-    } else {
-      AppState.selectedLanguage = 'English';
+    switch (_activeLocaleCode) {
+      case 'ml':
+        AppState.selectedLanguage = 'Malayalam';
+        break;
+      case 'ta':
+        AppState.selectedLanguage = 'Tamil';
+        break;
+      case 'hi':
+        AppState.selectedLanguage = 'Hindi';
+        break;
+      default:
+        AppState.selectedLanguage = 'English';
     }
   }
 
