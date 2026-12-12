@@ -243,7 +243,11 @@ def resolve_farmer_soil_with_provenance(
 
     eff_lat: Optional[float] = profile.latitude
     eff_lon: Optional[float] = profile.longitude
-    coord_source: Optional[str] = None
+    coord_source: Optional[str] = (
+        "FARMER_PROFILE"
+        if profile.latitude is not None and profile.longitude is not None
+        else None
+    )
     if plot_id is not None:
         plot = (
             db.query(AgriculturalPlot)
@@ -267,6 +271,7 @@ def resolve_farmer_soil_with_provenance(
             # inherit FarmerProfile coordinates as plot-specific context.
             eff_lat = None
             eff_lon = None
+            coord_source = None
 
     return soil_ingestor.resolve_soil_with_provenance(
         db,

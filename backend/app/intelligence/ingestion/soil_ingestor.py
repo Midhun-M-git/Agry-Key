@@ -609,10 +609,21 @@ class SoilIngestor:
         requested_plot_id = plot_id
         coord_plot_id: Optional[int] = None
         verified_plot_coords = False
+        ambiguous_plot_shcs = False
 
         # 0. Resolve coordinates strictly from verified plot geometry.
         #    An explicitly requested plot without coordinates never inherits
         #    FarmerProfile or district-centroid coordinates as plot-specific data.
+        #    Profile-inherited coordinates (marked via coordinate_source) must not
+        #    block resolution of the farmer's single coordinate-bearing plot;
+        #    explicitly caller-supplied coordinates always win.
+        profile_scoped_coords = str(eff_coord_source or "").strip().upper() in {
+            "FARMER_PROFILE",
+            "PROFILE_COORDINATES",
+            "FARMER_PROFILE_COORDINATES",
+            "PROFILE",
+        }
+        caller_coords_explicit = is_valid_coordinates(eff_lat, eff_lon) and not profile_scoped_coords
         if db is not None and farmer_profile_id is not None:
             if requested_plot_id is not None:
                 selected_plot = (
@@ -629,7 +640,7 @@ class SoilIngestor:
                     eff_coord_source = "PLOT_COORDINATES"
                     coord_plot_id = selected_plot.id
                     verified_plot_coords = True
-            elif not is_valid_coordinates(eff_lat, eff_lon):
+            elif not caller_coords_explicit:
                 plots = (
                     db.query(AgriculturalPlot)
                     .filter(AgriculturalPlot.farmer_profile_id == farmer_profile_id)
@@ -673,6 +684,10 @@ class SoilIngestor:
                 if geo_res.location.geo_type in ("VILLAGE", "GRAMA_PANCHAYAT", "MUNICIPALITY"):
                     locality_terms.update(_expand_locality_terms([geo_res.location.official_name]))
                     for node_raw in geographic_master_service._load_nodes(db):
+                        if str(
+                            geographic_master_service._get_field(node_raw, "verification_status") or ""
+                        ).strip().upper() != "VERIFIED":
+                            continue
                         gid = geographic_master_service._get_field(node_raw, "geo_id")
                         if gid == geo_res.location.geo_id:
                             aliases = geographic_master_service._get_field(node_raw, "aliases") or []
@@ -687,14 +702,22 @@ class SoilIngestor:
         # by the verified resolution) so it can neither anchor geographic
         # coverage nor authorize a soil-survey match.
         if resolved_geo_id:
-            nodes = geographic_master_service._load_nodes(db)
+            # Only explicitly VERIFIED records may corroborate or contradict a
+            # caller-supplied geo_id; NULL/blank/UNVERIFIED nodes are invisible
+            # to the entire resolution path.
+            nodes = [
+                n
+                for n in geographic_master_service._load_nodes(db)
+                if str(
+                    geographic_master_service._get_field(n, "verification_status") or ""
+                ).strip().upper()
+                == "VERIFIED"
+            ]
             by_id = {
                 geographic_master_service._get_field(n, "geo_id"): n for n in nodes
             }
             caller_raw = by_id.get(resolved_geo_id)
-            caller_verified = caller_raw is not None and str(
-                geographic_master_service._get_field(caller_raw, "verification_status") or ""
-            ).strip().upper() == "VERIFIED"
+            caller_verified = caller_raw is not None
             if not caller_verified:
                 resolved_geo_id = None
             elif (
@@ -710,34 +733,64 @@ class SoilIngestor:
                 caller_ids = {resolved_geo_id, *(c.geo_id for c in caller_chain)}
                 if resolved_geo_id not in resolved_ids and geo_res.location.geo_id not in caller_ids:
                     resolved_geo_id = geo_res.location.geo_id
+            else:
+                # No locality resolution corroborates the ID: the verified node's
+                # own recorded state/district must not contradict the request.
+                node_state = normalize_state_name(
+                    str(geographic_master_service._get_field(caller_raw, "state") or "")
+                )
+                node_district = normalize_district_name(
+                    str(geographic_master_service._get_field(caller_raw, "district") or "")
+                )
+                if (norm_state and node_state and node_state != norm_state) or (
+                    norm_dist and node_district and node_district != norm_dist
+                ):
+                    resolved_geo_id = None
 
         # Tier 1: Matching farm/plot Soil Health Card laboratory observation
         if db is not None and farmer_profile_id is not None:
             q = db.query(FarmerSoilHealthCard).filter(
                 FarmerSoilHealthCard.farmer_profile_id == farmer_profile_id
             )
-            shc: Optional[FarmerSoilHealthCard] = None
+            # Single query; plot eligibility is enforced in Python so SHC
+            # filtering stays bound to verified plot evidence.
+            cards = (
+                q.order_by(
+                    FarmerSoilHealthCard.issue_date.desc().nulls_last(),
+                    FarmerSoilHealthCard.id.desc(),
+                ).all()
+            )
             if requested_plot_id is not None:
                 # SHC filtering is bound to the explicitly requested plot only;
                 # coordinate-selected plots must never restrict or leak SHC across plots.
-                shc = (
-                    q.filter(FarmerSoilHealthCard.plot_id == requested_plot_id)
-                    .order_by(FarmerSoilHealthCard.issue_date.desc().nulls_last(), FarmerSoilHealthCard.id.desc())
-                    .first()
+                shc = next(
+                    (c for c in cards if c.plot_id == requested_plot_id), None
                 )
                 if shc is None:
                     # Only fall back to an unbound profile-level SHC; never cross-bind another plot's SHC
-                    shc = (
-                        q.filter(FarmerSoilHealthCard.plot_id.is_(None))
-                        .order_by(FarmerSoilHealthCard.issue_date.desc().nulls_last(), FarmerSoilHealthCard.id.desc())
-                        .first()
-                    )
+                    shc = next((c for c in cards if c.plot_id is None), None)
             else:
-                # No explicit plot: any owned SHC is eligible (most recent first),
-                # regardless of which plot supplies coordinates.
-                shc = q.order_by(
-                    FarmerSoilHealthCard.issue_date.desc().nulls_last(), FarmerSoilHealthCard.id.desc()
-                ).first()
+                # No explicit plot_id: a plot-bound SHC is eligible only when it
+                # cannot be confused with another plot's evidence. Cards bound to
+                # the coordinate-selected plot (or to a single unambiguous plot
+                # when no plot coordinates exist) may be used; cards spanning
+                # multiple plots are ambiguous and never arbitrarily selected.
+                bound_plot_ids = {c.plot_id for c in cards if c.plot_id is not None}
+                if coord_plot_id is not None:
+                    eligible_plot_ids = {coord_plot_id}
+                elif len(bound_plot_ids) == 1:
+                    eligible_plot_ids = set(bound_plot_ids)
+                else:
+                    eligible_plot_ids = set()
+                ambiguous_plot_shcs = bool(bound_plot_ids - eligible_plot_ids)
+                shc = next(
+                    (
+                        c
+                        for c in cards
+                        if c.plot_id is None or c.plot_id in eligible_plot_ids
+                    ),
+                    None,
+                )
 
             if shc is not None:
                 obs_date = shc.issue_date.date().isoformat() if shc.issue_date else None
@@ -857,6 +910,7 @@ class SoilIngestor:
                         "plot_id": coverage_plot_id,
                         "latitude": sg.latitude,
                         "longitude": sg.longitude,
+                        "coordinate_source": eff_coord_source,
                         "spatial_resolution": sg.spatial_resolution,
                         "depth_cm": sg.depth_cm,
                         "is_district_centroid": is_centroid,
@@ -880,6 +934,10 @@ class SoilIngestor:
         insufficient_limitations = [
             "No farm Soil Health Card, location-matched local soil survey, or plot-level spatial estimate is available.",
         ]
+        if ambiguous_plot_shcs:
+            insufficient_limitations.append(
+                "Soil Health Cards are bound to multiple farm plots; specify plot_id to select plot-specific evidence."
+            )
         if is_centroid and plot_requested:
             insufficient_limitations.append(
                 "Only district-centroid coordinates were present; withheld to avoid presenting district averages as plot-specific."

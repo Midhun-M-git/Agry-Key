@@ -284,14 +284,29 @@ def _resolve_authenticated_geography(
       coordinates.
     - Anonymous callers (``authorized_profile_id is None``) keep regional defaults.
     """
+
+    def _clean(value):
+        """Whitespace-only inputs normalize to None, consistently for all fields."""
+        if isinstance(value, str):
+            value = value.strip()
+            return value or None
+        return value
+
+    state, district, taluk, village = (
+        _clean(v) for v in (state, district, taluk, village)
+    )
+    block, panchayat, geo_id = (_clean(v) for v in (block, panchayat, geo_id))
+
     eff_state, eff_district = state, district
     eff_taluk, eff_village = taluk, village
     eff_block, eff_panchayat, eff_geo_id = block, panchayat, geo_id
     eff_lat, eff_lon = latitude, longitude
+    eff_coord_source: Optional[str] = None
     if authorized_profile_id is None:
         return (
             eff_state, eff_district, eff_taluk, eff_village,
             eff_lat, eff_lon, eff_block, eff_panchayat, eff_geo_id,
+            eff_coord_source,
         )
 
     prof = db.query(FarmerProfile).filter(FarmerProfile.id == authorized_profile_id).first()
@@ -299,6 +314,7 @@ def _resolve_authenticated_geography(
         return (
             eff_state, eff_district, eff_taluk, eff_village,
             eff_lat, eff_lon, eff_block, eff_panchayat, eff_geo_id,
+            eff_coord_source,
         )
 
     if _geo_value_conflicts(state, prof.state, normalize_state_name):
@@ -463,9 +479,14 @@ def _resolve_authenticated_geography(
             locality_diverged = True
     if plot_id is None and eff_lat is None and eff_lon is None and not locality_diverged:
         eff_lat, eff_lon = prof.latitude, prof.longitude
+        if eff_lat is not None and eff_lon is not None:
+            # Mark profile-derived coordinates so downstream resolution can
+            # prefer verified plot geometry over prefilled profile centroids.
+            eff_coord_source = "FARMER_PROFILE"
     return (
         eff_state, eff_district, eff_taluk, eff_village,
         eff_lat, eff_lon, eff_block, eff_panchayat, eff_geo_id,
+        eff_coord_source,
     )
 
 
@@ -549,6 +570,7 @@ def assess_crop_suitability(
         eff_block,
         eff_panchayat,
         eff_geo_id,
+        eff_coord_source,
     ) = _resolve_authenticated_geography(
         authorized_profile_id=authorized_profile_id,
         db=db,
@@ -593,6 +615,7 @@ def assess_crop_suitability(
         farmer_profile_id=authorized_profile_id,
         use_regional_soil_estimate=use_regional_soil_estimate,
         allow_remote_soilgrids=allow_remote_soilgrids,
+        coordinate_source=eff_coord_source,
         db=db,
     )
 
@@ -620,6 +643,7 @@ def estimate_crop_yield(
         eff_block,
         eff_panchayat,
         eff_geo_id,
+        eff_coord_source,
     ) = _resolve_authenticated_geography(
         authorized_profile_id=authorized_profile_id,
         db=db,
@@ -665,6 +689,7 @@ def estimate_crop_yield(
         farmer_profile_id=authorized_profile_id,
         use_regional_soil_estimate=req.use_regional_soil_estimate,
         allow_remote_soilgrids=req.allow_remote_soilgrids,
+        coordinate_source=eff_coord_source,
     )
 
 
