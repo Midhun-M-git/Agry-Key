@@ -19,7 +19,11 @@ import pytest
 from app.core.database import SessionLocal
 from app.main import app
 from app.models.economics import CultivationCostRecord, MarketPriceTrend
-from app.models.profit import RegionalCropIntention
+from app.models.profit import (
+    FarmerCropOutcome,
+    ProfitPrediction,
+    RegionalCropIntention,
+)
 from app.models.user import FarmerProfile, User, UserRole
 from app.routers.auth import create_access_token
 from app.services.cultivation_cost_service import COST_CATEGORIES
@@ -39,8 +43,15 @@ def _cleanup(db) -> None:
         user = db.query(User).filter(User.phone_number == phone).first()
         if user is not None:
             if user.profile is not None:
+                pid = user.profile.id
+                db.query(FarmerCropOutcome).filter(
+                    FarmerCropOutcome.farmer_profile_id == pid
+                ).delete(synchronize_session=False)
+                db.query(ProfitPrediction).filter(
+                    ProfitPrediction.farmer_profile_id == pid
+                ).delete(synchronize_session=False)
                 db.query(RegionalCropIntention).filter(
-                    RegionalCropIntention.farmer_profile_id == user.profile.id
+                    RegionalCropIntention.farmer_profile_id == pid
                 ).delete(synchronize_session=False)
             db.delete(user)
     db.commit()

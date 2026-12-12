@@ -48,7 +48,7 @@ class ProfitPrediction(Base):
     results_json: Mapped[str] = mapped_column(Text, nullable=False)
     recommended_crop_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="COMPLETED", index=True)
-    model_note: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    model_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

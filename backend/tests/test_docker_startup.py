@@ -105,7 +105,7 @@ def test_local_sqlite_development_migrates_and_launches_uvicorn_with_port(
         with engine.connect() as conn:
             ver = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
             geo_count = conn.execute(text("SELECT COUNT(*) FROM geographic_locations")).scalar()
-        assert ver == [("a1b2c3d4e5f6",)]
+        assert ver == [("b2c3d4e5f6a7",)]
         assert geo_count == 8
     finally:
         engine.dispose()
@@ -449,7 +449,7 @@ def test_real_postgres_competing_startup_threads_full_alembic_upgrade(
                 if reacquired:
                     v_conn.execute(text("SELECT pg_advisory_unlock(:lid)"), {"lid": lock_id})
                 v_conn.commit()
-            assert ver == [("a1b2c3d4e5f6",)]
+            assert ver == [("b2c3d4e5f6a7",)]
             assert geo_count == 8
             assert reacquired is True
         finally:
