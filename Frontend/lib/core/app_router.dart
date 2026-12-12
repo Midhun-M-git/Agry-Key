@@ -48,6 +48,7 @@ import '../screens/otp_screen.dart';
 import '../screens/payment_screen.dart';
 import '../screens/place_order_screen.dart';
 import '../screens/post_details_screen.dart';
+import '../screens/profit_intelligence_screen.dart';
 import '../screens/product_details_screen.dart';
 import '../screens/profile_screen.dart';
 import '../screens/profile_setup_screen.dart';
@@ -119,6 +120,7 @@ class AppRouter {
         GoRoute(path: '/create-post', name: 'create-post', builder: (_, __) => const CreatePostScreen()),
         GoRoute(path: '/post-details', name: 'post-details', builder: (_, state) => PostDetailsScreen(userName: state.uri.queryParameters['user'] ?? '', question: state.uri.queryParameters['question'] ?? '')),
         GoRoute(path: '/crop-advisory', name: 'crop-advisory', builder: (_, __) => const CropAdvisoryScreen()),
+        GoRoute(path: '/profit-intelligence', name: 'profit-intelligence', builder: (_, __) => const ProfitIntelligenceScreen()),
         GoRoute(path: '/crop-calendar', name: 'crop-calendar', builder: (_, __) => const CropCalendarScreen()),
         GoRoute(path: '/crop-details', name: 'crop-details', builder: (_, __) => const CropDetailsScreen()),
         GoRoute(path: '/blockchain-verify', name: 'blockchain-verify', builder: (_, __) => const BlockchainVerifyScreen()),

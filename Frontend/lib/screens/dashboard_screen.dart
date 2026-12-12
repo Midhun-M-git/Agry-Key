@@ -8,6 +8,7 @@ import 'location_setup_screen.dart';
 import 'all_services_screen.dart';
 import 'market_screen.dart';
 import 'crop_advisory_screen.dart';
+import 'profit_intelligence_screen.dart';
 import 'blockchain_verify_screen.dart';
 import 'soil_health_screen.dart';
 import 'schemes_screen.dart';
@@ -805,6 +806,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   child: actionCard(
                     Icons.grass,
                     l10n.dashboardActionCrop,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const ProfitIntelligenceScreen(),
+                      ),
+                    );
+                  },
+                  child: actionCard(
+                    Icons.payments,
+                    'Profit Intel',
                   ),
                 ),
                 GestureDetector(
