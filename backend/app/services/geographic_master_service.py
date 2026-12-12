@@ -383,7 +383,14 @@ class GeographicMasterService:
             "longitude": longitude,
             "admin_code": admin_code,
         }
-        nodes = self._load_nodes(db)
+        # Only explicitly VERIFIED records participate in resolution; an
+        # UNVERIFIED node can neither match nor appear in a verified child's
+        # parent chain (by_id is built from the same filtered set).
+        nodes = [
+            n
+            for n in self._load_nodes(db)
+            if str(self._get_field(n, "verification_status") or "").strip().upper() == "VERIFIED"
+        ]
         by_id = {self._get_field(n, "geo_id"): n for n in nodes}
 
         norm_state = normalize_geo_name(state)

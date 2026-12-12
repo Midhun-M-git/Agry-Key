@@ -26,6 +26,7 @@ from app.routers import (
     onboarding,
     orders,
     payment,
+    profit,
     schemes,
     services,
     soil,
@@ -161,6 +162,7 @@ app.include_router(decision.router, prefix=settings.API_V1_STR)
 app.include_router(financial.router, prefix=settings.API_V1_STR)
 app.include_router(data_quality.router, prefix=settings.API_V1_STR)
 app.include_router(model_routes.router, prefix=settings.API_V1_STR)
+app.include_router(profit.router, prefix=settings.API_V1_STR)
 
 # Backward-compatible alias mounts without /api/v1 prefix
 app.include_router(community.router)

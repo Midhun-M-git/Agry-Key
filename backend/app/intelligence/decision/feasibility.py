@@ -271,6 +271,14 @@ class CropFeasibilityEngine:
             area_ha=area_ha,
             farmer_profile_id=farm.farmer_profile_id,
             use_regional_soil_estimate=farm.use_regional_soil_estimate,
+            soil_data_quality=farm.soil_data_quality.value if farm.soil_data_quality else None,
+            soil_source_label=farm.soil_source,
+            soil_evidence_type=farm.soil_evidence_type,
+            soil_observation_date=farm.soil_observation_date,
+            soil_retrieved_at=farm.soil_retrieved_at,
+            soil_geographic_scope=farm.soil_geographic_scope,
+            soil_confidence=farm.soil_confidence,
+            soil_limitations=farm.soil_limitations,
             db=db,
         )
         # Re-resolve climate after DB weather context lookup if needed

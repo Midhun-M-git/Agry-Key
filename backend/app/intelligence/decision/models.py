@@ -500,6 +500,14 @@ class FarmProfileSpec(BaseModel):
     humidity_pct: Optional[float] = Field(default=None, ge=0.0, le=100.0)
     climate_observation_scope: Optional[ClimateObservationScope] = None
     use_regional_soil_estimate: bool = False
+    soil_data_quality: Optional[DataQuality] = None
+    soil_source: Optional[str] = None
+    soil_evidence_type: Optional[str] = None
+    soil_observation_date: Optional[str] = None
+    soil_retrieved_at: Optional[str] = None
+    soil_geographic_scope: Optional[str] = None
+    soil_confidence: Optional[str] = None
+    soil_limitations: Optional[List[str]] = None
 
 
 class ConstraintEvaluation(BaseModel):
