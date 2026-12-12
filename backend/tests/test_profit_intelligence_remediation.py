@@ -797,3 +797,106 @@ def test_outcome_crop_name_canonicalized(remed_actors):
     )
     assert res.status_code == 201, res.text
     assert res.json()["crop_name"] == "Paddy"
+
+
+# ================================================================ review follow-ups
+
+
+def test_no_reliable_crop_means_no_recommended_option():
+    """Every candidate PARTIAL_COSTS -> recommended_option must be None."""
+    db = SessionLocal()
+    try:
+        dist = f"RemNoRec-{uuid.uuid4().hex[:6]}"
+        _seed_market_rows(db, commodity="Banana", district=dist,
+                          prices=[(date.today(), 4000.0)])
+        res = financial_decision_service.compare_crops(
+            crops=["Banana"],
+            state="Kerala", district=dist, area_acres=1.0,
+            farmer_costs_by_crop={
+                "Banana": [{"category": "seeds_and_seedlings", "amount": 5000.0}],
+            },
+            db=db,
+        )
+        assert res["ranked_crops"], "crop should still be visible as complete-status"
+        assert all(c["cost_coverage_status"] == "PARTIAL_COSTS" for c in res["ranked_crops"])
+        assert res["recommended_option"] is None
+        assert "CAUTION" in res["recommendation_summary"]
+        assert "NOT a reliable recommendation" in res["recommendation_summary"]
+    finally:
+        db.close()
+
+
+def test_predicted_history_has_no_recommended_crop_when_all_partial(remed_actors):
+    """Persisted recommended_crop_name must be None when nothing is reliable."""
+    client = TestClient(app)
+    headers = _headers(remed_actors["token_a"])
+    res = client.post(
+        "/api/v1/profit/predict",
+        json=_predict_body(
+            crops=["Paddy"],
+            farmer_costs_by_crop={
+                "Paddy": [{"category": "seeds_and_seedlings", "amount": 5000.0}],
+            },
+        ),
+        headers=headers,
+    )
+    # Paddy may be incomplete (no market data) or partial-cost complete; in
+    # either case no reliable recommendation may be stored.
+    assert res.status_code == 200, res.text
+    body = res.json()
+    comparison = body.get("comparison") or {}
+    assert (comparison.get("recommended_option") or None) is None
+    hist = client.get("/api/v1/profit/predictions", headers=headers)
+    assert hist.status_code == 200
+    items = hist.json()["predictions"]
+    assert items, "expected at least one stored prediction"
+    assert items[0]["recommended_crop_name"] is None
+
+
+def test_missing_area_rejected_before_cost_classification():
+    """Unresolved totals cannot reach coverage classification: missing area
+    is rejected up front, and the CONFIRMED_ZERO branch additionally requires
+    an explicitly resolved zero total_cost_inr (defensive guard)."""
+    db = SessionLocal()
+    try:
+        dist = f"RemZero-{uuid.uuid4().hex[:6]}"
+        _seed_market_rows(db, commodity="Banana", district=dist,
+                          prices=[(date.today(), 4000.0)])
+        kw = _full_env_kwargs(dist)
+        kw["db"] = db
+        kw.pop("area_acres")
+        kw.pop("area_ha", None)
+        with pytest.raises(ValueError, match="Farm area"):
+            financial_decision_service.evaluate_crop_financials(
+                crop_name="Banana",
+                farmer_costs=[{"category": "seeds_and_seedlings", "amount": 5000.0}],
+                **kw,
+            )
+    finally:
+        db.close()
+
+
+def test_regional_supply_ilike_wildcards_are_literal():
+    """User-supplied % and _ must not broaden district matching."""
+    db = SessionLocal()
+    try:
+        _cleanup_supply(db)
+        ids = _make_farmers(db, "A", 5, "TestXDist")
+        _add_intentions(db, ids, district="TestXDist")
+
+        # 'Test_Dist' would match 'TestXDist' if '_' were a wildcard.
+        res = client.get("/api/v1/profit/regional-supply", params={"district": "Test_Dist"})
+        assert res.status_code == 200
+        assert all(c["crop_id"] != "arecanut" for c in res.json()["crops"])
+
+        # '%' would match every district if unescaped.
+        res_pct = client.get("/api/v1/profit/regional-supply", params={"district": "%"})
+        assert res_pct.status_code == 200
+        assert all(c["crop_id"] != "arecanut" for c in res_pct.json()["crops"])
+
+        # Literal match still works.
+        res_ok = client.get("/api/v1/profit/regional-supply", params={"district": "TestXDist"})
+        assert any(c["crop_id"] == "arecanut" for c in res_ok.json()["crops"])
+    finally:
+        _cleanup_supply(db)
+        db.close()

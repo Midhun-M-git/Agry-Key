@@ -721,10 +721,22 @@ class FinancialDecisionService:
                 cost_coverage_detail["unknown_categories"].append(_row["category"])
             elif _st == "NOT_APPLICABLE":
                 cost_coverage_detail["not_applicable_categories"] += 1
-            elif _st == "FARMER_PROVIDED" and (_row.get("total_cost_inr") or 0) == 0:
+            elif (
+                _st == "FARMER_PROVIDED"
+                and _row.get("total_cost_inr") is not None
+                and _row["total_cost_inr"] == 0
+            ):
                 cost_coverage_detail["confirmed_zero_categories"] += 1
-            else:
+            elif (
+                _row.get("total_cost_inr") is not None
+                or _row.get("cost_per_acre_inr") is not None
+                or _row.get("cost_per_hectare_inr") is not None
+            ):
                 cost_coverage_detail["valued_categories"] += 1
+            else:
+                # A non-MISSING row with no resolved value at all (e.g. area
+                # could not be resolved) is UNKNOWN, not a verified value.
+                cost_coverage_detail["unknown_categories"].append(_row["category"])
         _accounted = (
             cost_coverage_detail["valued_categories"]
             + cost_coverage_detail["confirmed_zero_categories"]
@@ -1177,21 +1189,18 @@ class FinancialDecisionService:
                         f"suitability {chosen['suitability_score']}/100 ({chosen['suitability_grade']}), and {chosen['confidence_level']} confidence."
                     )
             else:
-                recommended = {
-                    "crop_name": top_profit["crop_name"],
-                    "financial_rank": top_profit["financial_rank"],
-                    "expected_net_profit_inr": top_profit["expected_net_profit_inr"],
-                    "roi_percentage": top_profit["roi_percentage"],
-                    "suitability_score": top_profit["suitability_score"],
-                    "confidence_level": top_profit["confidence_level"],
-                }
+                # No reliable projection exists: never promote an unreliable
+                # crop as "the recommendation". The best-available figure stays
+                # visible via ranking/partial estimates and the caution note.
+                recommended = None
                 recommendation_note = (
-                    f"CAUTION: No complete option currently meets the reliability bar "
-                    f"(HIGH/MEDIUM confidence AND all cost categories accounted for); "
+                    "CAUTION: No complete option currently meets the reliability bar "
+                    "(HIGH/MEDIUM confidence AND all cost categories accounted for); "
                     f"{top_profit['crop_name']} ranks #1 purely on available inputs "
                     f"(₹{top_profit['expected_net_profit_inr']:,.2f}, "
                     f"{top_profit.get('cost_coverage_status', 'UNKNOWN_COSTS')}, "
-                    f"{top_profit['confidence_level']} confidence). "
+                    f"{top_profit['confidence_level']} confidence) but is NOT a "
+                    "reliable recommendation. "
                     "Supply verified soil/cost/price data before committing capital."
                 )
 

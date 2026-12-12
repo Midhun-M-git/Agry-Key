@@ -405,10 +405,64 @@ class _ProfitIntelligenceScreenState
     );
   }
 
+  /// Mirrors the backend reliability bar: COMPLETE_COSTS coverage plus
+  /// HIGH/MEDIUM confidence. Anything else is a directional partial estimate
+  /// and must never be presented as a reliable winner.
+  static bool _isReliableProjection(Map<String, dynamic> item) {
+    return item['cost_coverage_status'] == 'COMPLETE_COSTS' &&
+        const {'HIGH', 'MEDIUM'}.contains(item['confidence_level']);
+  }
+
+  Widget _partialEstimateCard(Map<String, dynamic> item, Map<String, dynamic>? meta) {
+    final unknown = (meta?['unknown_cost_categories'] as List<dynamic>? ?? const [])
+        .whereType<String>()
+        .toList();
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      color: Colors.orange.shade50,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${item['crop_name'] ?? 'Crop'} — directional estimate only',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              meta?['caveat'] as String? ??
+                  'Incomplete cost evidence — profit excludes unverified cost categories.',
+              style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
+            ),
+            if (unknown.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'Missing cost categories: ${unknown.join(', ')}',
+                  style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
+                ),
+              ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                Text('Net profit (partial): ${_inr((item['expected_net_profit_inr'] as num?)?.toDouble())}'),
+                Text('ROI: ${_pct((item['roi_percentage'] as num?)?.toDouble())}'),
+                Text('Confidence: ${item['confidence_level'] ?? 'N/A'}'),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildResult(Map<String, dynamic> res) {
     final comparison = res['comparison'] as Map<String, dynamic>? ?? {};
     final recs = res['recommendations'] as Map<String, dynamic>? ?? {};
-    final ranked = (comparison['ranked_crops'] as List<dynamic>? ?? const [])
+    final rankedAll = (comparison['ranked_crops'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
         .toList();
     final incomplete =
@@ -418,6 +472,18 @@ class _ProfitIntelligenceScreenState
         (recs['not_recommended'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
             .toList();
+
+    // Reliable projections always render above partial estimates, regardless
+    // of raw profit ordering, so an understated-cost crop can never visually
+    // outrank a verified one.
+    final partialMetaByName = <String, Map<String, dynamic>>{};
+    for (final p in (recs['partial_estimates'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()) {
+      final name = (p['crop_name'] as String? ?? '').toLowerCase();
+      if (name.isNotEmpty) partialMetaByName[name] = p;
+    }
+    final reliable = rankedAll.where(_isReliableProjection).toList();
+    final partial = rankedAll.where((i) => !_isReliableProjection(i)).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -430,18 +496,43 @@ class _ProfitIntelligenceScreenState
             child: Text(recs['budget_note'] as String,
                 style: const TextStyle(color: Colors.orange)),
           ),
+        if ((recs['note'] as String?) != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(recs['note'] as String,
+                style: TextStyle(fontSize: 13, color: Colors.orange.shade800)),
+          ),
         if ((comparison['recommendation_summary'] as String?) != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(comparison['recommendation_summary'] as String,
                 style: TextStyle(fontSize: 13, color: Colors.grey.shade800)),
           ),
-        _sectionTitle('Ranked Crops (${ranked.length} complete)'),
-        if (ranked.isEmpty)
+        _sectionTitle('Ranked Crops (${reliable.length} reliable)'),
+        if (reliable.isEmpty && partial.isEmpty)
           const Text('No crop had complete price, yield, and cost evidence.'),
-        ...ranked.asMap().entries.map(
+        if (reliable.isEmpty && partial.isNotEmpty)
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text(
+              'No crop met the reliability bar (all cost categories accounted '
+              'for + HIGH/MEDIUM confidence). Figures below are directional '
+              'estimates only — not reliable profit predictions.',
+              style: TextStyle(fontSize: 13, color: Colors.orange),
+            ),
+          ),
+        ...reliable.asMap().entries.map(
               (e) => _rankedCropCard(e.value, e.key + 1),
             ),
+        if (partial.isNotEmpty) ...[
+          _sectionTitle('Partial Estimates — Directional Only (${partial.length})'),
+          ...partial.map(
+            (p) => _partialEstimateCard(
+              p,
+              partialMetaByName[(p['crop_name'] as String? ?? '').toLowerCase()],
+            ),
+          ),
+        ],
         if (incomplete > 0)
           Padding(
             padding: const EdgeInsets.only(top: 8),

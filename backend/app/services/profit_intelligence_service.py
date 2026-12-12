@@ -789,10 +789,19 @@ class ProfitIntelligenceService:
         buckets. Individual farmer intentions are never returned.
         """
         q = db.query(RegionalCropIntention)
+        # Escape LIKE wildcards so user input cannot broaden matching beyond
+        # the literal district/state the caller asked for.
+        def _like_literal(value: str) -> str:
+            return value.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
         if district:
-            q = q.filter(RegionalCropIntention.district.ilike(district.strip()))
+            q = q.filter(
+                RegionalCropIntention.district.ilike(_like_literal(district), escape="\\")
+            )
         if state:
-            q = q.filter(RegionalCropIntention.state.ilike(state.strip()))
+            q = q.filter(
+                RegionalCropIntention.state.ilike(_like_literal(state), escape="\\")
+            )
         if season:
             q = q.filter(RegionalCropIntention.season == season.strip())
         rows = q.all()
