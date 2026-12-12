@@ -29,6 +29,78 @@ class DecisionService {
     return FarmOnboardingResult.fromJson(json);
   }
 
+  /// Validates a polygon boundary on the backend and returns canonical WGS84 geodesic measurements.
+  Future<PlotBoundaryMeasurementDto> validatePlotBoundary({
+    required List<Map<String, double>> vertices,
+    String measurementMethod = 'MANUAL_MAP',
+  }) async {
+    final json = await ApiService.requestJson(
+      method: 'POST',
+      endpoint: '/api/v1/onboarding/plots/validate',
+      body: {
+        'vertices': vertices,
+        'measurement_method': measurementMethod,
+      },
+      timeout: ApiService.defaultTimeout,
+    );
+    return PlotBoundaryMeasurementDto.fromJson(json);
+  }
+
+  /// Saves or updates a mapped plot boundary without disturbing other farm units.
+  Future<Plot> saveMappedPlot({
+    int? plotId,
+    required String plotName,
+    String? soilType,
+    String? waterSource,
+    required List<Map<String, double>> vertices,
+    String measurementMethod = 'MANUAL_MAP',
+    String? measurementSource,
+    Map<String, dynamic>? gpsAccuracyMetadata,
+    required bool farmerConfirmed,
+  }) async {
+    final body = <String, dynamic>{
+      if (plotId != null) 'plot_id': plotId,
+      'plot_name': plotName,
+      if (soilType != null && soilType.trim().isNotEmpty) 'soil_type': soilType.trim(),
+      if (waterSource != null && waterSource.trim().isNotEmpty) 'water_source': waterSource.trim(),
+      'vertices': vertices,
+      'measurement_method': measurementMethod,
+      if (measurementSource != null) 'measurement_source': measurementSource,
+      if (gpsAccuracyMetadata != null) 'gps_accuracy_metadata': gpsAccuracyMetadata,
+      'farmer_confirmed': farmerConfirmed,
+    };
+    final json = await ApiService.requestJson(
+      method: plotId != null ? 'PUT' : 'POST',
+      endpoint: plotId != null
+          ? '/api/v1/onboarding/plots/$plotId/boundary'
+          : '/api/v1/onboarding/plots/mapped',
+      body: body,
+      timeout: ApiService.defaultTimeout,
+    );
+    return Plot.fromJson(json);
+  }
+
+  /// Fetches a single saved plot with its boundary polygon and measurement provenance.
+  Future<Plot> getPlotBoundary(int plotId) async {
+    final json = await ApiService.requestJson(
+      method: 'GET',
+      endpoint: '/api/v1/onboarding/plots/$plotId/boundary',
+      timeout: ApiService.defaultTimeout,
+    );
+    return Plot.fromJson(json);
+  }
+
+  /// Recalculates area/perimeter from the saved boundary geometry on the backend.
+  Future<Plot> recalculatePlotBoundary(int plotId, {bool persist = true}) async {
+    final json = await ApiService.requestJson(
+      method: 'POST',
+      endpoint: '/api/v1/onboarding/plots/$plotId/recalculate',
+      body: {'persist': persist},
+      timeout: ApiService.defaultTimeout,
+    );
+    return Plot.fromJson(json);
+  }
+
   /// Submits a validated decision-planning request using the 30-second solver timeout.
   /// HTTP 200 domain outcomes (`INFEASIBLE`, `INSUFFICIENT_DATA`, `SOLVER_ERROR`) are returned normally.
   Future<DecisionPlanResponse> createDecisionPlan(DecisionPlanRequest request) async {

@@ -250,6 +250,16 @@ def resolve_location_agricultural_context(
     resolved_district = normalize_district_name(district) if district else ""
     nearest_km: Optional[float] = None
 
+    if (not is_valid_coordinates(latitude, longitude)) and farmer_profile is not None:
+        for plot in list(getattr(farmer_profile, "plots", None) or []):
+            plat = getattr(plot, "latitude", None)
+            plon = getattr(plot, "longitude", None)
+            if is_valid_coordinates(plat, plon):
+                latitude = plat
+                longitude = plon
+                location_source = getattr(plot, "measurement_source", None) or "MAPPED_PLOT_CENTROID"
+                break
+
     geo_resolution = geographic_master_service.resolve_location(
         db,
         locality_name=village or sub_district,

@@ -1,24 +1,64 @@
 from datetime import datetime
 import math
-from typing import Dict, List, Optional, Union
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Any, Dict, List, Optional, Union
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class BoundaryVertexInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    latitude: float = Field(..., ge=-90.0, le=90.0)
+    longitude: float = Field(..., ge=-180.0, le=180.0)
+
+
+class GpsAccuracyMetadataSchema(BaseModel):
+    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
+
+    mean_accuracy_m: Optional[float] = Field(default=None, ge=0.0, le=10000.0)
+    max_accuracy_m: Optional[float] = Field(default=None, ge=0.0, le=10000.0)
+    min_accuracy_m: Optional[float] = Field(default=None, ge=0.0, le=10000.0)
+    recorded_point_count: Optional[int] = Field(default=None, ge=0, le=100000)
+    filtered_point_count: Optional[int] = Field(default=None, ge=0, le=100000)
+    sampling_interval_seconds: Optional[float] = Field(default=None, ge=0.0, le=3600.0)
+    min_distance_filter_m: Optional[float] = Field(default=None, ge=0.0, le=1000.0)
+    notes: Optional[str] = Field(default=None, max_length=255)
 
 
 class PlotInputSchema(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     plot_name: str = Field(default="Main Plot", min_length=1, max_length=50)
-    acreage: float = Field(..., gt=0.0, le=25000.0)
+    acreage: Optional[float] = Field(default=None, gt=0.0, le=25000.0)
     soil_type: str = Field(..., min_length=1, max_length=50)  # Red, Black, Loamy, Alluvial
     water_source: str = Field(..., min_length=1, max_length=50)  # Borewell, Canal, Rainfed
     crops_currently_grown: List[str] = []
+    latitude: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    longitude: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
+    boundary_geojson: Optional[Dict[str, Any]] = None
+    vertices: Optional[List[BoundaryVertexInput]] = Field(default=None, max_length=2000)
+    measurement_method: Optional[str] = Field(default=None, max_length=32)
+    measurement_source: Optional[str] = Field(default=None, max_length=64)
+    measured_at: Optional[datetime] = None
+    gps_accuracy_metadata: Optional[GpsAccuracyMetadataSchema] = None
+    farmer_confirmed: bool = False
 
     @field_validator("acreage")
     @classmethod
-    def ensure_finite_positive_acreage(cls, value: float) -> float:
-        if not math.isfinite(value) or value <= 0.0:
+    def ensure_finite_positive_acreage(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and (not math.isfinite(value) or value <= 0.0):
             raise ValueError("acreage must be a finite positive number.")
         return value
+
+    @model_validator(mode="after")
+    def validate_area_or_confirmed_boundary(self) -> "PlotInputSchema":
+        has_boundary = self.boundary_geojson is not None or (
+            self.vertices is not None and len(self.vertices) > 0
+        )
+        if self.acreage is None and not (has_boundary and self.farmer_confirmed):
+            raise ValueError(
+                "acreage is required unless a confirmed mapped boundary (boundary_geojson or vertices with farmer_confirmed=true) is provided."
+            )
+        return self
 
 
 class LivestockInputSchema(BaseModel):
@@ -65,10 +105,84 @@ class SavedPlotResponse(BaseModel):
     plot_name: str
     acreage: Optional[float] = None
     area_ha: Optional[float] = None
+    area_sq_m: Optional[float] = None
+    area_cents: Optional[float] = None
+    perimeter_m: Optional[float] = None
     soil_type: Optional[str] = None
     water_source: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    boundary_geojson: Optional[Dict[str, Any]] = None
+    measurement_method: Optional[str] = None
+    measurement_source: Optional[str] = None
+    measured_at: Optional[datetime] = None
+    gps_accuracy_metadata: Optional[Dict[str, Any]] = None
+    calculation_version: Optional[str] = None
+    farmer_confirmed: bool = False
+    farmer_confirmed_at: Optional[datetime] = None
+    geo_id: Optional[str] = None
+    official_survey_verified: bool = False
+
+
+class PlotBoundaryValidateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    vertices: Optional[List[BoundaryVertexInput]] = Field(default=None, max_length=2000)
+    boundary_geojson: Optional[Dict[str, Any]] = None
+    measurement_method: str = Field(default="MANUAL_MAP", max_length=32)
+
+    @model_validator(mode="after")
+    def validate_single_geometry_source(self) -> "PlotBoundaryValidateRequest":
+        if self.vertices is None and self.boundary_geojson is None:
+            raise ValueError("Either 'vertices' or 'boundary_geojson' is required.")
+        if self.vertices is not None and self.boundary_geojson is not None:
+            raise ValueError("Provide either 'vertices' or 'boundary_geojson', not both.")
+        return self
+
+
+class PlotBoundaryValidateResponse(BaseModel):
+    valid: bool = True
+    area_sq_m: float
+    area_acres: float
+    area_cents: float
+    area_ha: float
+    perimeter_m: float
+    centroid_lat: float
+    centroid_lon: float
+    vertex_count: int
+    boundary_geojson: Dict[str, Any]
+    calculation_version: str
+
+
+class PlotBoundarySaveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    plot_id: Optional[int] = Field(default=None, gt=0)
+    plot_name: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    soil_type: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    water_source: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    vertices: Optional[List[BoundaryVertexInput]] = Field(default=None, max_length=2000)
+    boundary_geojson: Optional[Dict[str, Any]] = None
+    measurement_method: str = Field(default="MANUAL_MAP", max_length=32)
+    measurement_source: Optional[str] = Field(default=None, max_length=64)
+    measured_at: Optional[datetime] = None
+    gps_accuracy_metadata: Optional[GpsAccuracyMetadataSchema] = None
+    farmer_confirmed: bool = False
+    client_request_id: Optional[str] = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def validate_geometry_input(self) -> "PlotBoundarySaveRequest":
+        if self.vertices is None and self.boundary_geojson is None:
+            raise ValueError("Either 'vertices' or 'boundary_geojson' is required.")
+        if self.vertices is not None and self.boundary_geojson is not None:
+            raise ValueError("Provide either 'vertices' or 'boundary_geojson', not both.")
+        return self
+
+
+class PlotBoundaryRecalculateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    persist: bool = True
 
 
 class SavedSoilHealthSummary(BaseModel):

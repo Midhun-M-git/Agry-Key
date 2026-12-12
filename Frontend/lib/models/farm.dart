@@ -3,10 +3,23 @@ class Plot {
   final String plotName;
   final double? acreage;
   final double? areaHa;
+  final double? areaSqM;
+  final double? areaCents;
+  final double? perimeterM;
   final String? soilType;
   final String? waterSource;
   final double? latitude;
   final double? longitude;
+  final Map<String, dynamic>? boundaryGeoJson;
+  final String? measurementMethod;
+  final String? measurementSource;
+  final DateTime? measuredAt;
+  final Map<String, dynamic>? gpsAccuracyMetadata;
+  final String? calculationVersion;
+  final bool farmerConfirmed;
+  final DateTime? farmerConfirmedAt;
+  final String? geoId;
+  final bool officialSurveyVerified;
   final List<String> cropsCurrentlyGrown;
 
   Plot({
@@ -14,23 +27,62 @@ class Plot {
     required this.plotName,
     this.acreage,
     this.areaHa,
+    this.areaSqM,
+    this.areaCents,
+    this.perimeterM,
     this.soilType,
     this.waterSource,
     this.latitude,
     this.longitude,
+    this.boundaryGeoJson,
+    this.measurementMethod,
+    this.measurementSource,
+    this.measuredAt,
+    this.gpsAccuracyMetadata,
+    this.calculationVersion,
+    this.farmerConfirmed = false,
+    this.farmerConfirmedAt,
+    this.geoId,
+    this.officialSurveyVerified = false,
     this.cropsCurrentlyGrown = const [],
   });
 
   factory Plot.fromJson(Map<String, dynamic> json) {
+    final rawBoundary = json['boundary_geojson'];
+    final rawGpsMeta = json['gps_accuracy_metadata'];
+    final rawMeasuredAt = json['measured_at']?.toString();
+    final rawConfirmedAt = json['farmer_confirmed_at']?.toString();
     return Plot(
       id: (json['id'] as num?)?.toInt(),
       plotName: json['plot_name'] as String? ?? 'Main Plot',
       acreage: (json['acreage'] as num?)?.toDouble(),
       areaHa: (json['area_ha'] as num?)?.toDouble(),
+      areaSqM: (json['area_sq_m'] as num?)?.toDouble(),
+      areaCents: (json['area_cents'] as num?)?.toDouble(),
+      perimeterM: (json['perimeter_m'] as num?)?.toDouble(),
       soilType: json['soil_type'] as String?,
       waterSource: json['water_source'] as String?,
       latitude: (json['latitude'] as num?)?.toDouble(),
       longitude: (json['longitude'] as num?)?.toDouble(),
+      boundaryGeoJson: rawBoundary is Map
+          ? Map<String, dynamic>.from(rawBoundary)
+          : null,
+      measurementMethod: json['measurement_method'] as String?,
+      measurementSource: json['measurement_source'] as String?,
+      measuredAt: rawMeasuredAt != null && rawMeasuredAt.isNotEmpty
+          ? DateTime.tryParse(rawMeasuredAt)
+          : null,
+      gpsAccuracyMetadata: rawGpsMeta is Map
+          ? Map<String, dynamic>.from(rawGpsMeta)
+          : null,
+      calculationVersion: json['calculation_version'] as String?,
+      farmerConfirmed: json['farmer_confirmed'] as bool? ?? false,
+      farmerConfirmedAt: rawConfirmedAt != null && rawConfirmedAt.isNotEmpty
+          ? DateTime.tryParse(rawConfirmedAt)
+          : null,
+      geoId: json['geo_id'] as String?,
+      officialSurveyVerified:
+          json['official_survey_verified'] as bool? ?? false,
       cropsCurrentlyGrown: (json['crops_currently_grown'] as List<dynamic>?)
               ?.map((e) => e.toString())
               .toList() ??
@@ -44,10 +96,26 @@ class Plot {
       'plot_name': plotName,
       if (acreage != null) 'acreage': acreage,
       if (areaHa != null) 'area_ha': areaHa,
+      if (areaSqM != null) 'area_sq_m': areaSqM,
+      if (areaCents != null) 'area_cents': areaCents,
+      if (perimeterM != null) 'perimeter_m': perimeterM,
       if (soilType != null) 'soil_type': soilType,
       if (waterSource != null) 'water_source': waterSource,
       if (latitude != null) 'latitude': latitude,
       if (longitude != null) 'longitude': longitude,
+      if (boundaryGeoJson != null) 'boundary_geojson': boundaryGeoJson,
+      if (measurementMethod != null) 'measurement_method': measurementMethod,
+      if (measurementSource != null) 'measurement_source': measurementSource,
+      if (measuredAt != null) 'measured_at': measuredAt!.toIso8601String(),
+      if (gpsAccuracyMetadata != null)
+        'gps_accuracy_metadata': gpsAccuracyMetadata,
+      if (calculationVersion != null)
+        'calculation_version': calculationVersion,
+      'farmer_confirmed': farmerConfirmed,
+      if (farmerConfirmedAt != null)
+        'farmer_confirmed_at': farmerConfirmedAt!.toIso8601String(),
+      if (geoId != null) 'geo_id': geoId,
+      'official_survey_verified': officialSurveyVerified,
       'crops_currently_grown': cropsCurrentlyGrown,
     };
   }
@@ -56,11 +124,68 @@ class Plot {
   Map<String, dynamic> toOnboardingJson() {
     return {
       'plot_name': plotName,
-      'acreage': acreage,
+      if (acreage != null) 'acreage': acreage,
       'soil_type': soilType ?? '',
       'water_source': waterSource ?? '',
       'crops_currently_grown': cropsCurrentlyGrown,
+      if (latitude != null) 'latitude': latitude,
+      if (longitude != null) 'longitude': longitude,
+      if (boundaryGeoJson != null) 'boundary_geojson': boundaryGeoJson,
+      if (measurementMethod != null) 'measurement_method': measurementMethod,
+      if (measurementSource != null) 'measurement_source': measurementSource,
+      if (measuredAt != null) 'measured_at': measuredAt!.toIso8601String(),
+      if (gpsAccuracyMetadata != null)
+        'gps_accuracy_metadata': gpsAccuracyMetadata,
+      if (boundaryGeoJson != null) 'farmer_confirmed': farmerConfirmed,
     };
+  }
+}
+
+class PlotBoundaryMeasurementDto {
+  final bool valid;
+  final double areaSqM;
+  final double areaAcres;
+  final double areaCents;
+  final double areaHa;
+  final double perimeterM;
+  final double centroidLat;
+  final double centroidLon;
+  final int vertexCount;
+  final Map<String, dynamic> boundaryGeoJson;
+  final String calculationVersion;
+
+  const PlotBoundaryMeasurementDto({
+    required this.valid,
+    required this.areaSqM,
+    required this.areaAcres,
+    required this.areaCents,
+    required this.areaHa,
+    required this.perimeterM,
+    required this.centroidLat,
+    required this.centroidLon,
+    required this.vertexCount,
+    required this.boundaryGeoJson,
+    required this.calculationVersion,
+  });
+
+  factory PlotBoundaryMeasurementDto.fromJson(Map<String, dynamic> json) {
+    final rawBoundary = json['boundary_geojson'];
+    return PlotBoundaryMeasurementDto(
+      valid: json['valid'] as bool? ?? true,
+      areaSqM: (json['area_sq_m'] as num).toDouble(),
+      areaAcres: (json['area_acres'] as num).toDouble(),
+      areaCents: (json['area_cents'] as num).toDouble(),
+      areaHa: (json['area_ha'] as num).toDouble(),
+      perimeterM: (json['perimeter_m'] as num).toDouble(),
+      centroidLat: (json['centroid_lat'] as num).toDouble(),
+      centroidLon: (json['centroid_lon'] as num).toDouble(),
+      vertexCount: (json['vertex_count'] as num).toInt(),
+      boundaryGeoJson: rawBoundary is Map
+          ? Map<String, dynamic>.from(rawBoundary)
+          : const {},
+      calculationVersion:
+          json['calculation_version'] as String? ?? 'wgs84-geodesic-v1.0',
+    );
   }
 }
 

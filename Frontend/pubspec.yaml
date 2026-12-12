@@ -45,6 +45,8 @@ dependencies:
   # In-App APK Download & Package Installation
   path_provider: ^2.1.5
   open_filex: ^4.7.0
+  flutter_map: ^8.3.2
+  latlong2: ^0.10.1
 
 dev_dependencies:
   flutter_test:
