@@ -50,6 +50,7 @@ def test_scheduler_source_isolation_and_ist_timezone(monkeypatch):
     monkeypatch.setattr(sched, "run_forecast_weather_job", lambda: [{"district": "Palakkad", "status": "SUCCESS", "inserted": 7}])
     monkeypatch.setattr(sched, "run_soil_spatial_job", lambda: [{"district": "Palakkad", "cached": True}])
     monkeypatch.setattr(sched, "run_cost_job", lambda csv_path=None: {"status": "SUCCESS", "inserted": 1})
+    monkeypatch.setattr(sched, "run_fuel_job", lambda csv_path=None: {"status": "SKIPPED", "reason": "stubbed"})
     monkeypatch.setattr(sched, "run_data_processing_job", lambda: {"status": "SUCCESS", "transitioned_to_stale": 0})
     monkeypatch.setattr(sched, "check_freshness_and_drift", lambda: {"stale_market_records": 0, "drift_alert": False})
 

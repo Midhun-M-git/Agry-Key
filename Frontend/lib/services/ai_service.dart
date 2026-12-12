@@ -83,6 +83,42 @@ class AIService {
     return 'Unable to connect to Agry-Key AI. Please check your internet connection.';
   }
 
+  /// Voice assistant query — calls /advisory/voice-query which classifies any
+  /// free-form question, grounds it in real mandi/forecast/weather/scheme data,
+  /// and returns a spoken-friendly answer in the user's language.
+  static Future<String> askVoiceQuery({
+    required String question,
+    String state = '',
+    String district = '',
+    String language = '',
+    double? latitude,
+    double? longitude,
+  }) async {
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/voice-query');
+      final response = await http.post(
+        uri,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'question': question,
+          'state': state,
+          'district': district,
+          'language': language,
+          if (latitude != null) 'latitude': latitude,
+          if (longitude != null) 'longitude': longitude,
+        }),
+      ).timeout(const Duration(seconds: 30));
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body)['answer'] as String? ??
+            'No answer received.';
+      }
+    } catch (_) {}
+
+    // Graceful degradation: fall back to plain chat endpoint
+    return askQuestion(question: question, state: state, district: district);
+  }
+
   /// Test hook for mocking crop recommendations in widget tests
   static Future<Map<String, dynamic>> Function({
     required String state,

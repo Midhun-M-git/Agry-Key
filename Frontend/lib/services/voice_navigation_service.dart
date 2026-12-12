@@ -10,6 +10,7 @@ import '../screens/market_screen.dart';
 import '../screens/schemes_screen.dart';
 import '../screens/weather_screen.dart';
 import 'tts_service.dart';
+import 'ai_service.dart';
 
 /// Interaction states for voice navigation
 enum VoiceInteractionState {
@@ -34,6 +35,7 @@ enum VoiceCommand {
   repeat,
   stopSpeaking,
   changeLanguage,
+  askAdvisor,
 }
 
 class VoiceNavigationService {
@@ -54,6 +56,32 @@ class VoiceNavigationService {
   static bool get isListening =>
       stateNotifier.value == VoiceInteractionState.listening;
 
+  static bool get _isMalayalam => AppState.selectedLanguage == 'Malayalam';
+  static bool get _isTamil => AppState.selectedLanguage == 'Tamil';
+  static bool get _isHindi => AppState.selectedLanguage == 'Hindi';
+
+  /// Picks en/ml/ta spoken string based on the selected app language.
+  static String _tr(String en, [String ml = '', String ta = '', String hi = '']) {
+    if (_isMalayalam) return ml.isNotEmpty ? ml : en;
+    if (_isTamil) return ta.isNotEmpty ? ta : en;
+    if (_isHindi) return hi.isNotEmpty ? hi : en;
+    return en;
+  }
+
+  /// BCP-47-ish STT locale for the selected app language.
+  static String get _sttLocaleId {
+    switch (AppState.selectedLanguage) {
+      case 'Malayalam':
+        return 'ml_IN';
+      case 'Tamil':
+        return 'ta_IN';
+      case 'Hindi':
+        return 'hi_IN';
+      default:
+        return 'en_IN';
+    }
+  }
+
   /// Allowlisted command parser for English and Malayalam spoken transcripts.
   static VoiceCommand? parseCommand(String transcript) {
     final t = transcript.toLowerCase().trim();
@@ -65,7 +93,10 @@ class VoiceNavigationService {
         t.contains("mute") ||
         t.contains("നിർത്തുക") ||
         t.contains("മിണ്ടരുത്") ||
-        t.contains("പോതും")) {
+        t.contains("പോതും") ||
+        t.contains("நிறுத்து") ||
+        t.contains("அமைதியாக இரு") ||
+        t.contains("रुको")) {
       return VoiceCommand.stopSpeaking;
     }
 
@@ -75,7 +106,9 @@ class VoiceNavigationService {
         t.contains("once more") ||
         t.contains("വീണ്ടും പറയുക") ||
         t.contains("ഒന്നുകൂടി പറയുക") ||
-        t.contains("വീണ്ടും")) {
+        t.contains("വീണ്ടും") ||
+        t.contains("மீண்டும்") ||
+        t.contains("फिर से")) {
       return VoiceCommand.repeat;
     }
 
@@ -86,7 +119,10 @@ class VoiceNavigationService {
         t.contains("read out") ||
         t.contains("വായിക്കുക") ||
         t.contains("ഈ പേജ് വായിക്കുക") ||
-        t.contains("വിവരിക്കുക")) {
+        t.contains("വിവരിക്കുക") ||
+        t.contains("வாசி") ||
+        t.contains("விவரி") ||
+        t.contains("पढ़ो")) {
       return VoiceCommand.readScreen;
     }
 
@@ -98,7 +134,12 @@ class VoiceNavigationService {
         t.contains("malayalam") ||
         t.contains("മലയാളം") ||
         t.contains("english") ||
-        t.contains("ഇംഗ്ലീഷ്")) {
+        t.contains("ഇംഗ്ലീഷ്") ||
+        t.contains("language") ||
+        t.contains("மொழி") ||
+        t.contains("தமிழ்") ||
+        t.contains("ஆங்கிலம்") ||
+        t.contains("भाषा")) {
       return VoiceCommand.changeLanguage;
     }
 
@@ -114,7 +155,12 @@ class VoiceNavigationService {
         t.contains("വിപണി") ||
         t.contains("ചന്ത") ||
         t.contains("വില") ||
-        t.contains("വിപണി നിരക്കുകൾ")) {
+        t.contains("വിപണി നിരക്കുകൾ") ||
+        t.contains("சந்தை") ||
+        t.contains("விலை") ||
+        t.contains("மண்டி") ||
+        t.contains("बाज़ार") ||
+        t.contains("भाव")) {
       return VoiceCommand.openMarket;
     }
 
@@ -127,7 +173,12 @@ class VoiceNavigationService {
         t.contains("പദ്ധതികൾ") ||
         t.contains("സർക്കാർ പദ്ധതികൾ") ||
         t.contains("സബ്സിഡി") ||
-        t.contains("പദ്ധതി")) {
+        t.contains("പദ്ധതി") ||
+        t.contains("திட்டம்") ||
+        t.contains("அரசுத் திட்டம்") ||
+        t.contains("மானியம்") ||
+        t.contains("योजना") ||
+        t.contains("सब्सिडी")) {
       return VoiceCommand.openSchemes;
     }
 
@@ -139,7 +190,10 @@ class VoiceNavigationService {
         t.contains("forum") ||
         t.contains("കൂട്ടായ്മ") ||
         t.contains("കർഷക കൂട്ടായ്മ") ||
-        t.contains("കമ്മ്യൂണിറ്റി")) {
+        t.contains("കമ്മ്യൂണിറ്റി") ||
+        t.contains("சமூகம்") ||
+        t.contains("மன்றம்") ||
+        t.contains("सामुदायिक")) {
       return VoiceCommand.openCommunity;
     }
 
@@ -151,7 +205,10 @@ class VoiceNavigationService {
         t.contains("കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ") ||
         t.contains("മുന്നറിയിപ്പുകൾ") ||
         t.contains("അറിയിപ്പുകൾ") ||
-        t.contains("അറിയിപ്പ്")) {
+        t.contains("അറിയിപ്പ്") ||
+        t.contains("எச்சரிக்கை") ||
+        t.contains("அறிவிப்பு") ||
+        t.contains("चेतावनी")) {
       return VoiceCommand.openAlerts;
     }
 
@@ -163,7 +220,10 @@ class VoiceNavigationService {
         t.contains("rain") ||
         t.contains("കാലാവസ്ഥ") ||
         t.contains("മഴ") ||
-        t.contains("പ്രവചനം")) {
+        t.contains("പ്രവചനം") ||
+        t.contains("வானிலை") ||
+        t.contains("மழை") ||
+        t.contains("मौसम")) {
       return VoiceCommand.openWeather;
     }
 
@@ -177,8 +237,38 @@ class VoiceNavigationService {
         t.contains("വിള വരുമാന പ്ലാനർ") ||
         t.contains("വരുമാന പ്ലാനർ") ||
         t.contains("വിള പ്ലാനർ") ||
-        t.contains("പ്ലാനർ")) {
+        t.contains("பிளானர்") ||
+        t.contains("வருமானம்") ||
+        t.contains("प्लानर")) {
       return VoiceCommand.openCropPlanner;
+    }
+
+    // 10b. Ask the AI advisor — questions and advisory requests in any supported language.
+    if (t.contains("what should") ||
+        t.contains("which crop") ||
+        t.contains("recommend") ||
+        t.contains("suggest") ||
+        t.contains("advice") ||
+        t.contains("advisor") ||
+        t.contains("profit") ||
+        t.contains("earn") ||
+        t.contains("tell me") ||
+        t.contains("should i") ||
+        t.contains("how much") ||
+        t.contains("என்ன") ||
+        t.contains("எது") ||
+        t.contains("எப்படி") ||
+        t.contains("பரிந்துரை") ||
+        t.contains("உதவி") ||
+        t.contains("லாபம்") ||
+        t.contains("ஆலோசனை") ||
+        t.contains("क्या") ||
+        t.contains("कौन") ||
+        t.contains("सुझाव") ||
+        t.contains("मुनाफ़ा") ||
+        t.contains("सलाह") ||
+        t.contains("बताओ")) {
+      return VoiceCommand.askAdvisor;
     }
 
     // 11. Go Back / Home
@@ -189,7 +279,10 @@ class VoiceNavigationService {
         t.contains("പിന്നോട്ട്") ||
         t.contains("പിന്നോട്ട് പോവുക") ||
         t.contains("ഹോം") ||
-        t.contains("മടങ്ങുക")) {
+        t.contains("മടങ്ങുക") ||
+        t.contains("பின் செல்") ||
+        t.contains("பின் போ") ||
+        t.contains("वापस जाओ")) {
       return VoiceCommand.goBack;
     }
 
@@ -227,11 +320,8 @@ class VoiceNavigationService {
         return;
       }
 
-      final isMalayalam = AppState.selectedLanguage == 'Malayalam';
-      final localeId = isMalayalam ? 'ml_IN' : 'en_IN';
-
       await _speech.listen(
-        localeId: localeId,
+        listenOptions: stt.SpeechListenOptions(localeId: _sttLocaleId),
         onResult: (result) {
           final words = result.recognizedWords.trim();
           lastTranscriptNotifier.value = words;
@@ -282,22 +372,12 @@ class VoiceNavigationService {
     await stopListening();
     stateNotifier.value = VoiceInteractionState.processing;
 
-    final command = parseCommand(transcript);
-
-    if (command == null) {
-      stateNotifier.value = VoiceInteractionState.awaitingClarification;
-      final isMalayalam = AppState.selectedLanguage == 'Malayalam';
-      final clarificationMsg = isMalayalam
-          ? "അഗ്രി-കീ AI: കമാൻഡ് മനസ്സിലായില്ല. മാർക്കറ്റ്, പദ്ധതികൾ, അല്ലെങ്കിൽ കാലാവസ്ഥ എന്ന് വീണ്ടും പറയൂ."
-          : "Agry-Key AI: Command not recognized. Please say Market, Schemes, or Weather.";
-      await _speakResponse(clarificationMsg);
-      stateNotifier.value = VoiceInteractionState.idle;
-      return;
-    }
+    final command = parseCommand(transcript) ?? VoiceCommand.askAdvisor;
 
     await executeCommand(
       context: context,
       command: command,
+      transcript: transcript,
       ref: ref,
       currentScreenName: currentScreenName,
     );
@@ -307,11 +387,10 @@ class VoiceNavigationService {
   static Future<void> executeCommand({
     required BuildContext context,
     required VoiceCommand command,
+    String? transcript,
     WidgetRef? ref,
     String? currentScreenName,
   }) async {
-    final isMalayalam = AppState.selectedLanguage == 'Malayalam';
-
     switch (command) {
       case VoiceCommand.stopSpeaking:
         await stopSpeaking();
@@ -322,36 +401,45 @@ class VoiceNavigationService {
         if (lastResponseNotifier.value.isNotEmpty) {
           await _speakResponse(lastResponseNotifier.value);
         } else {
-          final noRepeatMsg = isMalayalam
-              ? "അഗ്രി-കീ AI: മുൻപ് പറഞ്ഞ മറുപടികളൊന്നുമില്ല."
-              : "Agry-Key AI: No previous statement to repeat.";
+          final noRepeatMsg = _tr("Agry-Key AI: No previous statement to repeat.", "അഗ്രി-കീ AI: മുൻപ് പറഞ്ഞ മറുപടികളൊന്നുമില്ല.", "முந்தைய பதில் எதுவும் இல்லை.");
           await _speakResponse(noRepeatMsg);
         }
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.readScreen:
-        final narration = _getScreenNarration(currentScreenName ?? 'Home', isMalayalam);
+        final narration = _getScreenNarration(currentScreenName ?? 'Home');
         await _speakResponse(narration);
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.changeLanguage:
-        final newLocale = isMalayalam ? const Locale('en') : const Locale('ml');
+        const order = ['en', 'ml', 'ta'];
+        final current =
+            ref?.read(localeProvider).languageCode ??
+            (AppState.selectedLanguage == 'Malayalam'
+                ? 'ml'
+                : AppState.selectedLanguage == 'Tamil'
+                    ? 'ta'
+                    : 'en');
+        final next = order[(order.indexOf(current) + 1) % order.length];
         if (ref != null) {
-          await ref.read(localeProvider.notifier).setLocale(newLocale, isExplicit: true);
+          await ref
+              .read(localeProvider.notifier)
+              .setLocale(Locale(next), isExplicit: true);
         }
-        final ack = isMalayalam
-            ? "Agry-Key AI: Language switched to English."
-            : "അഗ്രി-കീ AI: ഭാഷ മലയാളത്തിലേക്ക് മാറ്റി.";
+        const names = {'en': 'English', 'ml': 'Malayalam', 'ta': 'Tamil'};
+        final ack = _tr(
+          'Agry-Key AI: Language switched to ${names[next]}.',
+          'Agry-Key AI: ഭാഷ ${names[next]}-ലേക്ക് മാറ്റി.',
+          'Agry-Key AI: மொழி ${names[next]}-ஆக மாற்றப்பட்டது.',
+        );
         await _speakResponse(ack);
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.openMarket:
-        final ack = isMalayalam
-            ? "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ തുറക്കുന്നു."
-            : "Agry-Key AI: Opening market prices.";
+        final ack = _tr("Agry-Key AI: Opening market prices.", "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ തുറക്കുന്നു.", "சந்தை விலைகளைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const MarketScreen()));
@@ -360,9 +448,7 @@ class VoiceNavigationService {
         return;
 
       case VoiceCommand.openSchemes:
-        final ack = isMalayalam
-            ? "അഗ്രി-കീ AI: സർക്കാർ പദ്ധതികൾ തുറക്കുന്നു."
-            : "Agry-Key AI: Opening government schemes.";
+        final ack = _tr("Agry-Key AI: Opening government schemes.", "അഗ്രി-കീ AI: സർക്കാർ പദ്ധതികൾ തുറക്കുന്നു.", "அரசுத் திட்டங்களைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const SchemesScreen()));
@@ -371,9 +457,7 @@ class VoiceNavigationService {
         return;
 
       case VoiceCommand.openCommunity:
-        final ack = isMalayalam
-            ? "അഗ്രി-കീ AI: കർഷക കൂട്ടായ്മ തുറക്കുന്നു."
-            : "Agry-Key AI: Opening farmer community.";
+        final ack = _tr("Agry-Key AI: Opening farmer community.", "അഗ്രി-കീ AI: കർഷക കൂട്ടായ്മ തുറക്കുന്നു.", "விவசாயிகள் சமூகத்தைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const CommunityScreen()));
@@ -382,9 +466,7 @@ class VoiceNavigationService {
         return;
 
       case VoiceCommand.openWeather:
-        final ack = isMalayalam
-            ? "അഗ്രി-കീ AI: കാലാവസ്ഥ വിവരങ്ങൾ തുറക്കുന്നു."
-            : "Agry-Key AI: Opening weather forecast.";
+        final ack = _tr("Agry-Key AI: Opening weather forecast.", "അഗ്രി-കീ AI: കാലാവസ്ഥ വിവരങ്ങൾ തുറക്കുന്നു.", "வானிலை தகவல்களைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const WeatherScreen()));
@@ -393,9 +475,7 @@ class VoiceNavigationService {
         return;
 
       case VoiceCommand.openAlerts:
-        final ack = isMalayalam
-            ? "അഗ്രി-കീ AI: കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ തുറക്കുന്നു."
-            : "Agry-Key AI: Opening weather alerts.";
+        final ack = _tr("Agry-Key AI: Opening weather alerts.", "അഗ്രി-കീ AI: കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ തുറക്കുന്നു.", "எச்சரிக்கைகளைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const AlertsScreen()));
@@ -404,9 +484,7 @@ class VoiceNavigationService {
         return;
 
       case VoiceCommand.openCropPlanner:
-        final ack = isMalayalam
-            ? "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ തുറക്കുന്നു."
-            : "Agry-Key AI: Opening Crop Income Planner.";
+        final ack = _tr("Agry-Key AI: Opening Crop Income Planner.", "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ തുറക്കുന്നു.", "வருமான திட்டமிடலைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
           Navigator.push(context, MaterialPageRoute(builder: (_) => const CropAdvisoryScreen()));
@@ -415,12 +493,66 @@ class VoiceNavigationService {
         return;
 
       case VoiceCommand.goBack:
-        final ack = isMalayalam
-            ? "അഗ്രി-കീ AI: പ്രധാന പേജിലേക്ക് മടങ്ങുന്നു."
-            : "Agry-Key AI: Returning to previous screen.";
+        final ack = _tr("Agry-Key AI: Returning to previous screen.", "അഗ്രി-കീ AI: പ്രധാന പേജിലേക്ക് മടങ്ങുന്നു.", "முந்தைய திரைக்குத் செல்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted && Navigator.canPop(context)) {
           Navigator.pop(context);
+        }
+        stateNotifier.value = VoiceInteractionState.idle;
+        return;
+
+      case VoiceCommand.askAdvisor:
+        final question = (transcript ?? '').trim();
+        if (question.isEmpty) {
+          await _speakResponse(_tr(
+            'Agry-Key AI: I did not catch that. Please ask your question again.',
+            'അഗ്രി-കീ AI: അത് മനസ്സിലായില്ല. ദയവായി ചോദ്യം വീണ്ടും പറയൂ.',
+            'Agry-Key AI: அது புரியவில்லை. உங்கள் கேள்வியை மீண்டும் கேளுங்கள்.',
+          ));
+          stateNotifier.value = VoiceInteractionState.idle;
+          return;
+        }
+        final thinking = _tr(
+          'Agry-Key AI: Let me check the latest data for you.',
+          'അഗ്രി-കീ AI: ഏറ്റവും പുതിയ വിവരങ്ങൾ പരിശോധിക്കുന്നു.',
+          'Agry-Key AI: சமீபத்திய தகவல்களைச் சரிபார்க்கிறேன்.',
+        );
+        await _speakResponse(thinking);
+        try {
+          final state =
+              AppState.farmState.isNotEmpty ? AppState.farmState : AppState.state;
+          final district = AppState.farmDistrict.isNotEmpty
+              ? AppState.farmDistrict
+              : AppState.district;
+          final lat = AppState.farmLatitude != 0.0
+              ? AppState.farmLatitude
+              : (AppState.latitude != 0.0 ? AppState.latitude : null);
+          final lng = AppState.farmLongitude != 0.0
+              ? AppState.farmLongitude
+              : (AppState.longitude != 0.0 ? AppState.longitude : null);
+          final langCode = _isMalayalam
+              ? 'ml'
+              : _isTamil
+                  ? 'ta'
+                  : _isHindi
+                      ? 'hi'
+                      : 'en';
+          final answer = await AIService.askVoiceQuery(
+            question: question,
+            state: state,
+            district: district,
+            language: langCode,
+            latitude: lat,
+            longitude: lng,
+          );
+          await _speakResponse(answer);
+        } catch (e) {
+          debugPrint('[VoiceNav] Advisor error: $e');
+          await _speakResponse(_tr(
+            'Agry-Key AI: Sorry, I could not get an answer right now. Please try again.',
+            'അഗ്രി-കീ AI: ക്ഷമിക്കണം, ഇപ്പോൾ ഉത്തരം ലഭ്യമല്ല. വീണ്ടും ശ്രമിക്കുക.',
+            'Agry-Key AI: மன்னிக்கவும், இப்போது பதில் பெற முடியவில்லை. மீண்டும் முயற்சிக்கவும்.',
+          ));
         }
         stateNotifier.value = VoiceInteractionState.idle;
         return;
@@ -437,37 +569,25 @@ class VoiceNavigationService {
   }
 
   /// Generates truthful, traceable spoken narration explaining data limitations.
-  static String _getScreenNarration(String screenName, bool isMalayalam) {
+  static String _getScreenNarration(String screenName) {
     switch (screenName.toLowerCase()) {
       case 'market':
-        return isMalayalam
-            ? "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ. വിവരങ്ങളുടെ ഉറവിടം അഗ്മാർക്ക്നെറ്റ്. ലഭ്യമല്ലാത്ത വിലകൾ വ്യക്തമായി രേഖപ്പെടുത്തിയിട്ടുണ്ട്."
-            : "Agry-Key AI: Mandi market rates. Source: Agmarknet. Missing rates are labeled unavailable, never simulated.";
+        return _tr("Agry-Key AI: Mandi market rates. Source: Agmarknet. Missing rates are labeled unavailable, never simulated.", "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ. വിവരങ്ങളുടെ ഉറവിടം അഗ്മാർക്ക്നെറ്റ്. ലഭ്യമല്ലാത്ത വിലകൾ വ്യക്തമായി രേഖപ്പെടുത്തിയിട്ടുണ്ട്.", "Agry-Key AI: சந்தை விலைகள். தகவல் மூலம் Agmarknet. இல்லாத விலைகள் கிடைக்கவில்லை என்று குறிக்கப்பட்டுள்ளது, கற்பனை செய்யப்படவில்லை.");
 
       case 'weather':
-        return isMalayalam
-            ? "അഗ്രി-കീ AI: ഓപ്പൺ-മെറ്റിയോ മോഡൽ പ്രവചനം. ഇത് കമ്പ്യൂട്ടർ മോഡൽ അനുമാനമാണ്, നേരിട്ടുള്ള ഫീൽഡ് നിരീക്ഷണമല്ല."
-            : "Agry-Key AI: Open-Meteo model forecast. This is a computer model output, not a direct ground sensor observation.";
+        return _tr("Agry-Key AI: Open-Meteo model forecast. This is a computer model output, not a direct ground sensor observation.", "അഗ്രി-കീ AI: ഓപ്പൺ-മെറ്റിയോ മോഡൽ പ്രവചനം. ഇത് കമ്പ്യൂട്ടർ മോഡൽ അനുമാനമാണ്, നേരിട്ടുള്ള ഫീൽഡ് നിരീക്ഷണമല്ല.", "Agry-Key AI: Open-Meteo மாதிரி முன்னறிவிப்பு. இது கணினி மாதிரி கணிப்பு, நேரடி நில அளவீடு அல்ல.");
 
       case 'schemes':
-        return isMalayalam
-            ? "അഗ്രി-കീ AI: കേന്ദ്ര-സംസ്ഥാന കർഷക ക്ഷേമ പദ്ധതികൾ. പരിശോധിച്ചുറപ്പിച്ച പദ്ധതികളിൽ ഔദ്യോഗിക പോർട്ടൽ ലിങ്കുകൾ ഉൾപ്പെടുത്തിയിട്ടുണ്ട്."
-            : "Agry-Key AI: Government welfare schemes. Verified schemes include official portal links.";
+        return _tr("Agry-Key AI: Government welfare schemes. Verified schemes include official portal links.", "അഗ്രി-കീ AI: കേന്ദ്ര-സംസ്ഥാന കർഷക ക്ഷേമ പദ്ധതികൾ. പരിശോധിച്ചുറപ്പിച്ച പദ്ധതികളിൽ ഔദ്യോഗിക പോർട്ടൽ ലിങ്കുകൾ ഉൾപ്പെടുത്തിയിട്ടുണ്ട്.", "Agry-Key AI: அரசின் நலத்திட்டங்கள். சரிபார்க்கப்பட்ட திட்டங்களுக்கு அதிகாரப்பூர்வ இணைப்புகள் உள்ளன.");
 
       case 'crop_planner':
-        return isMalayalam
-            ? "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ. കൃഷിഭൂമിയുടെ വിസ്തൃതിയും പ്രതീക്ഷിക്കുന്ന വിളവും നൽകി ചെലവും വരുമാനവും കണക്കുകൂട്ടാം."
-            : "Agry-Key AI: Crop Income Planner calculates estimated net return from farmer-entered acreage and official mandi prices.";
+        return _tr("Agry-Key AI: Crop Income Planner calculates estimated net return from farmer-entered acreage and official mandi prices.", "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ. കൃഷിഭൂമിയുടെ വിസ്തൃതിയും പ്രതീക്ഷിക്കുന്ന വിളവും നൽകി ചെലവും വരുമാനവും കണക്കുകൂട്ടാം.", "Agry-Key AI: வருமான திட்டமிடல்: விவசாயி உள்ளிட்ட நில அளவும் அதிகாரப்பூர்வ சந்தை விலையும் பயன்படுத்தி நிகர வருமானத்தைக் கணக்கிடும்.");
 
       case 'alerts':
-        return isMalayalam
-            ? "അഗ്രി-കീ AI: നിങ്ങളുടെ ജില്ലയിലെ കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ."
-            : "Agry-Key AI: Active weather and crop advisories for your district.";
+        return _tr("Agry-Key AI: Active weather and crop advisories for your district.", "അഗ്രി-കീ AI: നിങ്ങളുടെ ജില്ലയിലെ കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ.", "Agry-Key AI: உங்கள் மாவட்டத்திற்கான செயலில் உள்ள வானிலை மற்றும் பயிர் ஆலோசனைகள்.");
 
       default:
-        return isMalayalam
-            ? "അഗ്രി-കീ AI: പ്രധാന പേജ്. മാർക്കറ്റ്, പദ്ധതികൾ, കൂട്ടായ്മ, കാലാവസ്ഥ എന്നീ സേവനങ്ങൾ ലഭ്യമാണ്."
-            : "Agry-Key AI: Dashboard. Market, Schemes, Community, Weather, and Crop Income Planner are available.";
+        return _tr("Agry-Key AI: Dashboard. Market, Schemes, Community, Weather, and Crop Income Planner are available.", "അഗ്രി-കീ AI: പ്രധാന പേജ്. മാർക്കറ്റ്, പദ്ധതികൾ, കൂട്ടായ്മ, കാലാവസ്ഥ എന്നീ സേവനങ്ങൾ ലഭ്യമാണ്.", "Agry-Key AI: முகப்பு. சந்தை, திட்டங்கள், சமூகம், வானிலை, வருமான திட்டமிடல் ஆகிய சேவைகள் உள்ளன.");
     }
   }
 }

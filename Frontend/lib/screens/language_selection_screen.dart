@@ -309,18 +309,18 @@ class _LanguageSelectionScreenState
                         nativeSubtitle: 'Malayalam (കേരളം) (Reviewed)',
                         isSelected: currentLocale.languageCode == 'ml',
                       ),
+                      _buildLanguageTile(
+                        code: 'ta',
+                        title: 'தமிழ்',
+                        nativeSubtitle: 'Tamil (தமிழ்)',
+                        isSelected: currentLocale.languageCode == 'ta',
+                      ),
                       if (LanguageSelectionScreen.showUnreviewedLanguages) ...[
                         _buildLanguageTile(
                           code: 'hi',
                           title: 'हिन्दी',
                           nativeSubtitle: 'Hindi (Unreviewed translation)',
                           isSelected: currentLocale.languageCode == 'hi',
-                        ),
-                        _buildLanguageTile(
-                          code: 'ta',
-                          title: 'தமிழ்',
-                          nativeSubtitle: 'Tamil (Unreviewed translation)',
-                          isSelected: currentLocale.languageCode == 'ta',
                         ),
                         _buildLanguageTile(
                           code: 'te',

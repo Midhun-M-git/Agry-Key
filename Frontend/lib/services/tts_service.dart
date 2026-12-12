@@ -40,7 +40,20 @@ class TTSService {
   static Future<void> setLanguage(String languageCode) async {
     await _init();
     try {
-      final bcp47 = languageCode == 'ml' ? 'ml-IN' : 'en-IN';
+      String bcp47;
+      switch (languageCode) {
+        case 'ml':
+          bcp47 = 'ml-IN';
+          break;
+        case 'ta':
+          bcp47 = 'ta-IN';
+          break;
+        case 'hi':
+          bcp47 = 'hi-IN';
+          break;
+        default:
+          bcp47 = 'en-IN';
+      }
       await _tts.setLanguage(bcp47);
     } catch (_) {}
   }

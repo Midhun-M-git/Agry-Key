@@ -67,6 +67,23 @@ class ChatResponse(BaseModel):
     answer: str
 
 
+class VoiceQueryRequest(BaseModel):
+    question: str
+    state: str = ""
+    district: str = ""
+    language: str = ""
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+
+
+class VoiceQueryResponse(BaseModel):
+    answer: str
+    intent: str
+    language: str
+    crop: Optional[str] = None
+    data_quality: str = "ok"
+
+
 @router.post("/generate", response_model=AdvisoryResponse)
 async def generate_advisory_strategy(request: AdvisoryRequest):
     """
@@ -335,3 +352,33 @@ async def chat_with_ai(request: ChatRequest):
             district=request.district
         )
         return ChatResponse(answer=fallback)
+
+
+@router.post("/voice-query", response_model=VoiceQueryResponse)
+async def voice_query(request: VoiceQueryRequest, db: Session = Depends(get_db)):
+    """
+    Free-form voice assistant endpoint. Understands any phrasing in
+    English/Malayalam/Tamil/Hindi, classifies intent, grounds the answer in
+    real mandi/forecast/optimizer/weather/scheme data, and phrases it for
+    speech in the user's language.
+    """
+    from app.services.voice_intelligence_service import answer_voice_query
+
+    try:
+        return answer_voice_query(
+            db=db,
+            question=request.question,
+            state=request.state,
+            district=request.district,
+            language=request.language,
+            latitude=request.latitude,
+            longitude=request.longitude,
+        )
+    except Exception as e:
+        print(f"[Router] Voice query error: {e}")
+        return VoiceQueryResponse(
+            answer="Agry-Key assistant is temporarily unavailable. Please try again.",
+            intent="general",
+            language=request.language or "en",
+            data_quality="unavailable",
+        )
