@@ -63,6 +63,7 @@ import '../screens/soil_health_screen.dart';
 import '../screens/theme_selection_screen.dart';
 import '../screens/track_order_screen.dart';
 import '../screens/weather_screen.dart';
+import '../screens/plot_auto_analysis_screen.dart';
 import '../services/token_service.dart';
 
 class AppRouter {
@@ -110,6 +111,20 @@ class AppRouter {
             plotId: int.tryParse(state.uri.queryParameters['plotId'] ?? ''),
             plotName: state.uri.queryParameters['plotName'] ?? 'Main Plot',
             saveDirectlyToBackend: state.uri.queryParameters['saveDirectly'] == 'true',
+          ),
+        ),
+        GoRoute(
+          path: '/plot-auto-analysis',
+          name: 'plot-auto-analysis',
+          builder: (_, __) => const PlotAutoAnalysisScreen(
+            centroidLat: 0,
+            centroidLon: 0,
+            areaAcres: 0,
+            areaCents: 0,
+            areaHa: 0,
+            vertices: [],
+            measurementMethod: 'MANUAL_MAP',
+            measurementSource: 'MAP_MARKED',
           ),
         ),
         GoRoute(path: '/dashboard', name: 'dashboard', builder: (_, __) => const DashboardScreen()),
