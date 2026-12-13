@@ -22,10 +22,10 @@ Agry-Key combines a Flutter mobile application, a FastAPI backend, and a deep-le
 
 ## Live flow animation
 
-This looping animation follows the mobile flow from mapping and analysing a plot to requesting cost and profit predictions. It shows regional price, yield, and cultivation-cost inputs feeding ranked crop recommendations. The phone screens are illustrative; actual values depend on the farmer's inputs and available data.
+This looping animation follows the mobile flow from plot mapping to cost-aware crop recommendations. The center panel walks through the prediction algorithm: suitability and yield, itemized costs and market price, revenue and profit calculations, evidence checks, and risk/budget ranking. Phone screens are illustrative; actual results depend on available data and farmer inputs.
 
 <p align="center">
-  <img src="docs/assets/gps-plot-analysis-flow.gif" alt="Animated phone-to-backend GPS plot analysis flow" width="100%">
+  <img src="docs/assets/gps-plot-analysis-flow.gif" alt="Animated farm workflow with GPS plot mapping, profit prediction algorithm, and crop recommendations" width="100%">
 </p>
 
 ## Architecture
