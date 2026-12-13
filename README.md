@@ -14,8 +14,18 @@ Agry-Key combines a Flutter mobile application, a FastAPI backend, and a deep-le
 - **Voice-first experience** — regional-language interactions designed to reduce form and menu navigation.
 - **Unified farm portfolio** — agriculture, livestock, poultry, dairy, and aquaculture information in one profile.
 - **Weather information** — temperature, rainfall, and wind forecasts through Open-Meteo.
+- **GPS-first farm mapping** — location setup starts a map centered on the user's coordinates, with plot boundaries validated and saved from the mobile app.
+- **Plot auto-analysis** — mapped plot coordinates produce soil, water, crop-suitability, and weather-zone insights with explicit data gaps.
 - **Data verification controls** — explicit handling for sourced, empty, and unverified datasets.
 - **API documentation** — interactive Swagger and ReDoc interfaces for backend APIs.
+
+## Live flow animation
+
+This looping animation shows the GPS-first journey in the mobile app: mapping a plot, sending its analysis request to the backend, resolving regional data, and displaying the results.
+
+<p align="center">
+  <img src="docs/assets/gps-plot-analysis-flow.gif" alt="Animated phone-to-backend GPS plot analysis flow" width="100%">
+</p>
 
 ## Architecture
 
@@ -24,14 +34,24 @@ This overview shows the main components and their integrations. Optional or exte
 ```mermaid
 flowchart LR
     Farmer[Farmer or producer] --> App[Flutter mobile app]
-    App -->|HTTPS REST API| API[FastAPI backend]
+    App -->|Capture or confirm location| Location[Location setup]
+    Location -->|Valid GPS coordinates| Map[Farm map measurement]
+    Map -->|Validate plot polygon| API[FastAPI backend]
+    Map -->|POST mapped plot boundary| API
+    Map -->|POST plot centroid and area| Analyse[Plot auto-analysis screen]
+    Analyse -->|POST /plots/auto-analyse| API
     API --> DB[(SQLite locally / PostgreSQL when configured)]
+    API --> Geo[Geographic location resolution]
+    API --> Soil[Soil survey and crop datasets]
+    API --> Climate[Weather zone data]
     API --> Market[Market data providers]
     API --> Weather[Open-Meteo]
     API --> DL[Price forecasting microservice]
     DL --> Forecast[Forecast response]
     Forecast --> API
-    API --> App
+    API --> Analyse
+    Analyse -->|Soil, water, crops, weather and data gaps| App
+    API -->|Saved plot and canonical measurements| App
     App --> Farmer
 
     subgraph Delivery[Build and release]
@@ -47,14 +67,30 @@ flowchart LR
 sequenceDiagram
     actor User as Farmer / user
     participant App as Flutter app
+    participant Location as Location setup
+    participant Map as Farm map
+    participant Analyse as Plot auto-analysis
     participant API as FastAPI backend
     participant Data as Database or data provider
     participant Forecast as DL microservice
 
     User->>App: Select feature or submit request
-    App->>API: Send API request
-    API->>API: Validate request and apply business rules
-    alt Request needs stored data
+    alt GPS-first farm setup
+        App->>Location: Open location setup
+        Location->>App: Capture valid GPS coordinates
+        App->>Map: Open map at the GPS coordinate
+        User->>Map: Trace or place plot boundary
+        Map->>API: POST /plots/validate
+        API-->>Map: Return canonical area and geometry
+        Map->>API: POST /plots/mapped
+        API-->>App: Return canonical area and saved plot
+        App->>Analyse: Open analysis with centroid and measured area
+        Analyse->>API: POST /plots/auto-analyse
+        API->>Data: Resolve available soil, crop, water and climate data
+        Data-->>API: Return datasets or explicit data gaps
+        API-->>Analyse: Return analysis and missing-data reasons
+        Analyse-->>User: Show plot results or unavailable values
+    else Request needs stored data
         API->>Data: Read or update relevant records
         Data-->>API: Return records or result
     else Request needs an external data source
@@ -104,6 +140,9 @@ Agry-Key is under active development. Live, sourced, and prototype capabilities 
 | Area | Status |
 |---|---|
 | Flutter mobile application | Implemented; Android builds available |
+| GPS-first farm mapping | Implemented; location setup opens a coordinates-centered map |
+| Plot boundary validation and saving | Implemented through the onboarding API |
+| Plot auto-analysis | Implemented for soil, water, crop suitability, weather zone, and data gaps |
 | FastAPI backend | Implemented; deployed service available |
 | SQLite local database | Supported |
 | PostgreSQL database | Supported through `DATABASE_URL` |
@@ -228,6 +267,25 @@ flutter run
 ```
 
 See [`Frontend/README.md`](Frontend/README.md) for platform setup, tests, and build instructions.
+
+### GPS-first farm mapping
+
+After location setup, users with a valid GPS position are taken directly to the farm map with the map centered on their coordinates. The app can then:
+
+1. Place or trace the plot boundary.
+2. Validate the polygon and calculate area in acres, cents, hectares, square metres, and perimeter.
+3. Save the mapped plot with GPS and measurement provenance.
+4. Open plot analysis using the plot centroid and measured area.
+
+The plot analysis endpoint is `POST /api/v1/onboarding/plots/auto-analyse`. It accepts the centroid coordinates, area, district, and state, and returns:
+
+- Soil type
+- Water source
+- Top suitable crops
+- Weather zone
+- Data gaps with explanations when a value cannot be verified
+
+The analysis is informational and transparently reports missing data. It does not fabricate a value for an unavailable field.
 
 ### Android APK
 
