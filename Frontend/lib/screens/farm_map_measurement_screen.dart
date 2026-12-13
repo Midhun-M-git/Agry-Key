@@ -14,6 +14,7 @@ import '../services/decision_service.dart';
 import '../services/farm_map_draft_service.dart';
 import '../utils/farm_geometry.dart';
 import '../utils/localization.dart';
+import 'plot_auto_analysis_screen.dart';
 
 enum FarmMappingMode {
   manualMap,
@@ -938,27 +939,68 @@ class _FarmMapMeasurementScreenState
       _savedToBackend = synced;
     });
 
-    Navigator.pop(
-      context,
-      FarmMapMeasurementResult(
-        vertices: List<LatLng>.from(_vertices),
-        boundaryGeoJson: geoJson,
-        areaSqM: areaSqM,
-        areaAcres: areaAcres,
-        areaCents: areaCents,
-        areaHa: areaHa,
-        perimeterM: perimeterM,
-        centroidLat: centroidLat,
-        centroidLon: centroidLon,
-        measurementMethod: _methodCode(),
-        measurementSource: _sourceCode(),
-        gpsAccuracyMetadata: gpsMeta,
-        farmerConfirmed: true,
-        calculationVersion: calcVer,
-        savedPlot: persistedPlot,
-        savedToBackend: synced,
-      ),
-    );
+    if (widget.saveDirectlyToBackend) {
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => PlotAutoAnalysisScreen(
+            centroidLat: centroidLat,
+            centroidLon: centroidLon,
+            areaAcres: areaAcres,
+            areaCents: areaCents,
+            areaHa: areaHa,
+            vertices: List<LatLng>.from(_vertices),
+            measurementMethod: _methodCode(),
+            measurementSource: _sourceCode(),
+          ),
+        ),
+      );
+      if (!mounted) return;
+      Navigator.pop(
+        context,
+        FarmMapMeasurementResult(
+          vertices: List<LatLng>.from(_vertices),
+          boundaryGeoJson: geoJson,
+          areaSqM: areaSqM,
+          areaAcres: areaAcres,
+          areaCents: areaCents,
+          areaHa: areaHa,
+          perimeterM: perimeterM,
+          centroidLat: centroidLat,
+          centroidLon: centroidLon,
+          measurementMethod: _methodCode(),
+          measurementSource: _sourceCode(),
+          gpsAccuracyMetadata: gpsMeta,
+          farmerConfirmed: true,
+          calculationVersion: calcVer,
+          savedPlot: persistedPlot,
+          savedToBackend: synced,
+        ),
+      );
+    } else {
+      Navigator.pop(
+        context,
+        FarmMapMeasurementResult(
+          vertices: List<LatLng>.from(_vertices),
+          boundaryGeoJson: geoJson,
+          areaSqM: areaSqM,
+          areaAcres: areaAcres,
+          areaCents: areaCents,
+          areaHa: areaHa,
+          perimeterM: perimeterM,
+          centroidLat: centroidLat,
+          centroidLon: centroidLon,
+          measurementMethod: _methodCode(),
+          measurementSource: _sourceCode(),
+          gpsAccuracyMetadata: gpsMeta,
+          farmerConfirmed: true,
+          calculationVersion: calcVer,
+          savedPlot: persistedPlot,
+          savedToBackend: synced,
+        ),
+      );
+    }
   }
 
   @override

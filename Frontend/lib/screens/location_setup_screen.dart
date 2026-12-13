@@ -3,12 +3,14 @@ import '../utils/localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:geocoding/geocoding.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../core/app_state.dart';
 import '../services/token_service.dart';
 import '../widgets/voice_text_field.dart';
 import 'dashboard_screen.dart';
 import 'buyer_dashboard_screen.dart';
+import 'farm_map_measurement_screen.dart';
 
 class LocationSetupScreen extends ConsumerStatefulWidget {
   const LocationSetupScreen({super.key});
@@ -371,13 +373,27 @@ Future<void> getCurrentLocation() async {
                                 ),
                               );
                             } else {
-                              Navigator.pushReplacement(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) =>
-                                      const DashboardScreen(),
-                                ),
-                              );
+                              // GPS-first flow: if GPS coordinates are available, go directly to farm map
+                              if (AppState.latitude != 0.0 && AppState.longitude != 0.0) {
+                                Navigator.pushReplacement(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) => FarmMapMeasurementScreen(
+                                      plotName: 'Main Plot',
+                                      initialCenter: LatLng(AppState.latitude, AppState.longitude),
+                                      saveDirectlyToBackend: true,
+                                    ),
+                                  ),
+                                );
+                              } else {
+                                Navigator.pushReplacement(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) =>
+                                        const DashboardScreen(),
+                                  ),
+                                );
+                              }
                             }
                           },
 
