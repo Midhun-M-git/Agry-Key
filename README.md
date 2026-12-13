@@ -16,12 +16,13 @@ Agry-Key combines a Flutter mobile application, a FastAPI backend, and a deep-le
 - **Weather information** — temperature, rainfall, and wind forecasts through Open-Meteo.
 - **GPS-first farm mapping** — location setup starts a map centered on the user's coordinates, with plot boundaries validated and saved from the mobile app.
 - **Plot auto-analysis** — mapped plot coordinates produce soil, water, crop-suitability, and weather-zone insights with explicit data gaps.
+- **Crop cost and profit intelligence** — estimates cultivation costs and returns, checks budget fit, and ranks crop recommendations using available price, yield, and cost evidence.
 - **Data verification controls** — explicit handling for sourced, empty, and unverified datasets.
 - **API documentation** — interactive Swagger and ReDoc interfaces for backend APIs.
 
 ## Live flow animation
 
-This looping animation shows the GPS-first journey in the mobile app: mapping a plot, sending its analysis request to the backend, resolving regional data, and displaying the results.
+This looping animation follows the mobile flow from mapping and analysing a plot to requesting cost and profit predictions. It shows regional price, yield, and cultivation-cost inputs feeding ranked crop recommendations. The phone screens are illustrative; actual values depend on the farmer's inputs and available data.
 
 <p align="center">
   <img src="docs/assets/gps-plot-analysis-flow.gif" alt="Animated phone-to-backend GPS plot analysis flow" width="100%">
@@ -39,11 +40,15 @@ flowchart LR
     Map -->|Validate plot polygon| API[FastAPI backend]
     Map -->|POST mapped plot boundary| API
     Map -->|POST plot centroid and area| Analyse[Plot auto-analysis screen]
-    Analyse -->|POST /plots/auto-analyse| API
+    Analyse -->|POST /api/v1/onboarding/plots/auto-analyse| API
+    Farmer --> Profit[Profit Intelligence screen]
+    Profit -->|Season, risk tolerance, optional budget| ProfitAPI[POST /api/v1/profit/predict]
+    ProfitAPI --> API
     API --> DB[(SQLite locally / PostgreSQL when configured)]
     API --> Geo[Geographic location resolution]
     API --> Soil[Soil survey and crop datasets]
     API --> Climate[Weather zone data]
+    API --> Economics[Regional yield, prices and cultivation costs]
     API --> Market[Market data providers]
     API --> Weather[Open-Meteo]
     API --> DL[Price forecasting microservice]
@@ -51,6 +56,7 @@ flowchart LR
     Forecast --> API
     API --> Analyse
     Analyse -->|Soil, water, crops, weather and data gaps| App
+    API -->|Estimated costs, profit, budget fit and crop recommendations| Profit
     API -->|Saved plot and canonical measurements| App
     App --> Farmer
 
@@ -70,6 +76,7 @@ sequenceDiagram
     participant Location as Location setup
     participant Map as Farm map
     participant Analyse as Plot auto-analysis
+    participant Profit as Profit Intelligence
     participant API as FastAPI backend
     participant Data as Database or data provider
     participant Forecast as DL microservice
@@ -90,6 +97,12 @@ sequenceDiagram
         Data-->>API: Return datasets or explicit data gaps
         API-->>Analyse: Return analysis and missing-data reasons
         Analyse-->>User: Show plot results or unavailable values
+        User->>Profit: Select season, risk tolerance and optional budget
+        Profit->>API: POST /api/v1/profit/predict
+        API->>Data: Get crop yield, market prices and cultivation costs
+        Data-->>API: Return available estimates and evidence coverage
+        API-->>Profit: Return cost, profit, budget fit and ranked recommendations
+        Profit-->>User: Compare suitable crop options and confidence
     else Request needs stored data
         API->>Data: Read or update relevant records
         Data-->>API: Return records or result
@@ -143,6 +156,7 @@ Agry-Key is under active development. Live, sourced, and prototype capabilities 
 | GPS-first farm mapping | Implemented; location setup opens a coordinates-centered map |
 | Plot boundary validation and saving | Implemented through the onboarding API |
 | Plot auto-analysis | Implemented for soil, water, crop suitability, weather zone, and data gaps |
+| Profit Intelligence | Implemented; predicts costs and returns and ranks crop recommendations with budget and evidence status |
 | FastAPI backend | Implemented; deployed service available |
 | SQLite local database | Supported |
 | PostgreSQL database | Supported through `DATABASE_URL` |
