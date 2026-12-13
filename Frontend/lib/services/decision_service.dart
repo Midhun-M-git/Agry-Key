@@ -5,6 +5,41 @@ import '../models/farm.dart';
 import 'api_service.dart';
 import 'token_service.dart';
 
+class DataGapItem {
+  final String field;
+  final String reason;
+  const DataGapItem({required this.field, required this.reason});
+  factory DataGapItem.fromJson(Map<String, dynamic> j) =>
+      DataGapItem(field: j['field'] as String, reason: j['reason'] as String);
+}
+
+class PlotAutoAnalyseResult {
+  final String? soilType;
+  final String? waterSource;
+  final List<String> topCrops;
+  final String? weatherZone;
+  final List<DataGapItem> dataGaps;
+
+  const PlotAutoAnalyseResult({
+    this.soilType,
+    this.waterSource,
+    this.topCrops = const [],
+    this.weatherZone,
+    this.dataGaps = const [],
+  });
+
+  factory PlotAutoAnalyseResult.fromJson(Map<String, dynamic> j) =>
+      PlotAutoAnalyseResult(
+        soilType: j['soil_type'] as String?,
+        waterSource: j['water_source'] as String?,
+        topCrops: (j['top_crops'] as List<dynamic>? ?? []).cast<String>(),
+        weatherZone: j['weather_zone'] as String?,
+        dataGaps: (j['data_gaps'] as List<dynamic>? ?? [])
+            .map((e) => DataGapItem.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
 class DecisionService {
   const DecisionService();
 
@@ -78,6 +113,30 @@ class DecisionService {
       timeout: ApiService.defaultTimeout,
     );
     return Plot.fromJson(json);
+  }
+
+  /// Calls the auto-analysis endpoint to infer soil type, water source,
+  /// top crops and weather zone from coordinates and existing datasets.
+  Future<PlotAutoAnalyseResult> autoAnalysePlot({
+    required double centroidLat,
+    required double centroidLon,
+    required double areaAcres,
+    required String district,
+    required String state,
+  }) async {
+    final json = await ApiService.requestJson(
+      method: 'POST',
+      endpoint: '/api/v1/onboarding/plots/auto-analyse',
+      body: {
+        'centroid_lat': centroidLat,
+        'centroid_lon': centroidLon,
+        'area_acres': areaAcres,
+        'district': district,
+        'state': state,
+      },
+      timeout: ApiService.defaultTimeout,
+    );
+    return PlotAutoAnalyseResult.fromJson(json);
   }
 
   /// Fetches a single saved plot with its boundary polygon and measurement provenance.

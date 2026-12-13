@@ -69,13 +69,15 @@ def main() -> int:
     weather_runs = []
     try:
         for district in ingestion_scheduler._priority_districts():
-            run = weather_ingestor.backfill_district_history(
+            runs = weather_ingestor.backfill_district_history(
                 db,
                 district=district,
                 start_date=start_dt,
                 end_date=end_dt,
             )
-            weather_runs.append({"district": district, "status": run.status, "inserted": run.records_inserted})
+            total_inserted = sum(r.records_inserted for r in runs)
+            status = "COMPLETED" if runs else "SKIPPED"
+            weather_runs.append({"district": district, "status": status, "inserted": total_inserted, "runs": len(runs)})
     finally:
         db.close()
 
