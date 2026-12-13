@@ -117,6 +117,38 @@ sequenceDiagram
     App-->>User: Display result
 ```
 
+### Profit prediction algorithm
+
+The `POST /api/v1/profit/predict` pipeline resolves the saved farm and environmental context, then evaluates each eligible crop using Agry-Key's suitability, yield, cultivation-cost, and market-price services. The prediction is evidence-gated: missing cost categories are not treated as zero, and incomplete or low-confidence projections are not promoted as reliable recommendations.
+
+```mermaid
+flowchart TD
+    Request[Farm area, location, season, risk tolerance and optional budget] --> Context[Resolve soil, weather and farm context]
+    Context --> Crops[Select supported crop candidates]
+    Crops --> Suitability[Assess crop suitability]
+    Suitability --> Yield[Estimate yield range and total production]
+    Yield --> Costs[Estimate itemized cultivation costs; retain unknown categories]
+    Costs --> Price[Resolve observed market price or permitted validated forecast]
+    Price --> Marketable[Convert units and apply marketable-yield percentage]
+    Marketable --> Revenue[Expected revenue = marketable production x expected price]
+    Costs --> TotalCosts[Total costs = cultivation investment + selling expenses]
+    Revenue --> Profit[Net profit = revenue - total costs; ROI = net profit / total costs]
+    TotalCosts --> Profit
+    Profit --> Evidence{Complete projection, all costs accounted for, and HIGH or MEDIUM confidence?}
+    Evidence -->|Yes| Rank[Rank by expected net profit and derive risk / budget recommendations]
+    Evidence -->|No| Partial[Show as incomplete or directional; do not promote as a reliable winner]
+    Rank --> Scenarios{Validated forecast interval or at least 3 historical price dates?}
+    Scenarios -->|Yes| Range[Calculate conservative, expected and optimistic scenarios]
+    Scenarios -->|No| Omit[Leave scenario ranges unavailable]
+    Range --> Result[Return ranked crops, costs, profit, ROI and evidence status]
+    Omit --> Result
+    Partial --> Result
+```
+
+Recommendation categories include best expected profit, risk-adjusted option, lowest investment, and budget-compatible option when reliable evidence supports them. Risk-adjusted ranking uses the conservative scenario for low risk tolerance, expected profit for high tolerance, and a conservative/expected blend otherwise. Incomplete projections remain visible with caveats; missing data is not fabricated.
+
+Implementation: [`profit_intelligence_service.py`](backend/app/services/profit_intelligence_service.py) orchestrates the pipeline and recommendation rules; [`financial_decision_service.py`](backend/app/services/financial_decision_service.py) evaluates crop-level inputs, financial formulas, confidence, and scenario ranges.
+
 ### Data trust and availability flow
 
 ```mermaid
