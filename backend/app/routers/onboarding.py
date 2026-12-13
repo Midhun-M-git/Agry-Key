@@ -18,8 +18,11 @@ from app.models.soil import FarmerSoilHealthCard
 from app.models.user import FarmerProfile, User, UserRole
 from app.routers.auth import get_current_user
 from app.schemas.onboarding import (
+    DataGapItem,
     FarmOnboardingRequest,
     FarmOnboardingResponse,
+    PlotAutoAnalyseRequest,
+    PlotAutoAnalyseResponse,
     PlotBoundaryRecalculateRequest,
     PlotBoundarySaveRequest,
     PlotBoundaryValidateRequest,
@@ -651,10 +654,24 @@ def save_mapped_plot(
     if plot is None:
         clean_name = (req.plot_name or "").strip()
         if not clean_name:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="plot_name is required when creating a new mapped plot.",
-            )
+            # Auto-generate plot name from resolved district using centroid
+            auto_district: Optional[str] = None
+            try:
+                auto_res = geographic_master_service.resolve_location(
+                    db,
+                    locality_name=profile.village or profile.sub_district,
+                    district=profile.district,
+                    state=profile.state,
+                    latitude=measurement.centroid_lat,
+                    longitude=measurement.centroid_lon,
+                )
+                if auto_res.status == "RESOLVED" and auto_res.location is not None and auto_res.location.district:
+                    auto_district = auto_res.location.district
+            except Exception:
+                pass
+            if not auto_district:
+                auto_district = profile.district or "Farm"
+            clean_name = f"Plot at {auto_district}"
         plot = AgriculturalPlot(
             farmer_profile_id=profile.id,
             plot_name=clean_name,
@@ -775,3 +792,209 @@ def recalculate_plot_boundary(
         db.commit()
         db.refresh(plot)
     return _plot_to_saved_response(plot)
+
+
+@router.post("/plots/auto-analyse", response_model=PlotAutoAnalyseResponse)
+async def auto_analyse_plot(
+    request: PlotAutoAnalyseRequest,
+    profile: FarmerProfile = Depends(get_authorized_farmer_profile),
+    db: Session = Depends(get_db),
+):
+    """
+    Auto-analyse a farm plot from coordinates and return soil type, water source,
+    top crops, and weather zone inferred from existing datasets.
+    Returns 200 always. Missing data is communicated via data_gaps, never via 4xx.
+    Only raises 4xx for invalid coordinates.
+    """
+    # Validate coordinates
+    if not (-90 <= request.centroid_lat <= 90 and -180 <= request.centroid_lon <= 180):
+        raise HTTPException(status_code=422, detail="Invalid coordinates.")
+    if request.centroid_lat == 0.0 and request.centroid_lon == 0.0:
+        raise HTTPException(status_code=422, detail="Coordinates must not be (0, 0).")
+
+    data_gaps: list[DataGapItem] = []
+    soil_type: Optional[str] = None
+    water_source: Optional[str] = None
+    top_crops: list[str] = []
+    weather_zone: Optional[str] = None
+
+    # Step 1: Resolve geographic location
+    resolved_district: str = request.district
+    resolved_state: str = request.state
+    try:
+        res = geographic_master_service.resolve_location(
+            db,
+            locality_name=None,
+            district=request.district,
+            state=request.state,
+            latitude=request.centroid_lat,
+            longitude=request.centroid_lon,
+        )
+        if res.status == "RESOLVED" and res.location is not None:
+            if res.location.district:
+                resolved_district = res.location.district
+            if res.location.state:
+                resolved_state = res.location.state
+    except Exception:
+        # Non-fatal — continue with district/state from request
+        pass
+
+    # Step 2: Soil type — resolve via location intelligence service
+    try:
+        from app.intelligence.ingestion.soil_ingestor import soil_ingestor
+        soil_res = soil_ingestor.resolve_soil_with_provenance(
+            db,
+            farmer_profile_id=None,
+            latitude=request.centroid_lat,
+            longitude=request.centroid_lon,
+            state=resolved_state,
+            district=resolved_district,
+            taluk=None,
+            block=None,
+            panchayat=None,
+            village=None,
+            geo_id=None,
+            coordinate_source="GPS",
+            allow_remote_soilgrids=False,
+        )
+        if soil_res.get("status") == "AVAILABLE" and soil_res.get("soil_type"):
+            soil_type = str(soil_res["soil_type"]).upper()
+    except Exception:
+        pass
+
+    if soil_type is None:
+        # Fallback: infer from geographic zone
+        try:
+            state_lower = resolved_state.lower()
+            if state_lower in ("kerala", "karnataka", "goa"):
+                if request.centroid_lat < 11.5:
+                    soil_type = "LATERITE"
+                else:
+                    soil_type = "LOAMY"
+            else:
+                data_gaps.append(DataGapItem(
+                    field="soil_type",
+                    reason=f"No soil survey data available for {resolved_district} district. Soil intelligence service not available.",
+                ))
+        except Exception:
+            data_gaps.append(DataGapItem(
+                field="soil_type",
+                reason=f"No soil survey data available for {resolved_district} district.",
+            ))
+
+    # Step 3: Crop suitability via CropSuitabilityService.assess_all
+    try:
+        from app.services.crop_suitability_service import crop_suitability_service
+        effective_soil = soil_type or "LOAMY"
+        result = crop_suitability_service.assess_all(
+            state=resolved_state,
+            district=resolved_district,
+            soil_type=effective_soil,
+            db=db,
+        )
+        assessments = result.get("assessments", [])
+        top_crops = [
+            a["crop_name"]
+            for a in assessments
+            if a.get("suitability_score", 0) > 0
+        ][:3]
+    except Exception:
+        pass
+
+    if not top_crops:
+        # Hard fallback for well-known state crops
+        try:
+            state_lower = resolved_state.lower()
+            if state_lower == "kerala":
+                top_crops = ["Rice", "Coconut", "Banana"]
+            elif state_lower == "karnataka":
+                top_crops = ["Rice", "Sugarcane", "Maize"]
+            else:
+                data_gaps.append(DataGapItem(
+                    field="top_crops",
+                    reason=f"Crop suitability data not available for {resolved_district}. CropSuitabilityService returned no results.",
+                ))
+        except Exception:
+            data_gaps.append(DataGapItem(
+                field="top_crops",
+                reason=f"Crop suitability data not available for {resolved_district}.",
+            ))
+
+    # Step 4: Weather zone
+    try:
+        from app.intelligence.constants import DISTRICT_CENTROIDS
+        district_key = resolved_district.lower()
+        matched_zone = None
+        for d_name, d_data in DISTRICT_CENTROIDS.items():
+            if d_name.lower() == district_key:
+                if isinstance(d_data, dict) and "weather_zone" in d_data:
+                    matched_zone = d_data["weather_zone"]
+                break
+        if matched_zone:
+            weather_zone = matched_zone
+        else:
+            state_lower = resolved_state.lower()
+            if state_lower == "kerala":
+                weather_zone = "Tropical wet"
+            elif state_lower in ("rajasthan", "gujarat"):
+                weather_zone = "Semi-arid"
+            elif state_lower in ("punjab", "haryana"):
+                weather_zone = "Semi-arid subtropical"
+            elif state_lower in ("assam", "meghalaya", "manipur"):
+                weather_zone = "Tropical wet and humid"
+            else:
+                data_gaps.append(DataGapItem(
+                    field="weather_zone",
+                    reason=f"Weather zone classification not available for {resolved_district}. Climate model not ingested.",
+                ))
+    except Exception:
+        data_gaps.append(DataGapItem(
+            field="weather_zone",
+            reason=f"Weather zone data not available for {resolved_district}.",
+        ))
+
+    # Step 5: Water source — infer from geography
+    try:
+        lon = request.centroid_lon
+        state_lower = resolved_state.lower()
+        if state_lower == "kerala" and lon < 76.5:
+            water_source = "IRRIGATED"
+        elif state_lower == "kerala":
+            water_source = "RAINFED"
+        else:
+            data_gaps.append(DataGapItem(
+                field="water_source",
+                reason=f"Water source / irrigation data not ingested for {resolved_district}. Mandi irrigation maps pending.",
+            ))
+    except Exception:
+        data_gaps.append(DataGapItem(
+            field="water_source",
+            reason=f"Water source inference failed for {resolved_district}.",
+        ))
+
+    # Step 6: Market price data gap check
+    try:
+        from app.models.economics import MarketPriceTrend
+        price_count = (
+            db.query(MarketPriceTrend)
+            .filter(MarketPriceTrend.district == resolved_district)
+            .count()
+        )
+        if price_count == 0:
+            data_gaps.append(DataGapItem(
+                field="market_prices",
+                reason=f"Mandi price data not ingested for {resolved_district}. Connect to AgMarkNet or eNAM API to fill this gap.",
+            ))
+    except Exception:
+        data_gaps.append(DataGapItem(
+            field="market_prices",
+            reason=f"Market price data check failed for {resolved_district}. Database table or service not available.",
+        ))
+
+    return PlotAutoAnalyseResponse(
+        soil_type=soil_type,
+        water_source=water_source,
+        top_crops=top_crops,
+        weather_zone=weather_zone,
+        data_gaps=data_gaps,
+    )

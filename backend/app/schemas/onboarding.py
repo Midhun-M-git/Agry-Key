@@ -252,3 +252,24 @@ class SavedFarmProfileResponse(BaseModel):
     latest_soil_health_card: Optional[SavedSoilHealthSummary] = None
     unit_counts: Dict[str, int]
 
+
+class PlotAutoAnalyseRequest(BaseModel):
+    centroid_lat: float
+    centroid_lon: float
+    area_acres: float
+    district: str
+    state: str
+
+
+class DataGapItem(BaseModel):
+    field: str
+    reason: str
+
+
+class PlotAutoAnalyseResponse(BaseModel):
+    soil_type: Optional[str] = None
+    water_source: Optional[str] = None
+    top_crops: List[str] = []
+    weather_zone: Optional[str] = None
+    data_gaps: List[DataGapItem] = []
+
