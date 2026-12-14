@@ -9,7 +9,7 @@ import httpx
 from app.core.config import settings
 from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
 
-from app.intelligence.ingestion.soil_ingestor import SOILGRIDS_URL, soil_ingestor
+from app.intelligence.ingestion.soil_ingestor import soil_ingestor
 from app.intelligence.processing.evidence import today_ist
 from app.intelligence.processing.validator import validate_market_record
 from app.services.agmarknet_fetcher import AgmarknetFetcher
@@ -59,8 +59,9 @@ async def _json(url, params):
 
 
 async def _soil(lat, lon):
-    raw = await _json(SOILGRIDS_URL, {"lat": lat, "lon": lon, "depth": "0-5cm", "value": "mean",
-                                      "property": ["phh2o", "clay", "soc", "sand"]})
+    raw = await asyncio.to_thread(soil_ingestor.adapter.fetch_point, lat, lon)
+    if not raw:
+        return None
     parsed = soil_ingestor.adapter.parse_record(raw, datetime.now(timezone.utc))
     return {k: parsed.get(k) for k in ("ph_level", "clay_percent", "organic_carbon_percent", "soil_texture")}
 
@@ -71,7 +72,7 @@ async def _weather(lat, lon):
         "current": "temperature_2m,soil_moisture_0_to_1cm", "daily": "et0_fao_evapotranspiration",
     })
     current = raw["current"]
-    if raw["daily"]["time"][0] != today_ist().isoformat():
+    if raw["daily"]["time"][0] != today_ist().isoformat() or current["time"][:10] != today_ist().isoformat():
         return None
     return dict(temperature_c=current.get("temperature_2m"), topsoil_m3_m3=current.get("soil_moisture_0_to_1cm"),
                 et0_mm=raw["daily"]["et0_fao_evapotranspiration"][0], time=current["time"])
@@ -112,7 +113,7 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
         "soil_ph": _valid(soil.get("ph_level"), 0, 14),
         "clay": _valid(soil.get("clay_percent"), 0, 100),
         "organic_carbon": _valid(soil.get("organic_carbon_percent"), 0, 100),
-        "temperature": _valid(weather.get("temperature_c"), -60, 65),
+        "temperature": _valid(weather.get("temperature_c"), -10, 60),
         "moisture": _valid(weather.get("topsoil_m3_m3"), 0, 1),
         "et0": _valid(weather.get("et0_mm"), 0, 50),
         "rainfall": _valid(nasa.get("annual_rainfall_mm"), 0, 36525),
@@ -121,6 +122,10 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
         "agmarknet": bool(market),
     }
     missing = [k for k, ok in checks.items() if not ok]
+    market_names = {
+        profile.canonical_market_name.casefold() for name in market or ()
+        if (profile := agricultural_data_service.get_crop_profile(name))
+    }
     eligible, excluded = [], {}
     for crop in agricultural_data_service.list_supported_crops():
         windows = KAU_ICAR_SUPPLEMENTAL_METADATA.get(crop.crop_id, {}).get("seasons", [])
@@ -133,7 +138,7 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
             excluded[crop.crop_id] = "soil_ph"
         elif checks["temperature"] and not crop.temp_tolerable_c[0] <= weather["temperature_c"] <= crop.temp_tolerable_c[1]:
             excluded[crop.crop_id] = "temperature"
-        elif not ({agricultural_data_service.get_crop_profile(c).canonical_market_name.casefold() for c in market or [] if agricultural_data_service.get_crop_profile(c)} & {crop.crop_name.casefold(), crop.canonical_market_name.casefold()}):
+        elif not (market_names & {crop.crop_name.casefold(), crop.canonical_market_name.casefold()}):
             excluded[crop.crop_id] = "agmarknet"
         elif not missing:
             eligible.append(crop.crop_id)
@@ -141,11 +146,11 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
                 soilgrids=soil, open_meteo=weather, nasa_power=nasa, fuel=fuel, agmarknet=market or [])
 
 
-async def collect_telemetry(latitude, longitude, state, district, official_fuel=None):
+async def collect_telemetry(latitude, longitude, state, district, official_fuel=None, current_market=()):
     day = today_ist()
     if latitude is None or longitude is None or not state or not district or settings.ENVIRONMENT in ("test", "testing"):
         return build_energy_coupled_knowledge_base(soil=None, weather=None, nasa=None, fuel=official_fuel,
-                                                   market=[], state=state or "", day=day)
+                                                   market=list(current_market), state=state or "", day=day)
     point = (round(latitude, 4), round(longitude, 4))
     region = (state, district, day)
     results = await asyncio.gather(
@@ -158,4 +163,5 @@ async def collect_telemetry(latitude, longitude, state, district, official_fuel=
     )
     soil, weather, nasa, fuel, market = [None if isinstance(v, BaseException) else v for v in results]
     return build_energy_coupled_knowledge_base(soil=soil, weather=weather, nasa=nasa,
-                                               fuel=official_fuel or fuel, market=market, state=state, day=day)
+                                               fuel=official_fuel or fuel, market=sorted(set(market or ()) | set(current_market)),
+                                               state=state, day=day)

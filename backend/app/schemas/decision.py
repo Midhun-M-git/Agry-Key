@@ -29,10 +29,12 @@ from app.intelligence.decision.units import (
     price_to_inr_per_tonne,
     resolve_water_supply_observation,
 )
+from app.schemas.crop_advice import CropAdviceAvailability
 from app.services.agricultural_data_service import agricultural_data_service
 from app.services.cultivation_cost_service import COST_CATEGORIES, normalize_cost_category
 
 DECISION_API_SCHEMA_VERSION = "decision-api-v1.0"
+KNOWN_PRICE_ONLY_CROP_IDS = frozenset({"cotton", "maize", "pulses", "wheat"})
 
 # Explicit API-to-downstream unit mappings so accepted DTO units match downstream M1/M4/M5 services cleanly.
 SUPPORTED_COST_UNIT_MAP: Dict[str, str] = {
@@ -98,6 +100,9 @@ def _ensure_finite(value: Optional[float], field_name: str) -> Optional[float]:
 def _normalize_crop_identifier(crop_key: str) -> str:
     profile = agricultural_data_service.get_crop_profile(crop_key)
     if profile is None:
+        normalized = crop_key.strip().lower().replace(" ", "_")
+        if normalized in KNOWN_PRICE_ONLY_CROP_IDS:
+            return normalized
         supported = ", ".join(p.crop_id for p in agricultural_data_service.list_supported_crops())
         raise ValueError(f"Unsupported crop '{crop_key}'. Supported crops: {supported}.")
     return profile.crop_id
@@ -604,6 +609,7 @@ class DecisionPlanResponse(BaseModel):
     missing_inputs: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
     disclaimers: List[str] = Field(default_factory=list)
+    crop_advice_availability: List[CropAdviceAvailability] = Field(default_factory=list)
 
 
 class AutoDecisionRequest(BaseModel):
@@ -670,3 +676,4 @@ class AutoDecisionResponse(BaseModel):
     decision_plan: Optional[DecisionPlanResponse] = None
     stale_warnings: List[str] = Field(default_factory=list)
     last_updated_at: Optional[str] = None
+    crop_advice_availability: List[CropAdviceAvailability] = Field(default_factory=list)

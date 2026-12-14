@@ -52,6 +52,8 @@ from app.services.agricultural_data_service import AgriculturalDataService, agri
 
 logger = logging.getLogger(__name__)
 
+PRICE_ONLY_CROP_IDS = frozenset({"cotton", "maize", "pulses", "wheat"})
+
 
 def _dedupe_preserve_order(items: List[str]) -> List[str]:
     seen: set[str] = set()
@@ -111,6 +113,12 @@ class DecisionOrchestrationService:
         for raw_crop in requested_crops:
             profile = self.data_service.get_crop_profile(raw_crop)
             if profile is None:
+                crop_id = raw_crop.strip().lower().replace(" ", "_")
+                if crop_id in PRICE_ONLY_CROP_IDS:
+                    if crop_id not in seen_ids:
+                        seen_ids.add(crop_id)
+                        resolved.append(crop_id)
+                    continue
                 supported = ", ".join(p.crop_id for p in self.data_service.list_supported_crops())
                 raise ValueError(f"Unsupported crop '{raw_crop}'. Supported crops: {supported}.")
             if profile.crop_id not in seen_ids:

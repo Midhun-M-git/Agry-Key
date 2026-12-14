@@ -131,6 +131,7 @@ def test_yield_forecaster_insufficient_data_and_evaluation(db_session):
                 "cultivated_area_ha": 35000.0 + (yr - 2015) * 100.0,
                 "production_tonnes": (35000.0 + (yr - 2015) * 100.0) * (base_y + (yr - 2015) * 0.05),
                 "official_source": "DES Kerala",
+                "publication_date": f"{yr + 1}-12-01",
             })
     production_ingestor.ingest_records(db_session, rows)
     eval_res = yield_forecaster.evaluate_yield_models(db_session, "Paddy", "Palakkad")

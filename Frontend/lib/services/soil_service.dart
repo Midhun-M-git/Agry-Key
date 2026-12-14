@@ -3,13 +3,16 @@ import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import 'token_service.dart';
 
+const soilGridsCredit =
+    'Soil data: ISRIC — World Soil Information, SoilGrids v2.0 (CC BY 4.0)';
+
 class SoilReportItem {
   final int id;
   final int farmerProfileId;
   final String? plotName;
   final String? shcNumber;
-  final double phLevel;
-  final double organicCarbonPercent;
+  final double? phLevel;
+  final double? organicCarbonPercent;
   final String nitrogenStatus;
   final String phosphorusStatus;
   final String potassiumStatus;
@@ -31,17 +34,25 @@ class SoilReportItem {
   });
 
   factory SoilReportItem.fromJson(Map<String, dynamic> json) {
+    String nutrient(String key) {
+      final value = json[key];
+      return value is String && const {'LOW', 'MEDIUM', 'HIGH'}.contains(value)
+          ? value
+          : 'Unknown';
+    }
+
     return SoilReportItem(
       id: json['id'] as int? ?? 0,
       farmerProfileId: json['farmer_profile_id'] as int? ?? 0,
       plotName: json['plot_name'] as String?,
       shcNumber: json['shc_number'] as String?,
-      phLevel: (json['ph_level'] as num?)?.toDouble() ?? 6.5,
-      organicCarbonPercent: (json['organic_carbon_percent'] as num?)?.toDouble() ?? 0.6,
-      nitrogenStatus: json['nitrogen_status'] as String? ?? 'MEDIUM',
-      phosphorusStatus: json['phosphorus_status'] as String? ?? 'MEDIUM',
-      potassiumStatus: json['potassium_status'] as String? ?? 'MEDIUM',
-      testingLabName: json['testing_lab_name'] as String? ?? 'District Soil Testing Lab',
+      phLevel: (json['ph_level'] as num?)?.toDouble(),
+      organicCarbonPercent:
+          (json['organic_carbon_percent'] as num?)?.toDouble(),
+      nitrogenStatus: nutrient('nitrogen_status'),
+      phosphorusStatus: nutrient('phosphorus_status'),
+      potassiumStatus: nutrient('potassium_status'),
+      testingLabName: json['testing_lab_name'] as String? ?? 'Not reported',
       issueDate: json['issue_date'] as String?,
     );
   }
@@ -70,22 +81,14 @@ class SoilRecommendationItem {
 class SoilHealthData {
   final String district;
   final String soilType;
-  final double averagePh;
-  final double averageOc;
   final List<SoilRecommendationItem> recommendations;
   final List<SoilReportItem> userReports;
-  final List<String> suitableCrops;
-  final String? surveyAuthority;
 
   SoilHealthData({
     required this.district,
     required this.soilType,
-    required this.averagePh,
-    required this.averageOc,
     required this.recommendations,
     required this.userReports,
-    this.suitableCrops = const [],
-    this.surveyAuthority,
   });
 }
 
@@ -97,25 +100,17 @@ class SoilService {
   }) async {
     List<SoilRecommendationItem> recommendations = [];
     List<SoilReportItem> userReports = [];
-    List<String> suitableCrops = [];
-    String? surveyAuthority;
-    double avgPh = 0.0;
-    double avgOc = 0.0;
 
     if (district.trim().isEmpty) {
       return SoilHealthData(
         district: '',
         soilType: soilType,
-        averagePh: 0.0,
-        averageOc: 0.0,
         recommendations: [],
         userReports: [],
-        suitableCrops: [],
-        surveyAuthority: null,
       );
     }
 
-    // 1. Fetch district soil recommendations and survey
+    // General guidance only. Local values come from the authenticated resolver.
     try {
       final recUri = Uri.parse(
         '${ApiConfig.baseUrl}/api/v1/soil/recommendations?district=${Uri.encodeComponent(district)}&soil_type=${Uri.encodeComponent(soilType)}',
@@ -125,21 +120,9 @@ class SoilService {
         final decoded = jsonDecode(res.body) as Map<String, dynamic>;
         final rawRecs = decoded['recommendations'] as List<dynamic>? ?? [];
         recommendations = rawRecs
-            .map((r) => SoilRecommendationItem.fromJson(r as Map<String, dynamic>))
+            .map((r) =>
+                SoilRecommendationItem.fromJson(r as Map<String, dynamic>))
             .toList();
-
-        final survey = decoded['regional_survey'] as Map<String, dynamic>?;
-        if (survey != null) {
-          surveyAuthority = survey['survey_authority'] as String?;
-          final taluks = survey['panchayaths_and_taluks'] as List<dynamic>? ?? [];
-          if (taluks.isNotEmpty) {
-            final firstTaluk = taluks.first as Map<String, dynamic>;
-            avgPh = (firstTaluk['ph_level'] as num?)?.toDouble() ?? 0.0;
-            avgOc = (firstTaluk['organic_carbon_percent'] as num?)?.toDouble() ?? 0.0;
-            final crops = firstTaluk['suitable_crops'] as List<dynamic>? ?? [];
-            suitableCrops = crops.map((c) => c.toString()).toList();
-          }
-        }
       }
     } catch (_) {}
 
@@ -148,10 +131,11 @@ class SoilService {
       try {
         final token = await TokenService.getAccessToken();
         if (token != null && token.isNotEmpty) {
-          final repUri = Uri.parse('${ApiConfig.baseUrl}/api/v1/soil/report?farmer_profile_id=$farmerProfileId');
-          final repRes = await http
-              .get(repUri, headers: {'Authorization': 'Bearer $token'})
-              .timeout(const Duration(seconds: 10));
+          final repUri = Uri.parse(
+              '${ApiConfig.baseUrl}/api/v1/soil/report?farmer_profile_id=$farmerProfileId');
+          final repRes = await http.get(repUri, headers: {
+            'Authorization': 'Bearer $token'
+          }).timeout(const Duration(seconds: 10));
           if (repRes.statusCode == 200) {
             final decoded = jsonDecode(repRes.body) as Map<String, dynamic>;
             final rawReports = decoded['reports'] as List<dynamic>? ?? [];
@@ -166,12 +150,8 @@ class SoilService {
     return SoilHealthData(
       district: district,
       soilType: soilType,
-      averagePh: avgPh,
-      averageOc: avgOc,
       recommendations: recommendations,
       userReports: userReports,
-      suitableCrops: suitableCrops,
-      surveyAuthority: surveyAuthority,
     );
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -434,5 +435,57 @@ void main() {
     expect(find.byType(DashboardScreen), findsOneWidget);
     expect(find.byType(LocationSetupScreen), findsNothing);
     expect(find.text('Palakkad, Kerala'), findsOneWidget);
+  });
+  testWidgets('Profile timeout preserves planting on the saved plot',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'access_token': 'test.${base64Url.encode(utf8.encode(jsonEncode({
+            'sub': 'test'
+          })))}.test',
+      'farm_payload': jsonEncode({
+        'farmer_profile_id': 42,
+        'district': 'Thrissur',
+        'state': 'Kerala',
+        'plots': [
+          {
+            'id': 8,
+            'farmer_confirmed': true,
+            'latitude': 10.5,
+            'longitude': 76.2,
+            'acreage': 1
+          }
+        ]
+      }),
+      'plot_address_v1_42': jsonEncode({
+        'district': 'Thrissur',
+        'state': 'Kerala',
+        'latitude': 10.5,
+        'longitude': 76.2
+      }),
+    });
+    await tester.pumpWidget(_buildRouterApp(
+        initialLocation: '/dashboard',
+        decisionService: _TestDecisionService(
+            onGetFarm: () async => throw const ApiException(
+                message: 'timeout', isNetworkError: true))));
+    await _pumpUntilSettledDashboard(tester);
+    expect(find.text('I already planted'), findsOneWidget);
+    expect(find.textContaining('Using your saved plot'), findsOneWidget);
+    expect(find.text('Weather: unknown'), findsNothing);
+    final compare = find.text('Compare your own figures');
+    await tester.ensureVisible(compare);
+    await tester.tap(compare);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    expect(find.byType(ChoiceChip), findsWidgets);
+    await tester.tap(compare);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.ensureVisible(find.text('I already planted'));
+    await tester.tap(find.text('I already planted'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('What did you plant?'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

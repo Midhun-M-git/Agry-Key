@@ -53,6 +53,8 @@ class CostIngestor:
                     unit=norm["unit"],
                     district=norm["district"],
                     effective_date=norm["effective_date"],
+                    effective_from=norm["effective_from"],
+                    effective_to=norm["effective_to"],
                     source=norm["source"],
                     season=norm.get("season"),
                 )
@@ -83,6 +85,8 @@ class CostIngestor:
                         district=norm["district"],
                         season=norm.get("season"),
                         effective_date=norm["effective_date"],
+                        effective_from=norm["effective_from"],
+                        effective_to=norm["effective_to"],
                         source=norm["source"],
                         data_quality=norm["data_quality"],
                         validation_status=norm["validation_status"],

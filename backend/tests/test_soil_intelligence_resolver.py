@@ -655,9 +655,10 @@ def test_downstream_suitability_yield_and_decision_preserve_soil_provenance(db_s
         auto_body = auto_res.json()
         assert auto_body["data_collection_status"]["soil"]["evidence_type"] == "ESTIMATED"
         assert auto_body["data_collection_status"]["soil"]["data_quality"] == DataQuality.ESTIMATED.value
-        assert auto_body["decision_plan"]["input_provenance"]["soil_ph"]["data_quality"] == DataQuality.ESTIMATED.value
-        assert auto_body["decision_plan"]["input_provenance"]["soil_ph"]["source"] == "SoilGrids v2.0"
-        assert auto_body["decision_plan"]["input_provenance"]["soil_ph"]["value"] == pytest.approx(5.6)
+        assert auto_body["decision_plan"] is None
+        assert auto_body["data_collection_status"]["missing_evidence"]
+        assert auto_body["data_collection_status"]["soil"]["source"] == "SoilGrids v2.0"
+        assert auto_body["data_collection_status"]["soil"]["ph_level"] == pytest.approx(5.6)
     finally:
         app.dependency_overrides.clear()
 

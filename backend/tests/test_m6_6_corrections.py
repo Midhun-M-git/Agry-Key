@@ -223,6 +223,7 @@ def test_yield_estimation_service_fallback_and_fold_pipeline(db):
                 "cultivated_area_ha": 35000.0 + (yr - 2015) * 150.0,
                 "production_tonnes": (35000.0 + (yr - 2015) * 150.0) * (base_y + (yr - 2015) * 0.08),
                 "official_source": "DES Kerala",
+                "publication_date": f"{yr + 1}-12-01",
             })
     production_ingestor.ingest_records(db, rows)
     eval_res = yield_forecaster.evaluate_yield_models(db, "Paddy", "Palakkad")
@@ -230,7 +231,9 @@ def test_yield_estimation_service_fallback_and_fold_pipeline(db):
     assert "ridge" in eval_res["results"]
 
 
-def test_seasonal_cultivation_cost_retrieval_and_isolation(db):
+def test_seasonal_cultivation_cost_retrieval_and_isolation(db, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr("app.services.cultivation_cost_service.today_ist", lambda: date(2026, 10, 1))
     run = cost_ingestor.ingest_records(
         db,
         [
@@ -244,6 +247,7 @@ def test_seasonal_cultivation_cost_retrieval_and_isolation(db):
                 "season": "VIRIPPU",
                 "effective_date": "2026-06-01",
                 "source": "DES Kerala",
+                "fetched_at": datetime.now(timezone.utc),
             },
             {
                 "crop": "Paddy",
@@ -253,8 +257,10 @@ def test_seasonal_cultivation_cost_retrieval_and_isolation(db):
                 "state": "Kerala",
                 "district": "Palakkad",
                 "season": "MUNDAKAN",
-                "effective_date": "2026-10-01",
+                "effective_from": "2026-10-01",
+                "effective_to": "2027-03-31",
                 "source": "DES Kerala",
+                "fetched_at": datetime.now(timezone.utc),
             },
         ],
     )
@@ -268,3 +274,11 @@ def test_seasonal_cultivation_cost_retrieval_and_isolation(db):
     )
     assert res_v["cost_matrix"]["total_cultivation_cost_per_ha"] == 3200.0
     assert res_m["cost_matrix"]["total_cultivation_cost_per_ha"] == 4100.0
+
+    from app.models.economics import CultivationCostRecord
+    scoped = db.query(CultivationCostRecord).filter_by(season="MUNDAKAN", district="Palakkad", source="DES Kerala")
+    row = scoped.one()
+    assert row.effective_date == row.effective_from == date(2026, 10, 1)
+    assert scoped.filter(CultivationCostRecord.active_on(date(2026, 9, 30))).count() == 0
+    assert scoped.filter(CultivationCostRecord.active_on(date(2027, 3, 31))).count() == 1
+    assert scoped.filter(CultivationCostRecord.active_on(date(2027, 4, 1))).count() == 0

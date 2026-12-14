@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
+from app.schemas.crop_advice import CropAdviceAvailability
 
 
 class EvidenceSourceSchema(BaseModel):
@@ -35,6 +36,9 @@ class CropSuitabilityAssessmentSchema(BaseModel):
     area_advisory: Optional[str] = None
     explanation: str
     evidence_sources: List[EvidenceSourceSchema]
+    price_available: bool = False
+    advice_available: bool = True
+    advice_unavailable_reason: Optional[str] = None
 
 
 class CropSuitabilityResponse(BaseModel):
@@ -46,6 +50,7 @@ class CropSuitabilityResponse(BaseModel):
     resolved_context: Dict[str, Any]
     input_provenance: Dict[str, str]
     assessments: List[CropSuitabilityAssessmentSchema]
+    price_only_crops: List[CropAdviceAvailability] = Field(default_factory=list)
 
 
 class YieldEstimationRequest(BaseModel):
@@ -123,6 +128,9 @@ class YieldEstimationResponse(BaseModel):
     missing_inputs: List[str]
     limiting_factors: List[str]
     soil_provenance: Optional[Dict[str, Any]] = None
+    price_available: bool = False
+    advice_available: bool = True
+    advice_unavailable_reason: Optional[str] = None
     explanation: str
     disclaimer: str
 
@@ -148,6 +156,7 @@ class CropCatalogResponse(BaseModel):
     region_focus: str
     crops: List[CropCatalogItemSchema]
     data_sources: List[Dict[str, Any]]
+    price_only_crops: List[CropAdviceAvailability] = Field(default_factory=list)
 
 
 class FarmerCostItemInput(BaseModel):
@@ -211,4 +220,7 @@ class CultivationCostResponse(BaseModel):
     missing_information: List[str]
     explanation: str
     disclaimer: str
+    price_available: bool = False
+    advice_available: bool = True
+    advice_unavailable_reason: Optional[str] = None
 

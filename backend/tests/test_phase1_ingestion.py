@@ -214,6 +214,7 @@ def test_duplicate_records_idempotent_and_historical_dates_preserved():
     rec_day2 = {
         **rec_day1,
         "modal_price": 4350.0,
+        "max_price": 4500.0,
         "observation_date": day2,
     }
 

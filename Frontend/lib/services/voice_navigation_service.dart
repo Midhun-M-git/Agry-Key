@@ -6,6 +6,7 @@ import '../core/locale_provider.dart';
 import '../screens/alerts_screen.dart';
 import '../screens/community_screen.dart';
 import '../screens/crop_advisory_screen.dart';
+import 'planting_cycle.dart';
 import '../screens/market_screen.dart';
 import '../screens/schemes_screen.dart';
 import '../screens/weather_screen.dart';
@@ -51,6 +52,7 @@ class VoiceNavigationService {
       ValueNotifier<String>("");
   static final ValueNotifier<String> lastResponseNotifier =
       ValueNotifier<String>("");
+  static final plantingRequest = ValueNotifier<String?>(null);
   static final ValueNotifier<String?> errorNotifier =
       ValueNotifier<String?>(null);
 
@@ -418,6 +420,13 @@ class VoiceNavigationService {
     await stopListening();
     stateNotifier.value = VoiceInteractionState.processing;
 
+    final planting = declaredPlanting(transcript);
+    if(currentScreenName=='dashboard' && planting!=null) {
+      stateNotifier.value=VoiceInteractionState.idle;
+      plantingRequest.value=planting;
+      plantingRequest.value=null;
+      return;
+    }
     final command = parseCommand(transcript) ?? VoiceCommand.askAdvisor;
 
     await executeCommand(

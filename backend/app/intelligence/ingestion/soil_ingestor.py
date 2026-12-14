@@ -6,11 +6,7 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-try:
-    import httpx
-except ImportError:
-    httpx = None
-
+from app.intelligence.ingestion.soilgrids_coverage import fetch_coverage
 from sqlalchemy.orm import Session
 
 from app.core.regions import district_registry
@@ -19,7 +15,6 @@ from app.intelligence.ingestion.base_ingestor import (
     BaseSourceAdapter,
     SourceAdapterMetadata,
     build_stable_dedupe_key,
-    retry_with_backoff,
 )
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.models.farm import AgriculturalPlot
@@ -27,8 +22,6 @@ from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard, SoilSpatia
 from app.services.geographic_master_service import geographic_master_service, normalize_geo_name
 
 logger = logging.getLogger(__name__)
-
-SOILGRIDS_URL = "https://rest.isric.org/soilgrids/v2.0/properties/query"
 
 
 def is_valid_coordinates(latitude: Optional[float], longitude: Optional[float]) -> bool:
@@ -78,28 +71,14 @@ class SoilGridsAdapter(BaseSourceAdapter):
                 "clay": "g/kg -> % (divide by 10)",
                 "sand": "g/kg -> % (divide by 10)",
             },
-            provenance="ISRIC SoilGrids v2.0 (CC BY 4.0) — Spatial Estimate",
+            provenance="ISRIC SoilGrids v2.0 (CC BY 4.0) â€” Spatial Estimate",
             availability_status="AVAILABLE",
         )
 
     def fetch_point(self, latitude: float, longitude: float, depth: str = "0-5cm") -> Optional[Dict[str, Any]]:
-        if httpx is None:
+        if not is_valid_coordinates(latitude, longitude):
             return None
-        params = {
-            "lon": round(float(longitude), 4),
-            "lat": round(float(latitude), 4),
-            "property": ["phh2o", "soc", "nitrogen", "clay", "sand"],
-            "depth": depth,
-            "value": "mean",
-        }
-
-        def _do_get() -> Dict[str, Any]:
-            with httpx.Client(timeout=self.timeout_seconds, headers={"User-Agent": "AgryKey-Agriculture/1.0"}) as client:
-                resp = client.get(SOILGRIDS_URL, params=params)
-                resp.raise_for_status()
-                return resp.json()
-
-        return retry_with_backoff(_do_get, max_retries=2)
+        return fetch_coverage(round(latitude, 4), round(longitude, 4), depth, self.timeout_seconds)
 
     def parse_record(self, raw: Dict[str, Any], fetched_at: datetime) -> Dict[str, Any]:
         layers = raw.get("properties", {}).get("layers", []) or []
@@ -302,7 +281,7 @@ class SoilIngestor:
             # SAVEPOINT-scoped flush (never committed): the cache write stays
             # inside the caller's transaction, so a successful refresh does not
             # commit unrelated pending changes and a failure rolls back only
-            # this write — never the caller's. Invalid rows refresh in place
+            # this write â€” never the caller's. Invalid rows refresh in place
             # instead of duplicating the unique dedupe_key.
             with db.begin_nested():
                 if existing is not None:

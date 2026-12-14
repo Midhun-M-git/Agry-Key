@@ -30,7 +30,13 @@ from app.intelligence.decision.allocation_models import (
 from app.intelligence.decision.allocation_sensitivity import run_allocation_sensitivity
 from app.intelligence.decision.allocation_validation import validate_allocation_solution
 from app.intelligence.decision.catalog_adapter import CropCatalogAdapter, crop_catalog_adapter
-from app.intelligence.decision.models import FarmProfileSpec, FeasibilityStatus, ObservationAreaScope
+from app.intelligence.decision.models import (
+    Crop,
+    CropAgronomicRequirements,
+    FarmProfileSpec,
+    FeasibilityStatus,
+    ObservationAreaScope,
+)
 from app.intelligence.decision.ranking import MCDACropRankingEngine, mcda_crop_ranking_engine
 from app.intelligence.decision.ranking_models import (
     CriterionEvidenceStatus,
@@ -41,6 +47,7 @@ from app.intelligence.decision.ranking_models import (
 from app.intelligence.decision.units import (
     UnitConversionError,
     area_to_hectares,
+    duration_to_days,
     resolve_water_supply_observation,
 )
 
@@ -75,9 +82,67 @@ class CandidateOptSpec:
     portfolio_dependent: bool = False
     portfolio_dependency_constraints: tuple[str, ...] = ()
     portfolio_dependency_reasons: tuple[str, ...] = ()
+    cropping_intensity: float = 1.0
+    cropping_intensity_basis: Optional[str] = None
+    per_cycle_return_per_ha_inr: Optional[float] = None
+    duration_days: Optional[float] = None
+    is_perennial: bool = False
+    active_seasons: tuple[str, ...] = ()
+    recommended_min_area_display_ha: Optional[float] = None
 
     def with_return(self, new_return_per_ha_inr: float) -> "CandidateOptSpec":
         return replace(self, expected_return_per_ha_inr=new_return_per_ha_inr)
+
+
+def cycles_per_year(
+    crop: Optional[Union[Crop, CropAgronomicRequirements, Dict[str, Any]]],
+    season: Optional[str] = None,
+    water_available: Optional[bool] = None,
+    *,
+    duration_override_days: Optional[float] = None,
+) -> Optional[float]:
+    """Computes annualized cropping intensity (cycles/year) without fabricating missing durations.
+
+    - Perennials (is_perennial=True) are modelled as 1.0 annual-equivalent occupancy.
+    - Missing duration_days (e.g. COMPOSITE_UNSPECIFIED or UNVERIFIED_IN_LITERATURE) returns None
+      when no explicit override is supplied, preventing silent x1 assumptions.
+    - Rainfed mode (water_available is False) caps sub-annual crops at 1.0 cycle/year.
+    """
+    req: Optional[CropAgronomicRequirements] = None
+    is_perennial = False
+    if isinstance(crop, Crop):
+        req = crop.agronomic_requirements
+        is_perennial = bool(req.is_perennial)
+    elif isinstance(crop, CropAgronomicRequirements):
+        req = crop
+        is_perennial = bool(req.is_perennial)
+    elif isinstance(crop, dict):
+        is_perennial = bool(crop.get("is_perennial", False))
+
+    if is_perennial:
+        return 1.0
+
+    dur_days: Optional[float] = None
+    if duration_override_days is not None:
+        if not math.isfinite(float(duration_override_days)) or float(duration_override_days) <= 0:
+            return None
+        dur_days = float(duration_override_days)
+    elif req is not None and req.duration_days.is_available and req.duration_days.value is not None:
+        dur_days = float(duration_to_days(req.duration_days.value, req.duration_days.unit))
+    elif isinstance(crop, dict) and crop.get("duration_days") is not None:
+        raw_d = float(crop["duration_days"])
+        if math.isfinite(raw_d) and raw_d > 0:
+            dur_days = raw_d
+
+    if dur_days is None or dur_days <= 0:
+        return None
+
+    if water_available is False and dur_days <= 365.0:
+        return 1.0
+
+    if dur_days <= 365.0:
+        return float(max(1, int(365.0 // dur_days)))
+    return round(365.0 / dur_days, 4)
 
 
 @dataclass(frozen=True)
@@ -149,6 +214,14 @@ def solve_linear_farm_allocation(
 
     budget_spec = _coerce_resource_limit(budget_limit_inr, unit="INR")
     water_spec = _coerce_resource_limit(water_limit_m3, unit="m3")
+    season_indexed = all(len(c.active_seasons) > 0 for c in ordered)
+    season_rows: Dict[str, List[int]] = {}
+    if season_indexed:
+        for i, c in enumerate(ordered):
+            for raw_s in c.active_seasons:
+                key = str(raw_s).strip().upper()
+                if key:
+                    season_rows.setdefault(key, []).append(i)
 
     try:
         if not uses_binary:
@@ -156,8 +229,16 @@ def solve_linear_farm_allocation(
             A_rows: List[List[float]] = []
             b_vals: List[float] = []
             if math.isfinite(float(farm_area_ha)):
-                A_rows.append([1.0] * n)
-                b_vals.append(float(farm_area_ha))
+                if season_indexed and season_rows:
+                    for s_key in sorted(season_rows):
+                        row = [0.0] * n
+                        for idx in season_rows[s_key]:
+                            row[idx] = 1.0
+                        A_rows.append(row)
+                        b_vals.append(float(farm_area_ha))
+                else:
+                    A_rows.append([1.0] * n)
+                    b_vals.append(float(farm_area_ha))
 
             if budget_spec is not None:
                 if budget_spec.scope == "per_cultivated_ha":
@@ -248,11 +329,20 @@ def solve_linear_farm_allocation(
         lb_c: List[float] = []
         ub_c: List[float] = []
 
-        # Total land
-        land_row = [1.0] * n + [0.0] * m
-        A_rows.append(land_row)
-        lb_c.append(-np.inf)
-        ub_c.append(float(farm_area_ha))
+        # Land constraints (season-indexed when all candidates define active_seasons, otherwise single footprint cap)
+        if season_indexed and season_rows:
+            for s_key in sorted(season_rows):
+                s_row = [0.0] * total_vars
+                for idx in season_rows[s_key]:
+                    s_row[idx] = 1.0
+                A_rows.append(s_row)
+                lb_c.append(-np.inf)
+                ub_c.append(float(farm_area_ha))
+        else:
+            land_row = [1.0] * n + [0.0] * m
+            A_rows.append(land_row)
+            lb_c.append(-np.inf)
+            ub_c.append(float(farm_area_ha))
 
         if budget_spec is not None:
             if budget_spec.scope == "per_cultivated_ha":
@@ -423,6 +513,10 @@ class FarmAllocationEngine:
         marketable_yield_pct: Optional[float] = None,
         additional_selling_cost_inr: float = 0.0,
         min_viable_area_override_ha: Optional[float] = None,
+        require_min_viable_area: bool = False,
+        duration_days_by_crop: Optional[Dict[str, Optional[float]]] = None,
+        active_seasons_by_crop: Optional[Dict[str, Sequence[str]]] = None,
+        annualize_by_duration: bool = False,
         run_sensitivity: bool = True,
         ranking_response: Optional[CropRankingResponse] = None,
         db: Optional[Session] = None,
@@ -717,6 +811,24 @@ class FarmAllocationEngine:
         rec_by_id: Dict[str, RankedCropRecommendation] = {}
         opt_specs: List[CandidateOptSpec] = []
         water_missing_crops: List[str] = []
+        had_non_positive_margin_exclusion = False
+        dur_lookup = {
+            k.strip().lower(): v for k, v in (duration_days_by_crop or {}).items()
+        }
+        season_lookup = {
+            k.strip().lower(): tuple(
+                s.strip().upper() for s in v if s and str(s).strip()
+            )
+            for k, v in (active_seasons_by_crop or {}).items()
+        }
+        water_available_flag: Optional[bool] = None
+        if candidate_water_spec is not None and candidate_water_spec.value > 0:
+            water_available_flag = True
+        elif (
+            farm.water.available_water_m3.is_available
+            and farm.water.available_water_m3.value is not None
+        ):
+            water_available_flag = float(farm.water.available_water_m3.value) > 0.0
 
         for rec in sorted(candidate_recs, key=lambda r: r.crop_id):
             fin = rec.financial_summary
@@ -849,23 +961,152 @@ class FarmAllocationEngine:
                     warnings=warnings,
                 )
 
-            cons_per_ha = (
+            cons_per_ha_raw = (
                 round(float(fin.conservative_return_inr) / farm_area_ha, 4)
                 if fin.conservative_return_inr is not None
                 else None
             )
-            opt_per_ha = (
+            opt_per_ha_raw = (
                 round(float(fin.optimistic_return_inr) / farm_area_ha, 4)
                 if fin.optimistic_return_inr is not None
                 else None
             )
+
+            cid_l = rec.crop_id.lower()
+            cname_l = rec.crop_name.lower()
+            has_dur_override = cid_l in dur_lookup or cname_l in dur_lookup
+            dur_override = (
+                dur_lookup[cid_l] if cid_l in dur_lookup else dur_lookup.get(cname_l)
+            )
+            catalog_matches = catalog_crop is not None and (
+                catalog_crop.crop_id == rec.crop_id
+                or ranking_response is None
+                or annualize_by_duration
+            )
+
+            per_cycle_ret = round(float(fin.expected_net_return_per_ha_inr), 4)
+            is_perennial_crop = bool(
+                catalog_matches and catalog_crop.agronomic_requirements.is_perennial
+            )
+            dur_days_val: Optional[float] = None
+            intensity_basis: Optional[str] = None
+            if has_dur_override or catalog_matches or annualize_by_duration:
+                cycles = cycles_per_year(
+                    catalog_crop if catalog_matches else None,
+                    farm.season,
+                    water_available_flag,
+                    duration_override_days=dur_override,
+                )
+                if cycles is None:
+                    excluded_out.append(ExcludedAllocationCrop(
+                        crop_id=rec.crop_id,
+                        crop_name=rec.crop_name,
+                        feasibility_status=rec.feasibility_status.value,
+                        allocated_area_ha=0.0,
+                        exclusion_category="MISSING_DURATION",
+                        reasons=[
+                            "Excluded from annualized allocation: crop duration_days is missing or unspecified; "
+                            "refusing implicit x1 assumption."
+                        ],
+                        missing_inputs=list(dict.fromkeys(list(rec.missing_inputs) + ["duration_days"])),
+                    ))
+                    continue
+                if dur_override is not None and math.isfinite(float(dur_override)) and float(dur_override) > 0:
+                    dur_days_val = float(dur_override)
+                elif (
+                    catalog_matches
+                    and catalog_crop.agronomic_requirements.duration_days.is_available
+                    and catalog_crop.agronomic_requirements.duration_days.value is not None
+                ):
+                    dur_days_val = float(
+                        duration_to_days(
+                            catalog_crop.agronomic_requirements.duration_days.value,
+                            catalog_crop.agronomic_requirements.duration_days.unit,
+                        )
+                    )
+                if is_perennial_crop:
+                    intensity_basis = "annual_equivalent_perennial=1.0"
+                else:
+                    intensity_basis = f"cycles_per_year={cycles:g} (duration_days={dur_days_val:g})" if dur_days_val else f"cycles_per_year={cycles:g}"
+            else:
+                cycles = 1.0
+                intensity_basis = "synthetic_single_cycle_passthrough"
+
+            annual_ret_per_ha = round(per_cycle_ret * cycles, 4)
+            cons_per_ha = round(cons_per_ha_raw * cycles, 4) if cons_per_ha_raw is not None else None
+            opt_per_ha = round(opt_per_ha_raw * cycles, 4) if opt_per_ha_raw is not None else None
+
+            # Task 3: hard-exclude any crop whose expected net margin is <= 0 INR/ha/year
+            if annual_ret_per_ha <= 0.0:
+                had_non_positive_margin_exclusion = True
+                excluded_out.append(ExcludedAllocationCrop(
+                    crop_id=rec.crop_id,
+                    crop_name=rec.crop_name,
+                    feasibility_status=rec.feasibility_status.value,
+                    allocated_area_ha=0.0,
+                    exclusion_category="NON_POSITIVE_MARGIN",
+                    reasons=[
+                        "Expected net margin is not positive at observed prices and costs "
+                        f"(₹{annual_ret_per_ha:,.2f}/ha/year)."
+                    ],
+                    missing_inputs=list(rec.missing_inputs),
+                ))
+                continue
+
+            if (
+                catalog_crop is not None
+                and catalog_crop.agronomic_requirements.recommended_min_area_ha.is_available
+                and catalog_crop.agronomic_requirements.recommended_min_area_ha.value is not None
+            ):
+                recommended_min_display_ha: Optional[float] = float(
+                    catalog_crop.agronomic_requirements.recommended_min_area_ha.value
+                )
+            else:
+                recommended_min_display_ha = None
+
+            if require_min_viable_area and not min_candidates:
+                excluded_out.append(ExcludedAllocationCrop(
+                    crop_id=rec.crop_id,
+                    crop_name=rec.crop_name,
+                    feasibility_status=rec.feasibility_status.value,
+                    allocated_area_ha=0.0,
+                    exclusion_category="MISSING_MIN_VIABLE_AREA",
+                    reasons=[
+                        "Excluded from optimization: minimum viable area (ha) is unknown; "
+                        "supply farmer_min_viable_area_ha or crop_bounds explicitly instead of defaulting."
+                    ],
+                    missing_inputs=list(dict.fromkeys(list(rec.missing_inputs) + ["min_viable_area_ha"])),
+                ))
+                continue
+
+            if cid_l in season_lookup or cname_l in season_lookup:
+                active_seasons = season_lookup[cid_l] if cid_l in season_lookup else season_lookup[cname_l]
+            elif (
+                catalog_matches
+                and (
+                    farm.season is None
+                    or farm.season.strip().upper() in ("", "ALL", "ALL_SEASON", "ANNUAL")
+                )
+                and catalog_crop.crop_season_specs
+            ):
+                raw_seasons = {
+                    cs.season_name.strip().upper()
+                    for cs in catalog_crop.crop_season_specs
+                    if cs.season_name and cs.season_name.strip()
+                }
+                if "ALL_SEASON" in raw_seasons or "ANNUAL" in raw_seasons:
+                    active_seasons = ("VIRIPPU", "MUNDAKAN", "PUNCHA")
+                else:
+                    active_seasons = tuple(sorted(raw_seasons))
+            else:
+                active_seasons = ()
 
             p_deps, p_reasons = portfolio_meta_by_id.get(rec.crop_id, ((), ()))
             rec_by_id[rec.crop_id] = rec
             opt_specs.append(CandidateOptSpec(
                 crop_id=rec.crop_id,
                 crop_name=rec.crop_name,
-                expected_return_per_ha_inr=round(float(fin.expected_net_return_per_ha_inr), 4),
+                expected_return_per_ha_inr=annual_ret_per_ha,
                 cost_per_ha_inr=cost_per_ha,
                 net_irrigation_m3_per_ha=net_irrig_per_ha,
                 min_area_ha=applied_min,
@@ -877,6 +1118,13 @@ class FarmAllocationEngine:
                 portfolio_dependent=bool(p_deps),
                 portfolio_dependency_constraints=p_deps,
                 portfolio_dependency_reasons=p_reasons,
+                cropping_intensity=cycles,
+                cropping_intensity_basis=intensity_basis,
+                per_cycle_return_per_ha_inr=per_cycle_ret,
+                duration_days=dur_days_val,
+                is_perennial=is_perennial_crop,
+                active_seasons=active_seasons,
+                recommended_min_area_display_ha=recommended_min_display_ha,
             ))
 
         # 6. Resolve whether irrigation water constraint is legally enforceable
@@ -954,6 +1202,52 @@ class FarmAllocationEngine:
             opt_specs = filtered_for_water_cap
 
         if not opt_specs:
+            if had_non_positive_margin_exclusion and not any(
+                ex.exclusion_category in ("INFEASIBLE", "INSUFFICIENT_DATA")
+                for ex in excluded_out
+            ):
+                warnings.append(
+                    "All financially complete candidates had non-positive expected net margin and were excluded; 0.00 ha allocated."
+                )
+                zero_validation = validate_allocation_solution(
+                    crop_allocations=[],
+                    excluded_crops=excluded_out,
+                    conditional_crops_separated=conditional_sep_out,
+                    farm_area_ha=farm_area_ha,
+                    available_budget_inr=budget_spec,
+                    available_water_m3=enforced_water_spec,
+                    solver_reported_objective_inr=0.0,
+                    allow_conditional=is_conditional_run,
+                )
+                return FarmAllocationResponse(
+                    allocation_engine_version=self.ENGINE_VERSION,
+                    solver_method=SolverMethod.NOT_INVOKED,
+                    solver_status=SolverStatus.OPTIMAL,
+                    solver_message="Optimal 0.00 ha fallow decision: all candidate crops had non-positive expected net margin.",
+                    solver_runtime_ms=0.0,
+                    uses_binary_variables=False,
+                    is_conditional_scenario=is_conditional_run,
+                    objective_value_inr=0.0,
+                    farm_area_ha=round(farm_area_ha, 6),
+                    allocated_area_ha=0.0,
+                    unused_area_ha=round(farm_area_ha, 6),
+                    total_cultivation_cost_inr=0.0,
+                    total_irrigation_water_m3=0.0 if enforced_water_spec is not None else None,
+                    water_optimization_available=(enforced_water_spec is not None),
+                    budget_optimization_enforced=(budget_spec is not None),
+                    crop_allocations=[],
+                    excluded_crops=excluded_out,
+                    conditional_crops_separated=conditional_sep_out,
+                    enforced_constraints=[],
+                    omitted_constraints=[],
+                    independent_validation=zero_validation,
+                    scenario_return_summary=None,
+                    sensitivity_analysis=None,
+                    missing_inputs=list(dict.fromkeys(missing_inputs)),
+                    warnings=list(dict.fromkeys(warnings)),
+                    allocation_summary="Optimal 0.00 ha allocated: all candidate crops excluded for non-positive expected net margin.",
+                    data_provenance={"ranking_engine_version": ranking.ranking_engine_version},
+                )
             return self._insufficient_response(
                 farm_area_ha=farm_area_ha,
                 message="No feasible crops have complete validated financial returns and costs for optimization.",
@@ -1110,6 +1404,18 @@ class FarmAllocationEngine:
                 applied_min_area_ha=round(sp.min_area_ha, 6),
                 applied_max_area_ha=round(sp.max_area_ha, 6),
                 min_area_basis=sp.min_area_basis,
+                recommended_min_area_display_ha=sp.recommended_min_area_display_ha,
+                recommended_min_area_display_note=(
+                    "Advisory recommended minimum area for display only (not enforced as a biological feasibility floor)."
+                    if sp.recommended_min_area_display_ha is not None
+                    else None
+                ),
+                cropping_intensity=sp.cropping_intensity,
+                cropping_intensity_basis=sp.cropping_intensity_basis,
+                duration_days=sp.duration_days,
+                is_perennial=sp.is_perennial,
+                active_seasons=list(sp.active_seasons),
+                expected_net_return_per_cycle_per_ha_inr=sp.per_cycle_return_per_ha_inr,
                 expected_net_return_per_ha_inr=sp.expected_return_per_ha_inr,
                 expected_total_net_return_inr=crop_ret_tot,
                 cultivation_cost_per_ha_inr=sp.cost_per_ha_inr,
@@ -1129,7 +1435,21 @@ class FarmAllocationEngine:
         # Sort allocated crops first (largest area -> crop_id) for readability
         crop_items.sort(key=lambda item: (-item.allocated_area_ha, item.crop_id))
 
-        unused_ha = round(max(0.0, farm_area_ha - total_alloc), 6)
+        season_land_usage_ha: Dict[str, float] = {}
+        for item in crop_items:
+            for s_key in item.active_seasons:
+                s_norm = s_key.strip().upper()
+                if s_norm:
+                    season_land_usage_ha[s_norm] = round(
+                        season_land_usage_ha.get(s_norm, 0.0) + float(item.allocated_area_ha), 6
+                    )
+        season_indexed_plan = bool(crop_items) and all(bool(item.active_seasons) for item in crop_items)
+        physical_footprint_ha = (
+            max(season_land_usage_ha.values(), default=0.0)
+            if season_indexed_plan and season_land_usage_ha
+            else total_alloc
+        )
+        unused_ha = round(max(0.0, farm_area_ha - physical_footprint_ha), 6)
         if unused_ha > AREA_SOLVER_TOLERANCE:
             warnings.append(
                 f"{unused_ha:.4f} ha left unplanted because planting more would reduce expected net return or violate constraints."
@@ -1141,10 +1461,12 @@ class FarmAllocationEngine:
             unit="ha",
             area_scope="total_farm",
             limit_value=round(farm_area_ha, 6),
-            used_value=round(total_alloc, 6),
+            used_value=round(physical_footprint_ha, 6),
             slack_value=unused_ha,
-            utilization_pct=round((total_alloc / farm_area_ha) * 100.0, 2) if farm_area_ha > 0 else 0.0,
-            notes="Verified available farm area limit (allows partial/unused land).",
+            utilization_pct=round((physical_footprint_ha / farm_area_ha) * 100.0, 2) if farm_area_ha > 0 else 0.0,
+            notes="Verified available farm area limit (season-indexed sequential occupancy supported)."
+            if season_indexed_plan
+            else "Verified available farm area limit (allows partial/unused land).",
         ))
 
         if budget_spec is not None:
@@ -1319,9 +1641,18 @@ class FarmAllocationEngine:
             uses_binary_variables=solve_res.uses_binary,
             is_conditional_scenario=is_conditional_run,
             uses_portfolio_blending=uses_portfolio_blending,
+            objective_basis=(
+                "INR_per_ha_per_year"
+                if any(
+                    item.cropping_intensity_basis != "synthetic_single_cycle_passthrough"
+                    for item in crop_items
+                )
+                else "INR_per_ha_per_cycle"
+            ),
             objective_value_inr=round(float(solve_res.objective_inr), 2) if solve_res.objective_inr is not None else None,
+            season_land_usage_ha=season_land_usage_ha,
             farm_area_ha=round(farm_area_ha, 6),
-            allocated_area_ha=round(total_alloc, 6),
+            allocated_area_ha=round(physical_footprint_ha, 6),
             unused_area_ha=unused_ha,
             total_cultivation_cost_inr=round(total_cost, 2),
             total_irrigation_water_m3=round(total_water, 2) if total_water is not None else None,

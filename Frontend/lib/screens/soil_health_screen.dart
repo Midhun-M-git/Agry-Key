@@ -17,7 +17,8 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
   SoilHealthData? _data;
   bool _isLoading = true;
   String _selectedDistrict = '';
-  String _selectedSoilType = "RED_LOAMY";
+  Map<String, dynamic>? _resolved;
+  int _request = 0;
 
   final List<String> _districts = [
     "Palakkad",
@@ -50,25 +51,44 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
     }
     if (!mounted) return;
     _selectedDistrict = AppState.activeFarm.district;
-    if (_selectedDistrict.isNotEmpty && !_districts.contains(_selectedDistrict)) {
+    if (_selectedDistrict.isNotEmpty &&
+        !_districts.contains(_selectedDistrict)) {
       _districts.add(_selectedDistrict);
     }
     await _fetchSoilData();
   }
 
   Future<void> _fetchSoilData() async {
+    final request = ++_request;
     if (_selectedDistrict.isEmpty) {
       setState(() => _isLoading = false);
       return;
     }
     setState(() => _isLoading = true);
+    final ownDistrict = _selectedDistrict == AppState.activeFarm.district;
+    final plots = ref.read(savedFarmProfileProvider).asData?.value?.plots;
+    final plotId = plots != null && plots.length == 1 ? plots.single.id : null;
+    Map<String, dynamic>? resolved;
+    if (ownDistrict &&
+        AppState.farmerProfileId != null &&
+        (plots == null || plots.length <= 1)) {
+      try {
+        resolved = await ref
+            .read(decisionServiceProvider)
+            .getResolvedSoilProvenance(plotId: plotId);
+      } catch (_) {
+        // Keep lab reports accessible during provider outages.
+      }
+    }
+    if (!mounted || request != _request) return;
     final data = await SoilService.getSoilHealth(
       district: _selectedDistrict,
-      soilType: _selectedSoilType,
-      farmerProfileId: AppState.farmerProfileId,
+      soilType: resolved?['soil_texture']?.toString() ?? "UNKNOWN",
+      farmerProfileId: ownDistrict ? AppState.farmerProfileId : null,
     );
-    if (mounted) {
+    if (mounted && request == _request) {
       setState(() {
+        _resolved = resolved;
         _data = data;
         _isLoading = false;
       });
@@ -106,27 +126,34 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                 children: [
                   // District Selector Row
                   Card(
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 8),
                       child: Row(
                         children: [
                           const Icon(Icons.location_on, color: Colors.green),
                           const SizedBox(width: 10),
                           Text(
-                            L10n.get("District:", "ജില്ല:", "जिला:", "மாவட்டம்:"),
+                            L10n.get(
+                                "District:", "ജില്ല:", "जिला:", "மாவட்டம்:"),
                             style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: DropdownButtonHideUnderline(
                               child: DropdownButton<String>(
-                                value: _selectedDistrict.isEmpty ? null : _selectedDistrict,
+                                value: _selectedDistrict.isEmpty
+                                    ? null
+                                    : _selectedDistrict,
                                 isExpanded: true,
                                 items: _districts.map((d) {
                                   return DropdownMenuItem<String>(
                                     value: d,
-                                    child: Text(d, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                    child: Text(d,
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w600)),
                                   );
                                 }).toList(),
                                 onChanged: (val) {
@@ -153,41 +180,62 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                         "आपके लैब मृदा स्वास्थ्य कार्ड",
                         "உங்கள் மண் சுகாதார அட்டை",
                       ),
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
                     ..._data!.userReports.map(
                       (r) => Card(
                         elevation: 2,
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
                         child: Padding(
                           padding: const EdgeInsets.all(14),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              Wrap(
+                                spacing: 12, runSpacing: 6,
                                 children: [
                                   Text(
-                                    r.shcNumber ?? "SHC-${r.id}",
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.green),
+                                    r.shcNumber ?? "Soil report",
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 16,
+                                        color: Colors.green),
                                   ),
                                   Chip(
-                                    label: Text(r.plotName ?? "Main Plot", style: const TextStyle(fontSize: 12)),
+                                    label: Text(
+                                        r.plotName ?? "Plot unspecified",
+                                        style: const TextStyle(fontSize: 12)),
                                     backgroundColor: Colors.green.shade50,
                                   ),
                                 ],
                               ),
-                              Text("${L10n.get("Lab:", "ലാബ്:", "प्रयोगशाला:", "ஆய்வகம்:")} ${r.testingLabName}",
-                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+                              Text(
+                                  "${L10n.get("Lab:", "ലാബ്:", "प्रयोगशाला:", "ஆய்வகம்:")} ${r.testingLabName}",
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade600)),
                               const Divider(height: 16),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                              Wrap(
+                                spacing: 12,
+                                runSpacing: 12,
                                 children: [
-                                  _metricColumn("pH", "${r.phLevel}", Colors.orange),
-                                  _metricColumn("Organic C", "${r.organicCarbonPercent}%", Colors.brown),
-                                  _metricColumn("Nitrogen", r.nitrogenStatus, Colors.blue),
-                                  _metricColumn("Potash", r.potassiumStatus, Colors.purple),
+                                  _metricColumn(
+                                      "pH",
+                                      r.phLevel?.toString() ?? "Unknown",
+                                      Colors.orange),
+                                  _metricColumn(
+                                      "Organic C",
+                                      r.organicCarbonPercent == null
+                                          ? "Unknown"
+                                          : "${r.organicCarbonPercent}%",
+                                      Colors.brown),
+                                  _metricColumn("Nitrogen", r.nitrogenStatus,
+                                      Colors.blue),
+                                  _metricColumn("Potash", r.potassiumStatus,
+                                      Colors.purple),
                                 ],
                               ),
                             ],
@@ -198,67 +246,58 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                     const SizedBox(height: 16),
                   ],
 
-                  // Regional Survey Parameters
                   Card(
-                    elevation: 2,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     child: Padding(
                       padding: const EdgeInsets.all(16),
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Icon(Icons.science, color: Colors.green),
-                              const SizedBox(width: 8),
-                              Text(
-                                "${_data?.district} Regional Soil Survey",
-                                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                              ),
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                                _selectedDistrict.isEmpty
+                                    ? "Select a district"
+                                    : _selectedDistrict,
+                                style: Theme.of(context).textTheme.titleMedium),
+                            if (_resolved?['status'] != 'AVAILABLE')
+                              const Text(
+                                  'No matched soil data available. Select a saved farm or add a soil test.')
+                            else ...[
+                              Text(_resolved?['source_classification'] ==
+                                      'SOILGRIDS_SPATIAL_ESTIMATE'
+                                  ? 'ESTIMATED - 250 m grid - 0 to 5 cm depth'
+                                  : _resolved?['source']?.toString() ??
+                                      'Source unavailable'),
+                              const SizedBox(height: 12),
+                              Wrap(spacing: 18, runSpacing: 12, children: [
+                                _metricBox(
+                                    'Soil texture',
+                                    _resolved?['soil_texture']?.toString() ??
+                                        'Unknown',
+                                    Icons.landscape,
+                                    Colors.brown),
+                                _metricBox(
+                                    'pH',
+                                    _resolved?['ph_level']?.toString() ??
+                                        'Unknown',
+                                    Icons.science,
+                                    Colors.orange),
+                                _metricBox(
+                                    'Organic C (%)',
+                                    _resolved?['organic_carbon_percent']
+                                            ?.toString() ??
+                                        'Unknown',
+                                    Icons.grass,
+                                    Colors.green),
+                              ]),
+                              if (_resolved?['source_classification'] ==
+                                  'SOILGRIDS_SPATIAL_ESTIMATE')
+                                const Padding(
+                                    padding: EdgeInsets.only(top: 12),
+                                    child: Text(soilGridsCredit)),
                             ],
-                          ),
-                          const SizedBox(height: 14),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceAround,
-                            children: [
-                              _metricBox("Soil Type", _data?.soilType.replaceAll('_', ' ') ?? "Loamy", Icons.landscape, Colors.brown),
-                              _metricBox("Avg pH", "${_data?.averagePh ?? 6.5}", Icons.science, Colors.orange),
-                              _metricBox("Organic C", "${_data?.averageOc ?? 0.65}%", Icons.grass, Colors.green),
-                            ],
-                          ),
-                        ],
-                      ),
+                          ]),
                     ),
                   ),
                   const SizedBox(height: 16),
-
-                  // Suitable Crops Section
-                  if (_data?.suitableCrops.isNotEmpty == true) ...[
-                    Text(
-                      L10n.get(
-                        "Suitable Crops for this Soil",
-                        "ഈ മണ്ണിന് അനുയോജ്യമായ വിളകൾ",
-                        "इस मिट्टी के लिए उपयुक्त फसलें",
-                        "இந்த மண்ணிற்கு ஏற்ற பயிர்கள்",
-                      ),
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: _data!.suitableCrops.map((crop) {
-                        return Chip(
-                          avatar: const Icon(Icons.eco, size: 16, color: Colors.green),
-                          label: Text(crop, style: const TextStyle(fontWeight: FontWeight.w600)),
-                          backgroundColor: Colors.green.shade50,
-                          side: BorderSide(color: Colors.green.shade200),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
-
                   // Agronomic Fertilizer Recommendations
                   Text(
                     L10n.get(
@@ -267,7 +306,8 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                       "उर्वरक एवं मृदा स्वास्थ्य सिफारिशें",
                       "உரம் மற்றும் மண் பராமரிப்பு ஆலோசனைகள்",
                     ),
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 8),
 
@@ -275,7 +315,8 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                     (rec) => Card(
                       margin: const EdgeInsets.only(bottom: 10),
                       elevation: 1.5,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
                       child: Padding(
                         padding: const EdgeInsets.all(14),
                         child: Column(
@@ -283,12 +324,15 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                           children: [
                             Row(
                               children: [
-                                const Icon(Icons.check_circle_outline, color: Colors.green, size: 20),
+                                const Icon(Icons.check_circle_outline,
+                                    color: Colors.green, size: 20),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
                                     rec.inputName,
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 15),
                                   ),
                                 ),
                               ],
@@ -296,25 +340,31 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                             const SizedBox(height: 6),
                             Text(
                               rec.purpose,
-                              style: TextStyle(color: Colors.grey.shade800, fontSize: 13),
+                              style: TextStyle(
+                                  color: Colors.grey.shade800, fontSize: 13),
                             ),
                             const SizedBox(height: 6),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
                               decoration: BoxDecoration(
                                 color: Colors.amber.shade50,
                                 borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: Colors.amber.shade200),
+                                border:
+                                    Border.all(color: Colors.amber.shade200),
                               ),
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Icon(Icons.lightbulb_outline, size: 16, color: Colors.amber),
+                                  const Icon(Icons.lightbulb_outline,
+                                      size: 16, color: Colors.amber),
                                   const SizedBox(width: 6),
                                   Expanded(
                                     child: Text(
                                       rec.applicationGuidance,
-                                      style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          color: Colors.amber.shade900),
                                     ),
                                   ),
                                 ],
@@ -325,18 +375,6 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                       ),
                     ),
                   ),
-
-                  // Survey Authority Attribution
-                  if (_data?.surveyAuthority != null) ...[
-                    const SizedBox(height: 12),
-                    Center(
-                      child: Text(
-                        "Source: ${_data!.surveyAuthority}",
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 11, color: Colors.grey.shade500, fontStyle: FontStyle.italic),
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),
@@ -346,11 +384,13 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
   Widget _metricColumn(String title, String value, Color color) {
     return Column(
       children: [
-        Text(title, style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+        Text(title,
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
         const SizedBox(height: 2),
         Text(
           value,
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: color),
+          style: TextStyle(
+              fontSize: 15, fontWeight: FontWeight.bold, color: color),
         ),
       ],
     );
@@ -360,12 +400,14 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
     return Column(
       children: [
         CircleAvatar(
-          backgroundColor: color.withOpacity(0.1),
+          backgroundColor: color.withValues(alpha: 0.1),
           child: Icon(icon, color: color, size: 20),
         ),
         const SizedBox(height: 6),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-        Text(label, style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
+        Text(value,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+        Text(label,
+            style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
       ],
     );
   }

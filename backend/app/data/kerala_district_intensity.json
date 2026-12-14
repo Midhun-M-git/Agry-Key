@@ -1,0 +1,21 @@
+{
+  "source": "https://www.ecostat.kerala.gov.in/dataset/80",
+  "export_sha256": "ce0ce2b57084596a81dd9dee36e249a133937b208f99083b085d5f29393698e6",
+  "year": "2023-24",
+  "percent": {
+    "thiruvananthapuram": 133.81,
+    "kollam": 111.52,
+    "pathanamthitta": 138.8,
+    "alappuzha": 134.16,
+    "kottayam": 134.11,
+    "idukki": 121.91,
+    "ernakulam": 117.83,
+    "thrissur": 131.73,
+    "palakkad": 138.27,
+    "malappuram": 142.09,
+    "kozhikode": 136.38,
+    "wayanad": 143.22,
+    "kannur": 117.64,
+    "kasaragod": 106.92
+  }
+}

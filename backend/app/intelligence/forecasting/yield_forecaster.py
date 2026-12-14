@@ -423,6 +423,23 @@ class YieldForecaster:
         Trains & serves a supervised yield prediction ONLY if walk-forward validation passes
         and strictly beats the rolling-mean baseline. Otherwise returns UNAVAILABLE / INSUFFICIENT_DATA.
         """
+        # The model only predicts the following year. Older annual releases
+        # cannot be relabelled as a current crop season or as plot evidence.
+        recent = db.query(DistrictCropProduction.agricultural_year).filter(
+            DistrictCropProduction.crop_name.ilike(normalize_commodity_name(crop_name)),
+            DistrictCropProduction.district.ilike(normalize_district_name(district)),
+            DistrictCropProduction.validation_status == ValidationStatus.VALID.value,
+            DistrictCropProduction.publication_date <= date.today(),
+            DistrictCropProduction.agricultural_year.startswith(str(date.today().year - 1)),
+        )
+        if season:
+            recent = recent.filter(DistrictCropProduction.season.ilike(season))
+        if recent.first() is None:
+            return {
+                "status": "INSUFFICIENT_DATA", "model_name": None,
+                "reason": "No matching prior-year production record for a one-year forecast.",
+                "predicted_yield_t_ha": None, "prediction_interval": None,
+            }
         eval_res = self.evaluate_yield_models(db, crop_name=crop_name, district=district)
         if eval_res["status"] != "EVALUATED" or not eval_res.get("selected_model"):
             return {

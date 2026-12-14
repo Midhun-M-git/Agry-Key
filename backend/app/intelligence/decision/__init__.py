@@ -4,6 +4,7 @@ from app.intelligence.decision.allocation import (
     CandidateOptSpec,
     FarmAllocationEngine,
     LowLevelSolveResult,
+    cycles_per_year,
     farm_allocation_engine,
     solve_linear_farm_allocation,
 )
@@ -152,6 +153,7 @@ __all__ = [
     "cost_to_inr_per_ha",
     "crop_catalog_adapter",
     "crop_feasibility_engine",
+    "cycles_per_year",
     "duration_to_days",
     "farm_allocation_engine",
     "hectares_to_acres",

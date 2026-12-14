@@ -207,7 +207,7 @@ def upload_soil_survey(
         district_dir.mkdir(parents=True, exist_ok=True)
 
     survey_path = district_dir / "soil_survey.json"
-    survey_data = req.model_dump()
+    survey_data = req.model_dump(mode="json")
     with open(survey_path, "w", encoding="utf-8") as f:
         json.dump(survey_data, f, ensure_ascii=False, indent=2)
 

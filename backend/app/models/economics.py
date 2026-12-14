@@ -7,7 +7,7 @@ Sources:
 - Fertilizer MRP      → mFMS Portal (Ministry of Chemicals & Fertilizers)
 - Fuel rates          → PPAC Portal (Petroleum Planning & Analysis Cell)
 - Feed prices         → NDDB, NFDB, KEPCO, State Poultry Boards
-- Labour rates        → State Labour Department / MGNREGA wage notifications
+- Labour rates        → State Labour Department / dated rural employment notifications
 - Electricity tariffs → State Electricity Regulatory Commissions (SERC)
 - Transport costs     → PPAC fuel rates × distance model
 - Market prices       → Agmarknet APMC, NDDB, Matsyafed, State Fisheries Boards
@@ -15,7 +15,7 @@ Sources:
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from sqlalchemy import Boolean, Date, DateTime, Float, Index, Integer, Numeric, String, Text
+from sqlalchemy import CheckConstraint, func, Boolean, Date, DateTime, Float, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -168,6 +168,21 @@ class MarketPriceRawRecord(Base):
 class CultivationCostRecord(Base):
     """Append-oriented historical cultivation cost observations with strict unit & quality provenance."""
     __tablename__ = "cultivation_cost_records"
+    __table_args__ = (CheckConstraint(
+        "effective_to IS NULL OR effective_to >= COALESCE(effective_from, effective_date)",
+        name="ck_cost_effective_window",
+    ),)
+    effective_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+    @classmethod
+    def active_on(cls, day: date):
+        return (
+            (func.coalesce(cls.effective_from, cls.effective_date) <= day)
+            & (cls.effective_to.is_(None) | (cls.effective_to >= day))
+            & (cls.validation_status == "VALID")
+        )
+
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     crop: Mapped[str] = mapped_column(String(100), index=True, nullable=False)

@@ -255,10 +255,10 @@ class DecisionService {
 
   /// Resolves authenticated farmer's soil properties and provenance (SHC -> Survey -> SoilGrids).
   Future<Map<String, dynamic>> getResolvedSoilProvenance({int? plotId}) async {
-    final query = plotId != null ? '?plot_id=$plotId' : '';
+    final query = plotId == null ? '' : '&plot_id=$plotId';
     return ApiService.requestJson(
       method: 'GET',
-      endpoint: '/api/v1/soil/resolve$query',
+      endpoint: '/api/v1/soil/resolve?allow_remote_soilgrids=true$query',
       timeout: ApiService.defaultTimeout,
     );
   }

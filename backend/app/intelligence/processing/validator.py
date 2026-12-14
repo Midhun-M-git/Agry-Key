@@ -317,7 +317,13 @@ def validate_cost_record(raw: Dict[str, Any]) -> ValidationResult:
     state = normalize_state_name(raw.get("state"))
     source = normalize_market_name(raw.get("source"))
     unit = normalize_cost_unit(raw.get("unit"))
-    eff_date = parse_observation_date(raw.get("effective_date"))
+    eff_date = parse_observation_date(raw.get("effective_date") or raw.get("effective_from"))
+    start = parse_observation_date(raw.get("effective_from") or raw.get("effective_date"))
+    end = parse_observation_date(raw.get("effective_to"))
+    if start is None or (raw.get("effective_to") not in (None, "") and end is None):
+        reasons.append("Invalid cost validity date")
+    elif end is not None and end < start:
+        reasons.append("effective_to precedes effective_from")
     amount_dec = _safe_decimal(raw.get("amount"))
 
     if not crop:
@@ -361,6 +367,8 @@ def validate_cost_record(raw: Dict[str, Any]) -> ValidationResult:
         "district": district,
         "season": season,
         "effective_date": eff_date,
+        "effective_from": start,
+        "effective_to": end,
         "source": source,
         "data_quality": dq,
         "validation_status": status.value,

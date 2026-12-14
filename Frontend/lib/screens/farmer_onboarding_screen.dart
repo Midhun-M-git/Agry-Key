@@ -14,7 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import '../services/tts_service.dart';
-import 'dashboard_screen.dart';
+import '../services/planting_cycle.dart';
 import 'farm_map_measurement_screen.dart';
 
 class _PlotFormEntry {
@@ -770,7 +770,8 @@ class _FarmerOnboardingScreenState
         _setIfNotEmpty(stateController, parsedData!['state']);
         _setIfNotEmpty(districtController, parsedData!['district']);
         _setIfNotEmpty(farmNameController, parsedData!['farm_name']);
-        _setIfNotEmpty(cropController, parsedData!['crop']);
+        final planting=declaredPlanting(transcript);
+        if(planting!=null) _setIfNotEmpty(cropController,planting);
         _setIfNotEmpty(acreageController, parsedData!['acreage']);
         _setIfNotEmpty(soilTypeController, parsedData!['soil_type']);
         _setIfNotEmpty(waterSourceController, parsedData!['water_source']);
@@ -837,20 +838,6 @@ class _FarmerOnboardingScreenState
     for (final d in districts) {
       if (t.contains(d)) {
         data['district'] = d[0].toUpperCase() + d.substring(1);
-        break;
-      }
-    }
-
-    // Crops
-    const crops = [
-      "paddy", "rice", "wheat", "cotton", "sugarcane", "maize", "corn",
-      "tomato", "potato", "onion", "chilli", "pepper", "cardamom", "ginger",
-      "turmeric", "tea", "coffee", "rubber", "coconut", "banana", "arecanut",
-      "mango", "cashew", "tapioca", "groundnut", "mustard"
-    ];
-    for (final c in crops) {
-      if (t.contains(c)) {
-        data['crop'] = c[0].toUpperCase() + c.substring(1);
         break;
       }
     }
@@ -1220,13 +1207,16 @@ class _FarmerOnboardingScreenState
                               ),
                             ),
                             const SizedBox(height: 12),
-                            TextField(
+                            ExpansionTile(
+                              initiallyExpanded: _plotEntries[i].cropController.text.isNotEmpty,
+                              title: const Text('I already planted'),
+                              children:[TextField(
                               controller: _plotEntries[i].cropController,
                               decoration: const InputDecoration(
-                                labelText: "Crops Currently Grown (Optional, comma-separated)",
+                                labelText: "Planted crops (comma-separated)",
                                 border: OutlineInputBorder(),
                               ),
-                            ),
+                            )]),
                           ],
                         ),
                       ),
@@ -1467,9 +1457,9 @@ class _VoiceInterviewDialogState extends State<_VoiceInterviewDialog> {
   void initState() {
     super.initState();
     final prompt = L10n.get(
-      "Hello! Your farm details remain 100% confidential. Please tell me about your land: acreage, soil type, and main crops.",
-      "നമസ്കാരം! നിങ്ങളുടെ വിവരങ്ങൾ തികച്ചും രഹസ്യമായിരിക്കും. കൃഷിസ്ഥലത്തിന്റെ വിസ്തീർണം, മണ്ണ്, വിളകൾ എന്നിവ പറയൂ.",
-      "नमस्ते! आपकी जानकारी पूरी तरह सुरक्षित है। कृपया अपनी जमीन का आकार, मिट्टी का प्रकार और फसलें बताएं।",
+      "Hello! Your farm details remain 100% confidential. Please tell me about your land: acreage and soil type.",
+      "നമസ്കാരം! നിങ്ങളുടെ വിവരങ്ങൾ തികച്ചും രഹസ്യമായിരിക്കും. കൃഷിസ്ഥലത്തിന്റെ വിസ്തീർണം, മണ്ണ് എന്നിവ പറയൂ.",
+      "नमस्ते! आपकी जानकारी पूरी तरह सुरक्षित है। कृपया अपनी जमीन का आकार, और मिट्टी का प्रकार बताएं।",
       "வணக்கம்! உங்கள் பண்ணை தகவல்கள் முற்றிலும் பாதுகாப்பானது. நில அளவு, மண் வகை மற்றும் பயிர்களை கூறுங்கள்.",
     );
     TTSService.speak(prompt);

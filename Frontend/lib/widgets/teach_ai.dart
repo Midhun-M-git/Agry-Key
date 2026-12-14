@@ -1,13 +1,19 @@
 import 'package:flutter/material.dart';
 import '../services/api_service.dart';
+import '../services/planting_cycle.dart';
 import '../services/farm_store.dart';
 
 class TeachAI extends StatefulWidget {
   final int plotId;
   final bool ml;
   final String? planted;
+  final Future<void> Function()? onCompleted;
   const TeachAI(
-      {super.key, required this.plotId, required this.ml, this.planted});
+      {super.key,
+      required this.plotId,
+      required this.ml,
+      this.planted,
+      this.onCompleted});
   @override
   State<TeachAI> createState() => _TeachAIState();
 }
@@ -15,6 +21,7 @@ class TeachAI extends StatefulWidget {
 class _TeachAIState extends State<TeachAI> {
   final kg = TextEditingController();
   bool saving = false;
+  bool complete = false;
   String? crop;
   String? error;
   DateTime day = DateTime.now();
@@ -42,7 +49,11 @@ class _TeachAIState extends State<TeachAI> {
       if (!mounted || data == null) return;
       setState(() {
         options = (data['crops'] as List).whereType<Map>().toList();
-        if (!options.any((e) => e['id'] == crop)) crop = null;
+        crop = options
+            .where((e) => sameCrop(crop ?? widget.planted, e['id'].toString(),
+                e['name'].toString()))
+            .firstOrNull?['id']
+            ?.toString();
       });
     }
 
@@ -74,6 +85,7 @@ class _TeachAIState extends State<TeachAI> {
     try {
       final sent = await store!.submit(
           widget.plotId, crop!, day.toIso8601String().substring(0, 10), weight);
+      if (complete) await widget.onCompleted?.call();
       if (mounted)
         Navigator.pop(
             context,
@@ -112,28 +124,46 @@ class _TeachAIState extends State<TeachAI> {
                     Text(tr('Saved harvests waiting to send',
                         'അയക്കാൻ ബാക്കിയുണ്ട്')),
                   const SizedBox(height: 14),
-                  DropdownButtonFormField<String>(
-                      initialValue: crop,
-                      isExpanded: true,
-                      hint: Text(tr('Which crop?', 'ഏത് വിള?')),
-                      items: [
-                        for (final c in options)
-                          DropdownMenuItem(
-                              value: c['id'].toString(),
-                              child: Text(widget.ml
-                                  ? const {
-                                        'paddy': 'നെല്ല്',
-                                        'banana': 'വാഴ',
-                                        'tapioca': 'മരച്ചീനി',
-                                        'ginger': 'ഇഞ്ചി',
-                                        'groundnut': 'നിലക്കടല',
-                                        'coconut': 'തേങ്ങ',
-                                        'vegetables': 'പച്ചക്കറി'
-                                      }[c['id']] ??
-                                      c['name']
-                                  : c['name']))
-                      ],
-                      onChanged: (v) => setState(() => crop = v)),
+                  if (widget.planted != null &&
+                      crop == null &&
+                      options.isNotEmpty)
+                    Text(tr(
+                        'This crop is outside the harvest catalogue. You can finish the cycle on the dashboard.',
+                        'ഈ വിള പട്ടികയിൽ ഇല്ല. ഡാഷ്ബോർഡിൽ വിളവെടുപ്പ് പൂർത്തിയാക്കാം.'))
+                  else
+                    DropdownButtonFormField<String>(
+                        key: ValueKey(crop),
+                        initialValue: options.isEmpty ? null : crop,
+                        isExpanded: true,
+                        hint: Text(tr('Which crop?', 'ഏത് വിള?')),
+                        items: [
+                          for (final c in options)
+                            DropdownMenuItem(
+                                value: c['id'].toString(),
+                                child: Text(widget.ml
+                                    ? const {
+                                          'paddy': 'നെല്ല്',
+                                          'banana': 'വാഴ',
+                                          'tapioca': 'മരച്ചീനി',
+                                          'ginger': 'ഇഞ്ചി',
+                                          'groundnut': 'നിലക്കടല',
+                                          'coconut': 'തേങ്ങ',
+                                          'vegetables': 'പച്ചക്കറി'
+                                        }[c['id']] ??
+                                        c['name']
+                                    : c['name']))
+                        ],
+                        onChanged:
+                            saving || (widget.planted != null && crop != null)
+                                ? null
+                                : (v) => setState(() => crop = v)),
+                  CheckboxListTile(
+                      value: complete,
+                      onChanged: saving
+                          ? null
+                          : (v) => setState(() => complete = v ?? false),
+                      title: Text(tr('Final harvest — suggest the next crop',
+                          'അവസാന വിളവെടുപ്പ് — അടുത്ത വിള നിർദേശിക്കുക'))),
                   if (model != null)
                     Text(
                         '${tr("Harvests learned", "പഠിച്ച വിളവുകൾ")} · ${model["n"]}'),
@@ -161,7 +191,9 @@ class _TeachAIState extends State<TeachAI> {
                             color: Theme.of(context).colorScheme.error)),
                   const SizedBox(height: 12),
                   FilledButton(
-                      onPressed: saving || options.isEmpty ? null : save,
+                      onPressed: saving || options.isEmpty || crop == null
+                          ? null
+                          : save,
                       child: Text(saving
                           ? '…'
                           : tr('Confirm actual harvest', 'ശരി, ചേർക്കാം'))),

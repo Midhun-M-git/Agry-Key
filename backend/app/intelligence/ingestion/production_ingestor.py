@@ -88,7 +88,13 @@ class ProductionIngestor:
     ) -> Any:
         started_at = datetime.now(timezone.utc)
         inserted = skipped_dup = flagged = rejected = 0
+        # Fetch existing identifiers once per bulk source instead of a query per row.
         seen_keys = set()
+        sources = {str(r.get("official_source") or "").strip() for r in records}
+        bulk_source = next(iter(sources)) if len(sources) == 1 and len(records) > 100 else None
+        if bulk_source:
+            seen_keys.update(key for (key,) in db.query(DistrictCropProduction.dedupe_key)
+                             .filter_by(official_source=bulk_source))
         pub_dates = []
 
         for raw in records:
@@ -137,7 +143,7 @@ class ProductionIngestor:
                 skipped_dup += 1
                 continue
 
-            exists = (
+            exists = not bulk_source and (
                 db.query(DistrictCropProduction.id)
                 .filter(DistrictCropProduction.dedupe_key == dedupe_key)
                 .first()

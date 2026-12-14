@@ -50,7 +50,7 @@ def _seed_market_rows(
                 min_price=Decimal(str(max(1.0, modal_p - 200.0))),
                 max_price=Decimal(str(modal_p + 200.0)),
                 price_unit=price_unit,
-                official_source="Synthetic Fixture Mandi Source",
+                official_source="AGMARKNET Test Fixture",
                 source_id=f"fixture:{uid}",
                 data_quality="HISTORICAL",
                 validation_status="VALID",
@@ -135,11 +135,17 @@ def test_revenue_cost_no_double_counting_profit_roi_breakeven():
 
         # Case B: Transportation NOT in cultivation costs -> post-harvest freight IS added cleanly once
         costs_no_transport = [c for c in costs_with_transport if c["category"] != "transportation"]
+        from app.models.economics import FuelPriceIndex
+        db.add(FuelPriceIndex(state="Kerala", district=dist, diesel_rate_per_liter=95.0,
+                              petrol_rate_per_liter=105.0, effective_date=date.today(),
+                              official_source="PPAC Test Fixture"))
+        db.flush()
         res_b = financial_decision_service.evaluate_crop_financials(
             crop_name="Banana",
             district=dist,
             area_ha=1.0,
             farmer_costs=costs_no_transport,
+            vehicle_capacity_tonnes=1.0, vehicle_efficiency_km_per_litre=8.0,
             mandi_distance_km=25.0,
             marketable_yield_pct=90.0,
             additional_selling_cost_inr=1000.0,
