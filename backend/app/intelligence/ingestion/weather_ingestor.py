@@ -36,7 +36,7 @@ class WeatherIngestor:
     )
     HOURLY_SOIL_VAR = "soil_moisture_0_to_7cm"
 
-    def __init__(self, timeout_seconds: int = 15, max_retries: int = 3):
+    def __init__(self, timeout_seconds: int = 6, max_retries: int = 2):
         self.timeout_seconds = timeout_seconds
         self.max_retries = max(1, max_retries)
         self.archive_url = getattr(settings, "OPEN_METEO_ARCHIVE_URL", "https://archive-api.open-meteo.com/v1/archive")
@@ -165,6 +165,7 @@ class WeatherIngestor:
         seen_keys = set()
 
         try:
+            pending = []
             for raw in records:
                 res = validate_weather_record(raw)
                 if res.status == ValidationStatus.REJECTED or res.normalized is None:
@@ -183,17 +184,20 @@ class WeatherIngestor:
                     skipped_dup += 1
                     continue
 
-                exists = (
-                    db.query(WeatherObservation.id)
-                    .filter(WeatherObservation.dedupe_key == dedupe_key)
-                    .first()
-                )
-                if exists:
-                    skipped_dup += 1
-                    seen_keys.add(dedupe_key)
-                    continue
+                seen_keys.add(dedupe_key)
+                pending.append((dedupe_key, norm, res.status))
 
-                if res.status == ValidationStatus.FLAGGED:
+            # Batch duplicate checks for multi-year archives instead of one round trip per day.
+            existing = set()
+            for i in range(0, len(pending), 500):
+                keys = [key for key, _, _ in pending[i:i + 500]]
+                existing.update(key for key, in db.query(WeatherObservation.dedupe_key)
+                                .filter(WeatherObservation.dedupe_key.in_(keys)))
+            for dedupe_key, norm, status in pending:
+                if dedupe_key in existing:
+                    skipped_dup += 1
+                    continue
+                if status == ValidationStatus.FLAGGED:
                     flagged += 1
 
                 db.add(
@@ -222,7 +226,6 @@ class WeatherIngestor:
                         fetched_at=norm["fetched_at"],
                     )
                 )
-                seen_keys.add(dedupe_key)
                 inserted += 1
 
             now = datetime.now(timezone.utc)

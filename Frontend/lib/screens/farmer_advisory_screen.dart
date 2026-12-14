@@ -56,8 +56,8 @@ class _FarmerAdvisoryScreenState extends ConsumerState<FarmerAdvisoryScreen> {
     });
 
     try {
-      final state = AppState.userState;
-      final district = AppState.userDistrict;
+      final state = AppState.activeFarm.state;
+      final district = AppState.activeFarm.district;
 
       final answer = await AIService.askQuestion(
         question: query,

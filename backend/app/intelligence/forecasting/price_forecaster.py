@@ -67,7 +67,7 @@ class MarketPriceForecasterService:
         frequency: str = "monthly",
         horizon: int = 1,
         candidate_models: Optional[List[str]] = None,
-        include_flagged: bool = True,
+        include_flagged: bool = False,
     ) -> Dict[str, Any]:
         """
         Runs chronological walk-forward validation and stores model versions + metrics in DB.
@@ -203,6 +203,7 @@ class MarketPriceForecasterService:
                 ForecastModelVersion.commodity_name == mv.commodity_name,
                 ForecastModelVersion.district == mv.district,
                 ForecastModelVersion.market_name == mv.market_name,
+                ForecastModelVersion.price_unit == mv.price_unit,
                 ForecastModelVersion.frequency == mv.frequency,
                 ForecastModelVersion.horizon == mv.horizon,
                 ForecastModelVersion.deployment_status == "PROMOTED",
@@ -264,6 +265,7 @@ class MarketPriceForecasterService:
                 ForecastModelVersion.commodity_name == bundle.commodity_name,
                 ForecastModelVersion.district == bundle.district,
                 ForecastModelVersion.market_name == bundle.market_name,
+                ForecastModelVersion.price_unit == bundle.price_unit,
                 ForecastModelVersion.frequency == frequency,
                 ForecastModelVersion.horizon == horizon,
                 ForecastModelVersion.passed_validation_gate.is_(True),
@@ -312,7 +314,7 @@ class MarketPriceForecasterService:
             frequency=frequency,
             horizon=horizon,
         )
-        if expected_val is None or not math.isfinite(expected_val):
+        if expected_val is None or not math.isfinite(expected_val) or expected_val <= 0:
             return self._unavailable_response(
                 commodity=bundle.commodity_name,
                 district=bundle.district,

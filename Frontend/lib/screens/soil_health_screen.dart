@@ -16,7 +16,7 @@ class SoilHealthScreen extends ConsumerStatefulWidget {
 class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
   SoilHealthData? _data;
   bool _isLoading = true;
-  String _selectedDistrict = "Palakkad";
+  String _selectedDistrict = '';
   String _selectedSoilType = "RED_LOAMY";
 
   final List<String> _districts = [
@@ -42,21 +42,25 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
 
   Future<void> _loadInitialData() async {
     final session = await TokenService.loadSession();
-    if (session.district.isNotEmpty && _districts.contains(session.district)) {
-      _selectedDistrict = session.district;
-    }
-    if (AppState.farmerProfileId == null && session.role != 'BUYER') {
+    if (!mounted) return;
+    if (AppState.activeFarm.district.isEmpty && session.role != 'BUYER') {
       try {
-        final prof = await ref.read(savedFarmProfileProvider.notifier).refresh();
-        if (prof != null && prof.district != null && _districts.contains(prof.district)) {
-          _selectedDistrict = prof.district!;
-        }
+        await ref.read(savedFarmProfileProvider.notifier).refresh();
       } catch (_) {}
+    }
+    if (!mounted) return;
+    _selectedDistrict = AppState.activeFarm.district;
+    if (_selectedDistrict.isNotEmpty && !_districts.contains(_selectedDistrict)) {
+      _districts.add(_selectedDistrict);
     }
     await _fetchSoilData();
   }
 
   Future<void> _fetchSoilData() async {
+    if (_selectedDistrict.isEmpty) {
+      setState(() => _isLoading = false);
+      return;
+    }
     setState(() => _isLoading = true);
     final data = await SoilService.getSoilHealth(
       district: _selectedDistrict,
@@ -117,7 +121,7 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                           Expanded(
                             child: DropdownButtonHideUnderline(
                               child: DropdownButton<String>(
-                                value: _selectedDistrict,
+                                value: _selectedDistrict.isEmpty ? null : _selectedDistrict,
                                 isExpanded: true,
                                 items: _districts.map((d) {
                                   return DropdownMenuItem<String>(

@@ -1,6 +1,6 @@
 """Zero-Touch Geolocation Language and Dialect Detection API router."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from geopy.geocoders import Nominatim
 
 from app.core.regions import district_registry
@@ -40,6 +40,66 @@ _STATE_DEFAULT_LANGUAGES = {
 }
 
 _geolocator = None
+
+
+@router.get("/reverse")
+def reverse_geocode(latitude: float, longitude: float):
+    """Resolve GPS coordinates to a human-readable locality and district."""
+    if not (6.0 <= latitude <= 38.0 and 68.0 <= longitude <= 98.0):
+        raise HTTPException(status_code=422, detail="Coordinates are outside India")
+    try:
+        place = _get_geolocator().reverse(
+            (latitude, longitude), exactly_one=True, addressdetails=True, timeout=5
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Reverse geocoding is temporarily unavailable") from exc
+    if not place or not place.raw:
+        raise HTTPException(status_code=404, detail="No address found for these coordinates")
+    address = place.raw.get("address", {})
+    return {
+        "latitude": latitude,
+        "longitude": longitude,
+        "locality": (
+            address.get("village") or address.get("town") or address.get("suburb")
+            or address.get("hamlet") or address.get("city") or ""
+        ),
+        "district": (
+            address.get("state_district") or address.get("district")
+            or address.get("county") or address.get("city_district") or ""
+        ),
+        "state": address.get("state") or "",
+        "formatted_address": place.address or "",
+    }
+
+
+@router.get("/search")
+def search_places(query: str = Query(..., min_length=2, max_length=180)):
+    """Search Indian villages and towns through Nominatim for browser clients."""
+    try:
+        matches = _get_geolocator().geocode(
+            query,
+            exactly_one=False,
+            limit=5,
+            country_codes="in",
+            addressdetails=True,
+            timeout=5,
+        ) or []
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Place search is temporarily unavailable") from exc
+
+    results = []
+    for match in matches:
+        raw = match.raw if isinstance(match.raw, dict) else {}
+        address = raw.get("address", {})
+        results.append({
+            "latitude": float(match.latitude),
+            "longitude": float(match.longitude),
+            "formatted_address": match.address,
+            "locality": address.get("village") or address.get("town") or address.get("city") or "",
+            "district": address.get("state_district") or address.get("district") or address.get("county") or "",
+            "state": address.get("state") or "",
+        })
+    return {"results": results}
 
 
 def _get_geolocator():

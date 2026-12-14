@@ -13,6 +13,8 @@ class OTPResponse(BaseModel):
     status: str = "success"
     message: str = "OTP dispatched"
     expires_in_seconds: int = 300
+    # Populated only for explicitly allowlisted developer-auth numbers outside production.
+    development_otp: Optional[str] = None
 
 
 class UserRegisterRequest(BaseModel):

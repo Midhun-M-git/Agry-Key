@@ -1,3 +1,4 @@
+import '../core/app_state.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -258,6 +259,7 @@ class TokenService {
 
   static Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
+    AppState.activeFarm = const LocationState();
     await prefs.clear();
   }
 }

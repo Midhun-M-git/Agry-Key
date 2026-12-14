@@ -1,5 +1,5 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
+import '../services/ai_service.dart';
 import '../widgets/voice_text_field.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -28,14 +28,11 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
-    _peerName = widget.peerName ?? "Kisan Officer Sreekumar";
-    _peerRole = widget.peerRole ?? "Krishi Bhavan Agronomist";
+    _peerName = widget.peerName ?? "Agry-Key AI";
+    _peerRole = widget.peerRole ?? "AI assistant — not a government officer";
 
     messages = [
-      {
-        "message": "Namaskaram! Welcome to the Agry-Key direct field consultation channel. How can I assist your crop today?",
-        "isMe": false,
-      },
+      {"message": "Ask a farm question. I will use the available Agry-Key data and tell you when it is missing.", "isMe": false},
     ];
   }
 
@@ -51,7 +48,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  void sendMessage([String? presetText]) {
+  Future<void> sendMessage([String? presetText]) async {
     final text = presetText ?? messageController.text.trim();
     if (text.isEmpty) return;
 
@@ -68,32 +65,13 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     _scrollToBottom();
 
-    Timer(const Duration(milliseconds: 800), () {
-      if (!mounted) return;
-      final lower = text.toLowerCase();
-      String reply;
-
-      if (lower.contains("pest") || lower.contains("insect") || lower.contains("disease")) {
-        reply = "For pest/disease management, immediately inspect the underside of leaves. Prepare Neem oil spray (5ml/L) or Trichoderma viride biological culture.";
-      } else if (lower.contains("fertilizer") || lower.contains("urea") || lower.contains("npk")) {
-        reply = "Recommended split: apply balanced NPK 17:17:17 at vegetative stage and potash during flowering. Avoid excess urea before heavy monsoon rains.";
-      } else if (lower.contains("price") || lower.contains("market") || lower.contains("mandi")) {
-        reply = "Current APMC mandi arrivals show steady demand. Check the Live Market tab for real-time district auction trends.";
-      } else if (lower.contains("weather") || lower.contains("rain")) {
-        reply = "Review the Satellite Weather tab on your Agry-Key dashboard before scheduling spraying or foliar fertilization.";
-      } else {
-        reply = "Noted your query regarding your field operations. For immediate emergency ag-support, you can also dial 1800-180-1551 (Kisan Call Centre).";
-      }
-
-      setState(() {
-        _isTyping = false;
-        messages.add({
-          "message": reply,
-          "isMe": false,
-        });
-      });
-      _scrollToBottom();
+    final reply = await AIService.askQuestion(question: text);
+    if (!mounted) return;
+    setState(() {
+      _isTyping = false;
+      messages.add({"message": reply, "isMe": false});
     });
+    _scrollToBottom();
   }
 
   @override

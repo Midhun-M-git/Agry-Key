@@ -1,5 +1,4 @@
-import 'dart:async';
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../widgets/voice_text_field.dart';
 
@@ -22,168 +21,71 @@ class ChatFarmerScreen extends StatefulWidget {
 }
 
 class _ChatFarmerScreenState extends State<ChatFarmerScreen> {
-  final TextEditingController messageController = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
-  late String _farmerName;
-  late String _productName;
-  late String _farmerPhone;
-  late String _farmerLocation;
-  bool _isTyping = false;
+  final TextEditingController _messageController = TextEditingController();
 
-  late List<Map<String, dynamic>> messages;
-
-  @override
-  void initState() {
-    super.initState();
-    _farmerName = widget.farmerName ?? "Suresh Menon";
-    _productName = widget.productName ?? "Agricultural Produce";
-    _farmerPhone = widget.farmerPhone ?? "+91 94471 23456";
-    _farmerLocation = widget.farmerLocation ?? "Palakkad, Kerala";
-
-    messages = [
-      {
-        "message": "Namaskaram! Thank you for inquiring about $_productName.",
-        "isBuyer": false,
-        "time": "Just now",
-      },
-      {
-        "message": "Hello $_farmerName, I am interested in placing an order for $_productName.",
-        "isBuyer": true,
-        "time": "Just now",
-      },
-      {
-        "message": "Our latest lot in $_farmerLocation is ready and freshly harvested. How much quantity do you require?",
-        "isBuyer": false,
-        "time": "Just now",
-      },
-    ];
-  }
-
-  void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        _scrollController.animateTo(
-          _scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
-
-  void sendMessage([String? presetText]) {
-    final text = presetText ?? messageController.text.trim();
-    if (text.isEmpty) return;
-
-    setState(() {
-      messages.add({
-        "message": text,
-        "isBuyer": true,
-        "time": "Just now",
-      });
-      _isTyping = true;
-    });
-
-    if (presetText == null) {
-      messageController.clear();
-    }
-    _scrollToBottom();
-
-    // Intelligent agronomic / farmer response simulation
-    Timer(const Duration(milliseconds: 900), () {
-      if (!mounted) return;
-      final lower = text.toLowerCase();
-      String reply;
-
-      if (lower.contains("price") || lower.contains("rate") || lower.contains("cost") || lower.contains("discount")) {
-        reply = "For bulk orders of $_productName, we can offer an additional ₹2-3/unit rebate directly, zero middleman cuts!";
-      } else if (lower.contains("pickup") || lower.contains("delivery") || lower.contains("transport") || lower.contains("ship")) {
-        reply = "We have direct truck access to our farm in $_farmerLocation. Agry-Key inter-district logistics can also deliver right to your warehouse.";
-      } else if (lower.contains("quality") || lower.contains("grade") || lower.contains("organic") || lower.contains("certif")) {
-        reply = "This lot is Grade A certified by the local Krishi Bhavan cluster with zero chemical ripening additives.";
-      } else if (lower.contains("harvest") || lower.contains("when") || lower.contains("fresh")) {
-        reply = "Harvested within the last 48 hours and stored under optimal ventilated conditions.";
-      } else if (lower.contains("kg") || lower.contains("quintal") || lower.contains("quantity") || RegExp(r'\d+').hasMatch(lower)) {
-        reply = "We can weigh and prepare that quantity for dispatch immediately upon order confirmation!";
-      } else {
-        reply = "Understood! You can place the order directly on Agry-Key or reach out directly at $_farmerPhone.";
-      }
-
-      setState(() {
-        _isTyping = false;
-        messages.add({
-          "message": reply,
-          "isBuyer": false,
-          "time": "Just now",
-        });
-      });
-      _scrollToBottom();
-    });
-  }
-
-  Future<void> _callFarmer() async {
-    final clean = _farmerPhone.replaceAll(RegExp(r'[^0-9+]'), '');
-    final uri = Uri.parse('tel:$clean');
-    try {
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri);
-        return;
-      }
-    } catch (_) {}
-
-    if (!mounted) return;
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text("Producer Helpline"),
-        content: Text("Direct Phone: $_farmerPhone\nLocation: $_farmerLocation"),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("OK")),
-        ],
-      ),
-    );
-  }
+  String get _name => widget.farmerName?.trim().isNotEmpty == true
+      ? widget.farmerName!.trim()
+      : 'Producer';
+  String get _phone => widget.farmerPhone?.trim() ?? '';
+  String get _product => widget.productName?.trim().isNotEmpty == true
+      ? widget.productName!.trim()
+      : 'Produce listing';
+  String get _location => widget.farmerLocation?.trim().isNotEmpty == true
+      ? widget.farmerLocation!.trim()
+      : 'Location not provided';
 
   @override
   void dispose() {
-    messageController.dispose();
-    _scrollController.dispose();
+    _messageController.dispose();
     super.dispose();
   }
 
-  Widget chatBubble(String text, bool isBuyer) {
-    return Align(
-      alignment: isBuyer ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        constraints: const BoxConstraints(maxWidth: 290),
-        decoration: BoxDecoration(
-          color: isBuyer ? Colors.green.shade700 : Colors.white,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(14),
-            topRight: const Radius.circular(14),
-            bottomLeft: isBuyer ? const Radius.circular(14) : const Radius.circular(2),
-            bottomRight: isBuyer ? const Radius.circular(2) : const Radius.circular(14),
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.04),
-              blurRadius: 4,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Text(
-          text,
-          style: TextStyle(
-            color: isBuyer ? Colors.white : Colors.black87,
-            fontSize: 14.5,
-            height: 1.3,
-          ),
-        ),
-      ),
+  Future<void> _composeSms() async {
+    final phone = _phone.replaceAll(RegExp(r'[^0-9+]'), '');
+    final message = _messageController.text.trim();
+    if (phone.isEmpty) {
+      _showMessage('This listing has no seller phone number.');
+      return;
+    }
+    if (message.isEmpty) {
+      _showMessage('Write a message first.');
+      return;
+    }
+
+    final uri = Uri(
+      scheme: 'sms',
+      path: phone,
+      queryParameters: {'body': message},
     );
+    try {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        _messageController.clear();
+        return;
+      }
+    } catch (_) {}
+    _showMessage('No messaging app is available on this device.');
+  }
+
+  Future<void> _callFarmer() async {
+    final phone = _phone.replaceAll(RegExp(r'[^0-9+]'), '');
+    if (phone.isEmpty) {
+      _showMessage('This listing has no seller phone number.');
+      return;
+    }
+    final uri = Uri(scheme: 'tel', path: phone);
+    try {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        return;
+      }
+    } catch (_) {}
+    _showMessage('Calling is not available on this device.');
+  }
+
+  void _showMessage(String value) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(value)));
   }
 
   @override
@@ -191,118 +93,57 @@ class _ChatFarmerScreenState extends State<ChatFarmerScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFF3F7F3),
       appBar: AppBar(
-        backgroundColor: Colors.green,
+        title: Text(_name),
+        backgroundColor: Colors.green.shade800,
         foregroundColor: Colors.white,
-        title: Row(
-          children: [
-            CircleAvatar(
-              radius: 18,
-              backgroundColor: Colors.green.shade100,
-              child: const Icon(Icons.person, color: Colors.green, size: 22),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _farmerName,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                  Text(
-                    "$_productName • $_farmerLocation",
-                    style: const TextStyle(fontSize: 11, color: Colors.white70),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
         actions: [
           IconButton(
+            onPressed: _phone.isEmpty ? null : _callFarmer,
+            tooltip: 'Call seller',
             icon: const Icon(Icons.call),
-            tooltip: "Call Farmer",
-            onPressed: _callFarmer,
           ),
         ],
       ),
       body: Column(
         children: [
-          // Quick suggestion chips
-          Container(
-            color: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _quickActionChip("What is the bulk price?"),
-                  const SizedBox(width: 8),
-                  _quickActionChip("Can you deliver to my location?"),
-                  const SizedBox(width: 8),
-                  _quickActionChip("What is the harvest date?"),
-                  const SizedBox(width: 8),
-                  _quickActionChip("Is Grade A certificate included?"),
-                ],
-              ),
+          Card(
+            margin: const EdgeInsets.all(12),
+            child: ListTile(
+              leading: const Icon(Icons.inventory_2_outlined, color: Colors.green),
+              title: Text(_product),
+              subtitle: Text(_location),
             ),
           ),
-
-          // Message Thread
           Expanded(
-            child: ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.all(12),
-              itemCount: messages.length,
-              itemBuilder: (context, index) {
-                return chatBubble(
-                  messages[index]["message"],
-                  messages[index]["isBuyer"],
-                );
-              },
-            ),
-          ),
-
-          if (_isTyping)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: Align(
-                alignment: Alignment.centerLeft,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
                 child: Text(
-                  "$_farmerName is typing...",
-                  style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic, color: Colors.grey.shade600),
+                  _phone.isEmpty
+                      ? 'The seller has not shared a phone number. Messaging is unavailable for this listing.'
+                      : 'Your message will open in the phone’s SMS app. Review it there and tap Send. Agry-Key does not store this message.',
+                  textAlign: TextAlign.center,
                 ),
               ),
             ),
-
-          // Input Bar
+          ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
-                  blurRadius: 6,
-                  offset: const Offset(0, -2),
-                ),
-              ],
-            ),
+            color: Colors.white,
             child: SafeArea(
               child: Row(
                 children: [
                   Expanded(
                     child: VoiceTextField(
-                      controller: messageController,
-                      hintText: "Inquire about quantity, harvest, price...",
+                      controller: _messageController,
+                      hintText: 'Write a message to the seller',
                     ),
                   ),
                   const SizedBox(width: 8),
                   CircleAvatar(
                     backgroundColor: Colors.green,
                     child: IconButton(
-                      onPressed: () => sendMessage(),
+                      onPressed: _composeSms,
                       icon: const Icon(Icons.send, color: Colors.white, size: 20),
                     ),
                   ),
@@ -312,15 +153,6 @@ class _ChatFarmerScreenState extends State<ChatFarmerScreen> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _quickActionChip(String label) {
-    return ActionChip(
-      label: Text(label, style: const TextStyle(fontSize: 12)),
-      backgroundColor: Colors.green.shade50,
-      side: BorderSide(color: Colors.green.shade200),
-      onPressed: () => sendMessage(label),
     );
   }
 }

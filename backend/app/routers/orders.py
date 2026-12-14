@@ -280,7 +280,7 @@ def get_order_invoice_pdf(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Generates and downloads the official tax invoice PDF for an order."""
+    """Generates the order receipt PDF for an order."""
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")

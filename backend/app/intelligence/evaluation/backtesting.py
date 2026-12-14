@@ -122,6 +122,7 @@ def walk_forward_backtest(
         lowers: List[Optional[float]] = []
         uppers: List[Optional[float]] = []
         residuals: List[float] = []
+        target_indices: List[int] = []
 
         for k in range(start_k, max_k + 1):
             origin_price = series_df["modal_price"].iloc[k]
@@ -147,7 +148,9 @@ def walk_forward_backtest(
             if pred is None or not math.isfinite(pred):
                 continue
 
-            lo, hi = _causal_interval_bounds(pred, residuals)
+            # Later targets of overlapping multi-step folds are not known at this origin.
+            matured = [err for idx, err in zip(target_indices, residuals) if idx <= k]
+            lo, hi = _causal_interval_bounds(pred, matured)
             act_f = float(actual_target)
 
             actuals.append(act_f)
@@ -156,6 +159,7 @@ def walk_forward_backtest(
             lowers.append(lo)
             uppers.append(hi)
             residuals.append(act_f - float(pred))
+            target_indices.append(k + horizon)
 
         if len(actuals) < MIN_WALK_FORWARD_FOLDS:
             results[m_name] = ModelBacktestResult(

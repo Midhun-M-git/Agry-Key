@@ -20,7 +20,13 @@ class _BuyerScreenState extends State<BuyerScreen> {
   String? _errorMessage;
   String _selectedCategory = "ALL";
 
-  final List<String> _categories = ["ALL", "CROPS", "DAIRY", "POULTRY", "AQUACULTURE"];
+  final List<String> _categories = [
+    "ALL",
+    "CROPS",
+    "DAIRY",
+    "POULTRY",
+    "AQUACULTURE"
+  ];
 
   @override
   void initState() {
@@ -51,7 +57,8 @@ class _BuyerScreenState extends State<BuyerScreen> {
       }
 
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/products')
-          .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+          .replace(
+              queryParameters: queryParams.isNotEmpty ? queryParams : null);
 
       final response = await http.get(uri).timeout(const Duration(seconds: 10));
 
@@ -59,7 +66,9 @@ class _BuyerScreenState extends State<BuyerScreen> {
         final decoded = jsonDecode(response.body);
         if (!mounted) return;
         setState(() {
-          _products = (decoded as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _products = (decoded as List)
+              .map((e) => Map<String, dynamic>.from(e as Map))
+              .toList();
           _isLoading = false;
         });
       } else {
@@ -69,7 +78,8 @@ class _BuyerScreenState extends State<BuyerScreen> {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = "Could not reach marketplace service. Check your connection.";
+        _errorMessage =
+            "Could not reach marketplace service. Check your connection.";
       });
     }
   }
@@ -113,7 +123,8 @@ class _BuyerScreenState extends State<BuyerScreen> {
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              Text(title, style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
+              Text(title,
+                  style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
             ],
           ),
         ),
@@ -122,12 +133,20 @@ class _BuyerScreenState extends State<BuyerScreen> {
   }
 
   Widget productCard(Map<String, dynamic> item) {
-    final id = item['id'] as int? ?? 0;
-    final name = item['name'] ?? item['crop_type'] ?? 'Produce';
-    final seller = item['farmer_name'] ?? 'Verified Producer';
-    final qty = "${item['quantity'] ?? item['quantity_available'] ?? 0} ${item['unit'] ?? 'kg'}";
-    final location = item['district'] ?? 'Location not specified';
-    final price = "₹${item['price_per_unit'] ?? 0}/${item['unit'] ?? 'kg'}";
+    final id = int.tryParse('${item['id'] ?? ''}');
+    final name = item['name'] ?? item['crop_type'] ?? 'Produce listing';
+    final seller = item['farmer_name'] as String?;
+    final quantity =
+        (item['quantity'] as num?) ?? (item['quantity_available'] as num?);
+    final unit = item['unit'] as String? ?? 'kg';
+    final qty = quantity == null
+        ? 'Quantity not provided'
+        : '${quantity.toString()} $unit';
+    final location = item['district'] as String? ?? item['location'] as String?;
+    final priceValue = (item['price_per_unit'] as num?)?.toDouble();
+    final price = priceValue == null
+        ? 'Price not provided'
+        : '₹${priceValue.toStringAsFixed(2)}/$unit';
     final sector = item['sector'] ?? 'CROP';
 
     return Card(
@@ -156,7 +175,9 @@ class _BuyerScreenState extends State<BuyerScreen> {
                     child: Icon(
                       sector == 'DAIRY'
                           ? Icons.local_drink
-                          : (sector == 'POULTRY' ? Icons.egg : Icons.agriculture),
+                          : (sector == 'POULTRY'
+                              ? Icons.egg
+                              : Icons.agriculture),
                       color: Colors.green.shade800,
                     ),
                   ),
@@ -174,12 +195,18 @@ class _BuyerScreenState extends State<BuyerScreen> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          "Farmer: $seller",
-                          style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+                          seller?.trim().isNotEmpty == true
+                              ? "Farmer: $seller"
+                              : 'Seller name not provided',
+                          style: TextStyle(
+                              color: Colors.grey.shade700, fontSize: 13),
                         ),
                         Text(
-                          "Location: $location",
-                          style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+                          location?.trim().isNotEmpty == true
+                              ? "Location: $location"
+                              : 'Location not provided',
+                          style: TextStyle(
+                              color: Colors.grey.shade500, fontSize: 12),
                         ),
                       ],
                     ),
@@ -198,7 +225,8 @@ class _BuyerScreenState extends State<BuyerScreen> {
                       const SizedBox(height: 2),
                       Text(
                         qty,
-                        style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                        style: TextStyle(
+                            color: Colors.grey.shade600, fontSize: 12),
                       ),
                     ],
                   ),
@@ -219,24 +247,31 @@ class _BuyerScreenState extends State<BuyerScreen> {
                     },
                     icon: const Icon(Icons.info_outline, size: 16),
                     label: const Text("Details"),
-                    style: TextButton.styleFrom(foregroundColor: Colors.green.shade700),
+                    style: TextButton.styleFrom(
+                        foregroundColor: Colors.green.shade700),
                   ),
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => PlaceOrderScreen(
-                            productId: id.toString(),
-                            productName: name,
-                            price: (item['price_per_unit'] as num?)?.toDouble() ?? 0.0,
-                            unit: item['unit'] ?? 'kg',
-                            farmerId: (item['farmer_id'] as int?) ?? 0,
-                          ),
-                        ),
-                      );
-                    },
+                    onPressed: id == null ||
+                            id <= 0 ||
+                            priceValue == null ||
+                            priceValue <= 0
+                        ? null
+                        : () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => PlaceOrderScreen(
+                                  productId: id,
+                                  productName: name,
+                                  price: priceValue,
+                                  unit: unit,
+                                  farmerId: int.tryParse(
+                                      '${item['farmer_id'] ?? ''}'),
+                                ),
+                              ),
+                            );
+                          },
                     icon: const Icon(Icons.shopping_bag, size: 16),
                     label: const Text("Order Now"),
                     style: OutlinedButton.styleFrom(
@@ -294,7 +329,8 @@ class _BuyerScreenState extends State<BuyerScreen> {
                   CircleAvatar(
                     radius: 26,
                     backgroundColor: Colors.white,
-                    child: Icon(Icons.shopping_basket, color: Colors.green, size: 28),
+                    child: Icon(Icons.shopping_basket,
+                        color: Colors.green, size: 28),
                   ),
                   SizedBox(width: 14),
                   Expanded(
@@ -311,7 +347,7 @@ class _BuyerScreenState extends State<BuyerScreen> {
                         ),
                         SizedBox(height: 4),
                         Text(
-                          "Verified produce with zero middlemen commission",
+                          "Listings and prices supplied by marketplace sellers",
                           style: TextStyle(color: Colors.white70, fontSize: 13),
                         ),
                       ],
@@ -325,7 +361,8 @@ class _BuyerScreenState extends State<BuyerScreen> {
             // Live Stats Bar
             Row(
               children: [
-                statCard(Icons.shopping_bag, "${_products.length}", "Available Lots"),
+                statCard(Icons.shopping_bag, "${_products.length}",
+                    "Available Lots"),
                 statCard(Icons.handshake_outlined, "Direct", "Direct Sourcing"),
               ],
             ),
@@ -344,7 +381,8 @@ class _BuyerScreenState extends State<BuyerScreen> {
                 ),
                 filled: true,
                 fillColor: Colors.white,
-                contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
+                contentPadding:
+                    const EdgeInsets.symmetric(vertical: 0, horizontal: 16),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide.none,
@@ -370,20 +408,26 @@ class _BuyerScreenState extends State<BuyerScreen> {
             // Produce List
             Expanded(
               child: _isLoading
-                  ? const Center(child: CircularProgressIndicator(color: Colors.green))
+                  ? const Center(
+                      child: CircularProgressIndicator(color: Colors.green))
                   : _errorMessage != null
                       ? Center(
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(Icons.wifi_off, size: 48, color: Colors.grey.shade400),
+                              Icon(Icons.wifi_off,
+                                  size: 48, color: Colors.grey.shade400),
                               const SizedBox(height: 12),
-                              Text(_errorMessage!, style: TextStyle(color: Colors.grey.shade600)),
+                              Text(_errorMessage!,
+                                  style:
+                                      TextStyle(color: Colors.grey.shade600)),
                               const SizedBox(height: 12),
                               ElevatedButton(
                                 onPressed: _fetchProducts,
-                                style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-                                child: const Text("Retry", style: TextStyle(color: Colors.white)),
+                                style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.green),
+                                child: const Text("Retry",
+                                    style: TextStyle(color: Colors.white)),
                               ),
                             ],
                           ),
@@ -393,11 +437,13 @@ class _BuyerScreenState extends State<BuyerScreen> {
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Icon(Icons.inventory_2_outlined, size: 48, color: Colors.grey.shade400),
+                                  Icon(Icons.inventory_2_outlined,
+                                      size: 48, color: Colors.grey.shade400),
                                   const SizedBox(height: 12),
                                   Text(
                                     "No produce listings found matching your search.",
-                                    style: TextStyle(color: Colors.grey.shade600),
+                                    style:
+                                        TextStyle(color: Colors.grey.shade600),
                                   ),
                                   const SizedBox(height: 8),
                                   TextButton(
@@ -416,7 +462,8 @@ class _BuyerScreenState extends State<BuyerScreen> {
                               color: Colors.green,
                               child: ListView.builder(
                                 itemCount: _products.length,
-                                itemBuilder: (context, index) => productCard(_products[index]),
+                                itemBuilder: (context, index) =>
+                                    productCard(_products[index]),
                               ),
                             ),
             ),

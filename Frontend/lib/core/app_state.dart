@@ -1,3 +1,4 @@
+import '../models/farm.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class AuthState {
@@ -186,12 +187,12 @@ class LocationNotifier extends StateNotifier<LocationState> {
     String? district,
   }) {
     state = this.state.copyWith(
-      userLocation: userLocation,
-      latitude: latitude,
-      longitude: longitude,
-      state: regionState,
-      district: district,
-    );
+          userLocation: userLocation,
+          latitude: latitude,
+          longitude: longitude,
+          state: regionState,
+          district: district,
+        );
     AppState.userLocation = userLocation ?? AppState.userLocation;
     AppState.latitude = latitude ?? AppState.latitude;
     AppState.longitude = longitude ?? AppState.longitude;
@@ -200,13 +201,28 @@ class LocationNotifier extends StateNotifier<LocationState> {
   }
 }
 
-final locationProvider =
-    StateNotifierProvider<LocationNotifier, LocationState>(
+final locationProvider = StateNotifierProvider<LocationNotifier, LocationState>(
   (ref) => LocationNotifier(),
 );
 
 class AppState {
-  static String selectedLanguage = 'English';
+  // Farm context is independent of the phone's GPS and the setup map centre.
+  static LocationState activeFarm = const LocationState();
+  static LocationState get advisoryLocation => activeFarm;
+
+  static void useFarm(SavedFarmProfile profile) {
+    final plot = profile.primaryPlot;
+    final valid =
+        SavedFarmProfile.validCoordinates(profile.latitude, profile.longitude);
+    activeFarm = LocationState(
+      district: profile.district?.trim() ?? '',
+      state: profile.state?.trim() ?? '',
+      latitude: plot?.latitude ?? (valid ? profile.latitude! : 0),
+      longitude: plot?.longitude ?? (valid ? profile.longitude! : 0),
+    );
+  }
+
+  static String selectedLanguage = 'Malayalam';
   static String selectedRole = '';
   static String selectedTheme = 'Green Harvest';
   static String userName = '';

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../models/advisory.dart';
+import '../core/app_state.dart';
 
 class AIService {
   /// Calls the backend Triple-Autonomous-Agent Advisory Engine (/api/v1/advisory/generate).
@@ -59,7 +60,7 @@ class AIService {
   /// Interactive AI chat — calls the real /advisory/chat endpoint.
   static Future<String> askQuestion({
     required String question,
-    String state = 'Kerala',
+    String state = '',
     String district = '',
   }) async {
     try {
@@ -81,6 +82,22 @@ class AIService {
     } catch (_) {}
 
     return 'Unable to connect to Agry-Key AI. Please check your internet connection.';
+  }
+
+  static Future<String> askFarmVoiceQuery({
+    required String question,
+    required String language,
+  }) {
+    final place = AppState.advisoryLocation;
+    final hasFix = place.latitude != 0 && place.longitude != 0;
+    return askVoiceQuery(
+      question: question,
+      language: language,
+      state: place.state,
+      district: place.district,
+      latitude: hasFix ? place.latitude : null,
+      longitude: hasFix ? place.longitude : null,
+    );
   }
 
   /// Voice assistant query — calls /advisory/voice-query which classifies any

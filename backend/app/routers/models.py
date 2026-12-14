@@ -194,7 +194,7 @@ def get_market_price_forecast(
     market: Optional[str] = Query(default=None),
     frequency: str = Query(default="daily"),
     horizon: int = Query(default=7, ge=1, le=30),
-    allow_validated_candidate: bool = Query(default=True),
+    allow_validated_candidate: bool = Query(default=False),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Generates a calibrated market price forecast (e.g. 7/14/30 days) or returns unavailable."""

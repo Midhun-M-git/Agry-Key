@@ -58,7 +58,7 @@ async def get_crop_recommendations(
 
 class ChatRequest(BaseModel):
     question: str
-    state: str = "Kerala"
+    state: str = ""
     district: str = ""
     language: str = "en"
 
@@ -316,13 +316,11 @@ async def chat_with_ai(request: ChatRequest):
 
     # General farmer question
     try:
-        location_context = (
-            f"in {request.district}, {request.state}" if request.district
-            else f"in {request.state}"
-        )
+        location_context = ", ".join(filter(None, [request.district, request.state])) or "unknown"
         system_message = (
             "You are an expert agricultural advisor for Indian farmers. "
-            f"The farmer is located {location_context}. "
+            f"Farm location: {location_context}. Never guess a missing district. "
+            "Ask for farm location confirmation if it is missing and needed for local advice. "
             "Answer questions concisely and practically in simple language. "
             "Focus on actionable advice related to Indian farming: crops, weather, "
             "market prices, soil health, government schemes, fertilizers, and pests. "

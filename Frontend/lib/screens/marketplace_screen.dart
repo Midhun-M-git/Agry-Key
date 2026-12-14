@@ -4,7 +4,7 @@ import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../utils/localization.dart';
 import 'create_listing_screen.dart';
-import 'payment_screen.dart';
+import 'place_order_screen.dart';
 import 'product_details_screen.dart';
 
 class MarketplaceScreen extends StatefulWidget {
@@ -21,7 +21,14 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   String? _errorMessage;
   String _selectedSector = "ALL";
 
-  final List<String> _sectors = ["ALL", "CROPS", "DAIRY", "AQUACULTURE", "POULTRY", "LIVESTOCK"];
+  final List<String> _sectors = [
+    "ALL",
+    "CROPS",
+    "DAIRY",
+    "AQUACULTURE",
+    "POULTRY",
+    "LIVESTOCK"
+  ];
 
   @override
   void initState() {
@@ -52,14 +59,17 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       }
 
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/products')
-          .replace(queryParameters: queryParams.isNotEmpty ? queryParams : null);
+          .replace(
+              queryParameters: queryParams.isNotEmpty ? queryParams : null);
 
       final response = await http.get(uri);
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final decoded = jsonDecode(response.body);
         if (!mounted) return;
         setState(() {
-          _products = (decoded as List).map((e) => Map<String, dynamic>.from(e)).toList();
+          _products = (decoded as List)
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
           _isLoading = false;
         });
       } else {
@@ -70,6 +80,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       if (mounted) {
         setState(() {
           _products = [];
+          _errorMessage =
+              'Marketplace could not be loaded. Check your connection and retry.';
           _isLoading = false;
         });
       }
@@ -112,7 +124,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     ),
                     hintText: "Search produce by crop, fish, milk...",
                     contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10)),
                   ),
                 ),
                 const SizedBox(height: 10),
@@ -128,8 +141,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           selected: isSel,
                           selectedColor: Colors.green.shade100,
                           labelStyle: TextStyle(
-                            color: isSel ? Colors.green.shade900 : Colors.black87,
-                            fontWeight: isSel ? FontWeight.bold : FontWeight.normal,
+                            color:
+                                isSel ? Colors.green.shade900 : Colors.black87,
+                            fontWeight:
+                                isSel ? FontWeight.bold : FontWeight.normal,
                           ),
                           onSelected: (val) {
                             if (val) {
@@ -154,15 +169,30 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     onRefresh: _fetchProducts,
                     child: _products.isEmpty
                         ? Center(
-                            child: Text(
-                              L10n.get(
-                                "No data available at this time.",
-                                "നിലവിൽ വിവരങ്ങൾ ലഭ്യമല്ല.",
-                                "इस समय कोई डेटा उपलब्ध नहीं है।",
-                                "இந்த நேரத்தில் தரவு எதுவும் கிடைக்கவில்லை.",
-                              ),
-                              style: const TextStyle(color: Colors.grey, fontSize: 15),
-                            ),
+                            child: _errorMessage != null
+                                ? Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(_errorMessage!,
+                                          textAlign: TextAlign.center),
+                                      const SizedBox(height: 12),
+                                      OutlinedButton.icon(
+                                        onPressed: _fetchProducts,
+                                        icon: const Icon(Icons.refresh),
+                                        label: const Text('Retry'),
+                                      ),
+                                    ],
+                                  )
+                                : Text(
+                                    L10n.get(
+                                      "No data available at this time.",
+                                      "നിലവിൽ വിവരങ്ങൾ ലഭ്യമല്ല.",
+                                      "इस समय कोई डेटा उपलब्ध नहीं है।",
+                                      "இந்த நேரத்தில் தரவு எதுவும் கிடைக்கவில்லை.",
+                                    ),
+                                    style: const TextStyle(
+                                        color: Colors.grey, fontSize: 15),
+                                  ),
                           )
                         : ListView.builder(
                             padding: const EdgeInsets.all(12),
@@ -193,15 +223,17 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   }
 
   Widget _buildProductCard(Map<String, dynamic> item) {
-    final name = item["name"] ?? "Produce";
+    final name = item["name"] ?? item["crop_type"] ?? "Produce listing";
     final sector = item["sector"] ?? "CROPS";
-    final grade = item["quality_grade"] ?? "A";
+    final grade = item["quality_grade"] as String?;
     final district = item["district"] ?? "";
     final quantity = (item["quantity"] as num?)?.toDouble() ?? 0.0;
     final unit = item["unit"] ?? "kg";
     final price = (item["price_per_unit"] as num?)?.toDouble() ?? 0.0;
-    final seller = item["farmer_name"] ?? "Verified Farmer";
-    final int? productId = item["id"] as int?;
+    final seller = (item["farmer_name"] as String?)?.trim().isNotEmpty == true
+        ? (item["farmer_name"] as String).trim()
+        : "not provided";
+    final productId = int.tryParse('${item["id"] ?? ''}');
 
     IconData sectorIcon = Icons.grass;
     if (sector == "DAIRY") sectorIcon = Icons.water_drop;
@@ -243,32 +275,36 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       children: [
                         Text(
                           name,
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.bold),
                         ),
                         const SizedBox(height: 3),
                         Text(
                           "Seller: $seller • $district",
-                          style: const TextStyle(fontSize: 12, color: Colors.grey),
+                          style:
+                              const TextStyle(fontSize: 12, color: Colors.grey),
                         ),
                       ],
                     ),
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.green.shade50,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.green.shade300),
-                    ),
-                    child: Text(
-                      "Grade $grade",
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.green.shade800,
+                  if (grade?.trim().isNotEmpty == true)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.green.shade50,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.green.shade300),
+                      ),
+                      child: Text(
+                        "Seller stated grade: $grade",
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.green.shade800,
+                        ),
                       ),
                     ),
-                  ),
                 ],
               ),
               const Divider(height: 20),
@@ -279,12 +315,17 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        "Available: $quantity $unit",
-                        style: const TextStyle(fontSize: 12, color: Colors.black54),
+                        quantity <= 0
+                            ? "Available quantity not provided"
+                            : "Available: $quantity $unit",
+                        style: const TextStyle(
+                            fontSize: 12, color: Colors.black54),
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        "INR $price / $unit",
+                        price <= 0
+                            ? "Price not provided"
+                            : "INR $price / $unit",
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -300,35 +341,40 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           Navigator.push(
                             context,
                             MaterialPageRoute(
-                              builder: (_) => ProductDetailsScreen(product: item),
+                              builder: (_) =>
+                                  ProductDetailsScreen(product: item),
                             ),
                           );
                         },
-                        child: const Text("Details", style: TextStyle(color: Colors.green)),
+                        child: const Text("Details",
+                            style: TextStyle(color: Colors.green)),
                       ),
                       const SizedBox(width: 6),
                       ElevatedButton.icon(
-                        onPressed: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => PaymentScreen(
-                                orderId: productId ?? 1,
-                                totalAmount: (quantity > 0 ? quantity : 1) * price,
-                                productName: name,
-                                quantity: quantity > 0 ? quantity : 1,
-                                unit: unit,
-                                deliveryAddress: "$district Agricultural Delivery Point",
-                              ),
-                            ),
-                          );
-                        },
+                        onPressed:
+                            productId == null || productId <= 0 || price <= 0
+                                ? null
+                                : () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => PlaceOrderScreen(
+                                          productId: productId,
+                                          pricePerKg: price,
+                                          productName: name,
+                                          unit: unit,
+                                          farmerName: seller,
+                                        ),
+                                      ),
+                                    );
+                                  },
                         icon: const Icon(Icons.shopping_bag, size: 16),
                         label: const Text("Order Now"),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.green.shade700,
                           foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8)),
                         ),
                       ),
                     ],

@@ -6,32 +6,40 @@ from app.main import app
 client = TestClient(app)
 
 
-def test_get_veterinary_services_palakkad():
+def test_veterinary_directory_does_not_fabricate_palakka_district_results():
     response = client.get("/api/v1/services/veterinary?district=Palakkad")
     assert response.status_code == 200
     data = response.json()
-    assert len(data) >= 3
-    clinics = [d["clinic_name"] for d in data]
-    assert any("Palakkad" in c for c in clinics)
-    assert any("Alathur" in c for c in clinics)
-    assert any("Chittur" in c for c in clinics)
+    assert isinstance(data, list)
+    assert all("palakkad" in d["district"].lower() for d in data)
 
 
-def test_get_veterinary_services_coimbatore():
+def test_veterinary_directory_does_not_fabricate_coimbatore_results():
     response = client.get("/api/v1/services/veterinary?district=Coimbatore")
     assert response.status_code == 200
     data = response.json()
-    assert len(data) >= 2
-    assert any("Coimbatore" in d["clinic_name"] for d in data)
+    assert isinstance(data, list)
+    assert all("coimbatore" in d["district"].lower() for d in data)
 
 
 def test_check_app_update():
     response = client.get("/api/v1/services/app-update")
     assert response.status_code == 200
     data = response.json()
-    assert "latest_version" in data
-    assert "download_url" in data
-    assert data["download_url"].startswith("http")
+    assert data["status"] in {"ok", "unavailable"}
+    if data["status"] == "ok":
+        assert data["latest_version"]
+        if data["download_url"]:
+            assert data["download_url"].lower().split("?")[0].endswith(".apk")
+
+
+def test_reviews_endpoint_has_no_synthetic_reviews():
+    response = client.get("/api/v1/services/reviews")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["reviews"] == []
+    assert data["farmer_trust_score"] is None
+    assert data["verified_buyers_count"] is None
 
 
 def test_unit_aware_price_conversions():

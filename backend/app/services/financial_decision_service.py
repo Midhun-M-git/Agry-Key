@@ -8,7 +8,7 @@ Does NOT duplicate Phase 3/4 services or replace FinancialCropOptimizer.
 Never fabricates prices, yields, forecasts, or scenario ranges when evidence is missing.
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import logging
 from statistics import mean
@@ -21,12 +21,12 @@ from app.intelligence.evaluation.model_metrics import compute_forecast_metrics
 from app.intelligence.forecasting.price_forecaster import price_forecaster_service
 from app.intelligence.ingestion.fuel_ingestor import calculate_transport_cost, fuel_ingestor
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
+from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.models.economics import MarketPriceTrend
 from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
 from app.services.agricultural_data_service import agricultural_data_service
 from app.services.crop_suitability_service import crop_suitability_service
 from app.services.cultivation_cost_service import ACRES_PER_HECTARE, cultivation_cost_service
-from app.services.financial_crop_optimizer import FinancialCropOptimizer
 from app.services.yield_estimation_service import yield_estimation_service
 
 logger = logging.getLogger(__name__)
@@ -151,10 +151,10 @@ def reconcile_and_evaluate_forecasts(
                 MarketPriceTrend.district.ilike(fc.district),
                 MarketPriceTrend.price_unit == fc.price_unit,
                 MarketPriceTrend.observation_date == fc.target_date,
-                MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+                *market_evidence(),
             )
             if fc.market_name and fc.market_name != "ALL":
-                m_q = m_q.filter(MarketPriceTrend.mandi_name.ilike(f"%{fc.market_name}%"))
+                m_q = m_q.filter(MarketPriceTrend.mandi_name.ilike(fc.market_name))
             obs = m_q.all()
             if obs:
                 actual_val = round(mean(float(r.modal_price) for r in obs), 2)
@@ -172,7 +172,7 @@ def reconcile_and_evaluate_forecasts(
                 MarketPriceTrend.district.ilike(fc.district),
                 MarketPriceTrend.price_unit == fc.price_unit,
                 MarketPriceTrend.observation_date <= fc.origin_date,
-                MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+                *market_evidence(),
             )
             .order_by(MarketPriceTrend.observation_date.desc())
             .first()
@@ -299,18 +299,24 @@ class FinancialDecisionService:
         # 2. Check validated / promoted forecast first (never fabricated if unavailable)
         candidate_commodities = list(dict.fromkeys([canonical_market_name, crop_name]))
         forecast_res: Optional[Dict[str, Any]] = None
-        for comm in candidate_commodities:
+        from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
+        crop = agricultural_data_service.get_crop_profile(crop_name)
+        days = KAU_ICAR_SUPPLEMENTAL_METADATA.get(crop.crop_id, {}).get("duration_days_typical") if crop else None
+        origin = today_ist()
+        target = origin + timedelta(days=days) if days else None
+        for comm in candidate_commodities if target else ():
             fc = price_forecaster_service.forecast_harvest_price(
                 db=db,
                 commodity=comm,
                 district=district,
                 market=preferred_market,
                 frequency="monthly",
-                horizon=3,
+                horizon=(target.year - origin.year) * 12 + target.month - origin.month,
                 allow_validated_candidate=allow_validated_forecast,
                 persist_history=False,
             )
-            if fc.get("status") == "available" and fc.get("expected_price") is not None:
+            if (fc.get("status") == "available" and fc.get("expected_price") is not None
+                    and str(fc.get("harvest_date"))[:7] == target.isoformat()[:7]):
                 forecast_res = fc
                 break
 
@@ -319,14 +325,13 @@ class FinancialDecisionService:
         matched_comm = canonical_market_name
         for comm in candidate_commodities:
             q = db.query(MarketPriceTrend).filter(
-                (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
-                MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+                *market_evidence(),
                 MarketPriceTrend.commodity_name.ilike(comm),
-                MarketPriceTrend.state.ilike(f"%{state}%"),
-                MarketPriceTrend.district.ilike(f"%{district}%"),
+                MarketPriceTrend.state.ilike(state),
+                MarketPriceTrend.district.ilike(district),
             )
             if preferred_market and preferred_market.strip():
-                q = q.filter(MarketPriceTrend.mandi_name.ilike(f"%{preferred_market.strip()}%"))
+                q = q.filter(MarketPriceTrend.mandi_name.ilike(preferred_market.strip()))
             rows = q.order_by(MarketPriceTrend.observation_date.desc(), MarketPriceTrend.fetched_at.desc()).all()
             if rows:
                 all_rows = rows
@@ -827,15 +832,7 @@ class FinancialDecisionService:
                         f"fuel-indexed transport ({tc['number_of_trips']} trip(s), "
                         f"diesel ₹{fuel_row.diesel_rate_per_liter:.2f}/L)"
                     )
-            marketable_qtl = convert_tonnes_to_price_unit(marketable_tonnes, "quintal")
-            if marketable_qtl is None or marketable_qtl <= 0:
-                return Decimal("0.00"), "none"
-            freight = FinancialCropOptimizer.calculate_freight_cost(
-                Decimal(str(mandi_distance_km)), marketable_qtl
-            )
-            return Decimal(str(freight["total_freight_cost"])), (
-                f"freight model on {float(marketable_qtl):.2f} Q marketable"
-            )
+            return Decimal("0"), "unavailable"
 
         if transport_in_cultivation:
             assumptions.append(
@@ -846,6 +843,9 @@ class FinancialDecisionService:
             # Post-harvest freight strictly on marketable tonnes, only when transport wasn't in cultivation costs
             marketable_tonnes = Decimal(str(total_prod_tonnes_dict["expected"])) * (mkt_pct / Decimal("100"))
             freight_cost, freight_model = _post_harvest_freight_inr(marketable_tonnes)
+            if freight_model == "unavailable":
+                missing_info.append("verified_transport_cost")
+                risk_factors.append("Transport cost unavailable. Confirm fuel rate, vehicle and driver details.")
             if freight_cost > 0:
                 selling_exp_dec += freight_cost
                 selling_exp_notes.append(
@@ -861,7 +861,7 @@ class FinancialDecisionService:
         # Determine overall financial status
         if not unit_compatible:
             overall_status = "unsupported_unit"
-        elif mkt_prod_expected is None or price_info.get("price_status") == "unavailable" or cult_inv_dec is None:
+        elif "verified_transport_cost" in missing_info or mkt_prod_expected is None or price_info.get("price_status") == "unavailable" or cult_inv_dec is None:
             overall_status = "incomplete_data"
         else:
             overall_status = "complete"

@@ -138,6 +138,10 @@ app.add_middleware(
 app.add_middleware(RateLimitMiddleware, max_requests=120, window_seconds=60)
 
 # Include Routers
+from app.routers import learning, voice
+
+app.include_router(voice.router, prefix=settings.API_V1_STR)
+app.include_router(learning.router, prefix=settings.API_V1_STR)
 app.include_router(health.router, prefix=settings.API_V1_STR)
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(auth.router, prefix="/api")  # Supports /api/auth/request-otp and /api/auth/verify-otp

@@ -2,12 +2,15 @@ import 'package:flutter/material.dart';
 import 'chat_farmer_screen.dart';
 import 'place_order_screen.dart';
 
+/// Displays listing fields passed by the caller; only a server listing ID can enable ordering.
 class BuyerDetailsScreen extends StatelessWidget {
   final String crop;
   final String farmer;
   final String quantity;
   final String location;
   final String price;
+  final int? productId;
+  final String? farmerPhone;
 
   const BuyerDetailsScreen({
     super.key,
@@ -16,135 +19,93 @@ class BuyerDetailsScreen extends StatelessWidget {
     required this.quantity,
     required this.location,
     required this.price,
+    this.productId,
+    this.farmerPhone,
   });
 
   @override
   Widget build(BuildContext context) {
-    final double parsedPrice = double.tryParse(price.replaceAll(RegExp(r'[^0-9.]'), '')) ?? 45.0;
+    final parsedPrice =
+        double.tryParse(price.replaceAll(RegExp(r'[^0-9.]'), ''));
+    final canOrder = productId != null &&
+        productId! > 0 &&
+        parsedPrice != null &&
+        parsedPrice > 0;
+    String provided(String value, String fallback) =>
+        value.trim().isEmpty ? fallback : value.trim();
 
     return Scaffold(
+      backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
-        title: Text(crop),
-        backgroundColor: Colors.green,
-        foregroundColor: Colors.white,
-      ),
-      body: SingleChildScrollView(
+          title: Text(provided(crop, 'Listing details')),
+          backgroundColor: Colors.green.shade800,
+          foregroundColor: Colors.white),
+      body: ListView(
         padding: const EdgeInsets.all(16),
-        child: Column(
-          children: [
-            Container(
-              height: 180,
-              width: double.infinity,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [Colors.green.shade100, Colors.green.shade50],
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                ),
-                borderRadius: BorderRadius.circular(15),
-              ),
-              child: const Center(
-                child: Icon(Icons.agriculture, size: 80, color: Colors.green),
-              ),
+        children: [
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                    leading: const Icon(Icons.grass, color: Colors.green),
+                    title: Text(provided(crop, 'Crop not provided'))),
+                ListTile(
+                    leading: const Icon(Icons.person_outline),
+                    title: Text(provided(farmer, 'Seller not provided'))),
+                ListTile(
+                    leading: const Icon(Icons.location_on_outlined),
+                    title: Text(provided(location, 'Location not provided'))),
+                ListTile(
+                    leading: const Icon(Icons.inventory_2_outlined),
+                    title: Text(provided(quantity, 'Quantity not provided'))),
+                ListTile(
+                    leading: const Icon(Icons.currency_rupee),
+                    title: Text(provided(price, 'Price not provided'))),
+              ],
             ),
-
-            const SizedBox(height: 16),
-
-            Card(
-              elevation: 2,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              child: Padding(
-                padding: const EdgeInsets.all(15),
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: const Icon(Icons.person, color: Colors.green),
-                      title: Text(farmer, style: const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: const Text("Verified Producer"),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.location_on, color: Colors.red),
-                      title: Text(location),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.inventory, color: Colors.teal),
-                      title: Text("Lot Size: $quantity"),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.currency_rupee, color: Colors.green),
-                      title: Text("Price: $price"),
-                    ),
-                    const Divider(height: 1),
-                    const ListTile(
-                      leading: Icon(Icons.verified, color: Colors.amber),
-                      title: Text("Grade A Certified"),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 20),
-
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.push(
+          ),
+          const SizedBox(height: 16),
+          ElevatedButton.icon(
+            onPressed: !canOrder
+                ? null
+                : () => Navigator.push(
                     context,
                     MaterialPageRoute(
                       builder: (_) => PlaceOrderScreen(
+                        productId: productId,
                         productName: crop,
                         pricePerKg: parsedPrice,
-                        unit: "kg",
+                        unit: 'kg',
                         farmerName: farmer,
                       ),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.shopping_cart),
-                label: const Text("Send Purchase Request / Order", style: TextStyle(fontSize: 16)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.green,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
+                    )),
+            icon: const Icon(Icons.shopping_cart_checkout),
+            label: const Text('Place order'),
+          ),
+          if (!canOrder)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                  'Ordering is unavailable because this page has no valid marketplace product ID and price.',
+                  textAlign: TextAlign.center),
             ),
-
-            const SizedBox(height: 10),
-
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: OutlinedButton.icon(
-                onPressed: () {
-                  Navigator.push(
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: farmerPhone?.trim().isNotEmpty == true
+                ? () => Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => ChatFarmerScreen(
-                        farmerName: farmer,
-                        productName: crop,
-                        farmerLocation: location,
-                      ),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.chat_bubble_outline),
-                label: const Text("Chat with Producer", style: TextStyle(fontSize: 16)),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.green.shade800,
-                  side: BorderSide(color: Colors.green.shade700),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ),
-          ],
-        ),
+                        builder: (_) => ChatFarmerScreen(
+                              farmerName: farmer,
+                              farmerPhone: farmerPhone,
+                              productName: crop,
+                              farmerLocation: location,
+                            )))
+                : null,
+            icon: const Icon(Icons.sms_outlined),
+            label: const Text('Contact seller by SMS'),
+          ),
+        ],
       ),
     );
   }

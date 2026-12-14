@@ -1,4 +1,7 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
 import '../services/payment_service.dart';
 import '../utils/localization.dart';
 
@@ -14,7 +17,7 @@ class InvoiceScreen extends StatefulWidget {
 class _InvoiceScreenState extends State<InvoiceScreen> {
   final PaymentService _paymentService = const PaymentService();
 
-  late int _orderId;
+  int? _orderId;
   bool _isLoading = true;
   bool _isDownloading = false;
   String? _errorMessage;
@@ -23,18 +26,25 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
   @override
   void initState() {
     super.initState();
-    _orderId = widget.orderId ?? 1;
-    _loadOrderDetails();
+    _orderId = widget.orderId;
+    if (_orderId == null || _orderId! <= 0) {
+      _isLoading = false;
+      _errorMessage = 'Open the invoice from a real order in My Orders.';
+    } else {
+      _loadOrderDetails();
+    }
   }
 
   Future<void> _loadOrderDetails() async {
+    final orderId = _orderId;
+    if (orderId == null || orderId <= 0) return;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
 
     try {
-      final data = await _paymentService.getOrder(_orderId);
+      final data = await _paymentService.getOrder(orderId);
       if (!mounted) return;
       setState(() {
         _orderData = data;
@@ -45,23 +55,33 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
       setState(() {
         _orderData = null;
         _isLoading = false;
+        _errorMessage =
+            'Order details could not be loaded. Check your connection and try again.';
       });
     }
   }
 
   Future<void> _downloadPdf() async {
+    final orderId = _orderId;
+    if (orderId == null || orderId <= 0) return;
     setState(() {
       _isDownloading = true;
     });
 
     try {
-      final pdfBytes = await _paymentService.downloadInvoicePdf(_orderId);
+      final pdfBytes = await _paymentService.downloadInvoicePdf(orderId);
+      if (!mounted) return;
+      final directory = await getApplicationDocumentsDirectory();
+      final file = File(
+          '${directory.path}${Platform.pathSeparator}AgryKey_Invoice_$orderId.pdf');
+      await file.writeAsBytes(pdfBytes, flush: true);
+      await OpenFilex.open(file.path);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: Colors.green.shade800,
           content: Text(
-            "Tax Invoice PDF downloaded (${pdfBytes.lengthInBytes} bytes). Saved as AgryKey_Invoice_$_orderId.pdf",
+            "Order PDF saved to ${file.path}",
           ),
         ),
       );
@@ -71,7 +91,7 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
         SnackBar(
           backgroundColor: Colors.red.shade800,
           content: Text(
-            "Failed to download PDF invoice: ${e.toString().replaceFirst("Exception: ", "")}",
+            "Could not save the order PDF: ${e.toString().replaceFirst("Exception: ", "")}",
           ),
         ),
       );
@@ -89,10 +109,8 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFF7FAF7),
       appBar: AppBar(
-        title: Text(
-          L10n.get("Tax Invoice", "നികുതി ഇൻവോയ്സ്", "कर चालान", "வரி விலைப்பட்டியல்"),
-          style: const TextStyle(fontWeight: FontWeight.bold),
-        ),
+        title: const Text("Order receipt",
+            style: TextStyle(fontWeight: FontWeight.bold)),
         backgroundColor: Colors.green.shade800,
         foregroundColor: Colors.white,
         actions: [
@@ -111,16 +129,18 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(Icons.receipt_long_outlined, size: 64, color: Colors.grey),
+                        const Icon(Icons.receipt_long_outlined,
+                            size: 64, color: Colors.grey),
                         const SizedBox(height: 16),
                         Text(
                           L10n.get(
-                            "No data available at this time.",
+                            _errorMessage ?? "Order data is not available.",
                             "നിലവിൽ വിവരങ്ങൾ ലഭ്യമല്ല.",
                             "इस समय कोई डेटा उपलब्ध नहीं है।",
                             "இந்த நேரத்தில் தரவு எதுவும் கிடைக்கவில்லை.",
                           ),
-                          style: const TextStyle(fontSize: 16, color: Colors.grey),
+                          style:
+                              const TextStyle(fontSize: 16, color: Colors.grey),
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 16),
@@ -136,212 +156,236 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
               : SingleChildScrollView(
                   padding: const EdgeInsets.all(16),
                   child: Card(
-                elevation: 3,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Header
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    elevation: 3,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          // Header
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                "AGRI KEY",
-                                style: TextStyle(
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.green.shade800,
-                                  letterSpacing: 1.2,
-                                ),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    "AGRI KEY",
+                                    style: TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.green.shade800,
+                                      letterSpacing: 1.2,
+                                    ),
+                                  ),
+                                  const Text(
+                                    "Smart Agricultural Platform",
+                                    style: TextStyle(
+                                        fontSize: 12, color: Colors.grey),
+                                  ),
+                                ],
                               ),
-                              const Text(
-                                "Smart Agricultural Platform",
-                                style: TextStyle(fontSize: 12, color: Colors.grey),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: Colors.green.shade50,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border:
+                                      Border.all(color: Colors.green.shade300),
+                                ),
+                                child: Text(
+                                  "ORDER RECEIPT",
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.green.shade800,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
+
+                          const Divider(height: 30),
+
+                          // Meta
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              _labelValue(
+                                "Receipt Number",
+                                "INV-${_orderId?.toString().padLeft(6, '0') ?? 'not available'}",
+                              ),
+                              _labelValue(
+                                "Date",
+                                _orderData?["created_at"]
+                                        ?.toString()
+                                        .split('T')
+                                        .first ??
+                                    'Not provided',
+                              ),
+                            ],
+                          ),
+
+                          const SizedBox(height: 16),
+
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              _labelValue(
+                                "Seller / Producer",
+                                "${_orderData?["farmer_name"] ?? 'Seller not provided'}",
+                              ),
+                              _labelValue(
+                                "Buyer",
+                                "${_orderData?["buyer_name"] ?? 'Buyer not provided'}",
+                              ),
+                            ],
+                          ),
+
+                          const SizedBox(height: 12),
+                          _labelValue(
+                            "Delivery Destination",
+                            "${_orderData?["delivery_address"] ?? 'Address not provided'}",
+                          ),
+
+                          const Divider(height: 30),
+
+                          // Items Table
+                          const Text(
+                            "Produce Particulars",
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 15),
+                          ),
+                          const SizedBox(height: 10),
+
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
-                              color: Colors.green.shade50,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.green.shade300),
+                              color: Colors.grey.shade100,
+                              borderRadius: BorderRadius.circular(8),
                             ),
-                            child: Text(
-                              "TAX INVOICE",
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.green.shade800,
+                            child: Column(
+                              children: [
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: const [
+                                    Text("Item",
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 12)),
+                                    Text("Qty",
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 12)),
+                                    Text("Rate",
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 12)),
+                                    Text("Subtotal",
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 12)),
+                                  ],
+                                ),
+                                const Divider(height: 16),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        "${_orderData?["product_name"] ?? 'Product not provided'}",
+                                        style: const TextStyle(fontSize: 13),
+                                      ),
+                                    ),
+                                    Text(
+                                      "${_orderData?["quantity"] ?? 'Not provided'} ${_orderData?["unit"] ?? ''}",
+                                      style: const TextStyle(fontSize: 13),
+                                    ),
+                                    const SizedBox(width: 16),
+                                    Text(
+                                      "INR ${_orderData?["price_per_unit"] ?? 'Not provided'}",
+                                      style: const TextStyle(fontSize: 13),
+                                    ),
+                                    const SizedBox(width: 16),
+                                    Text(
+                                      "INR ${_orderData?["total_amount"] ?? 'Not provided'}",
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 13),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+
+                          const SizedBox(height: 16),
+
+                          // Total breakdown
+                          const Divider(height: 20),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text(
+                                "Grand Total",
+                                style: TextStyle(
+                                    fontSize: 16, fontWeight: FontWeight.bold),
+                              ),
+                              Text(
+                                "INR ${_orderData?["total_amount"] ?? 'Not provided'}",
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.green.shade800,
+                                ),
+                              ),
+                            ],
+                          ),
+
+                          const SizedBox(height: 24),
+
+                          // Download PDF Action Button
+                          SizedBox(
+                            width: double.infinity,
+                            height: 50,
+                            child: ElevatedButton.icon(
+                              onPressed: _isDownloading || _orderId == null
+                                  ? null
+                                  : _downloadPdf,
+                              icon: _isDownloading
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        color: Colors.white,
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.picture_as_pdf),
+                              label: const Text(
+                                "Save order PDF",
+                                style: TextStyle(
+                                    fontSize: 15, fontWeight: FontWeight.bold),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.green.shade700,
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
                               ),
                             ),
                           ),
                         ],
                       ),
-
-                      const Divider(height: 30),
-
-                      // Meta
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          _labelValue(
-                            "Invoice Number",
-                            "INV-2026-${_orderId.toString().padLeft(5, '0')}",
-                          ),
-                          _labelValue(
-                            "Date",
-                            "${_orderData?["created_at"]?.toString().split('T').first ?? DateTime.now().toString().split(' ').first}",
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 16),
-
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          _labelValue(
-                            "Seller / Producer",
-                            "${_orderData?["farmer_name"] ?? 'Verified Farmer'}",
-                          ),
-                          _labelValue(
-                            "Buyer",
-                            "${_orderData?["buyer_name"] ?? 'Registered Buyer'}",
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 12),
-                      _labelValue(
-                        "Delivery Destination",
-                        "${_orderData?["delivery_address"] ?? 'Standard Address'}",
-                      ),
-
-                      const Divider(height: 30),
-
-                      // Items Table
-                      const Text(
-                        "Produce Particulars",
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                      ),
-                      const SizedBox(height: 10),
-
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade100,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Column(
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: const [
-                                Text("Item", style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-                                Text("Qty", style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-                                Text("Rate", style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-                                Text("Subtotal", style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-                              ],
-                            ),
-                            const Divider(height: 16),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    "${_orderData?["product_name"] ?? 'Crop'}",
-                                    style: const TextStyle(fontSize: 13),
-                                  ),
-                                ),
-                                Text(
-                                  "${_orderData?["quantity"] ?? 0} ${_orderData?["unit"] ?? 'kg'}",
-                                  style: const TextStyle(fontSize: 13),
-                                ),
-                                const SizedBox(width: 16),
-                                Text(
-                                  "INR ${_orderData?["price_per_unit"] ?? 0}",
-                                  style: const TextStyle(fontSize: 13),
-                                ),
-                                const SizedBox(width: 16),
-                                Text(
-                                  "INR ${_orderData?["total_amount"] ?? 0}",
-                                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      const SizedBox(height: 16),
-
-                      // Total breakdown
-                      _amountRow("Subtotal", "INR ${_orderData?["total_amount"] ?? 0}"),
-                      _amountRow(
-                        "GST (Nil for unbranded agricultural produce / 5% applicable)",
-                        "INR 0.00",
-                      ),
-                      const Divider(height: 20),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            "Grand Total",
-                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                          ),
-                          Text(
-                            "INR ${_orderData?["total_amount"] ?? 0}",
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.green.shade800,
-                            ),
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 24),
-
-                      // Download PDF Action Button
-                      SizedBox(
-                        width: double.infinity,
-                        height: 50,
-                        child: ElevatedButton.icon(
-                          onPressed: _isDownloading ? null : _downloadPdf,
-                          icon: _isDownloading
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    color: Colors.white,
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.picture_as_pdf),
-                          label: const Text(
-                            "Download Official PDF Invoice",
-                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.green.shade700,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-              ),
-            ),
     );
   }
 
@@ -351,23 +395,9 @@ class _InvoiceScreenState extends State<InvoiceScreen> {
       children: [
         Text(label, style: const TextStyle(fontSize: 11, color: Colors.grey)),
         const SizedBox(height: 2),
-        Text(value, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+        Text(value,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
       ],
-    );
-  }
-
-  Widget _amountRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Expanded(
-            child: Text(label, style: const TextStyle(color: Colors.black54, fontSize: 13)),
-          ),
-          Text(value, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-        ],
-      ),
     );
   }
 }

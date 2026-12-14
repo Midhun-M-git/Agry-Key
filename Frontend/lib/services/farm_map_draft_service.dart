@@ -96,10 +96,11 @@ class FarmMapDraftService {
 
   static Future<void> saveDraft(FarmBoundaryDraft draft) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final written = await prefs.setString(
       '$_prefPrefix${draft.draftKey}',
       jsonEncode(draft.toJson()),
     );
+    if (!written) throw StateError('Failed to store boundary draft');
   }
 
   static Future<FarmBoundaryDraft?> loadDraft(String draftKey) async {

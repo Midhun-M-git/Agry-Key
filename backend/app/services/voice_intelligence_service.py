@@ -202,10 +202,13 @@ def _latest_mandi_prices(db: Session, district: str, state: str, crop: Optional[
 
 
 def _fetch_market_facts(db: Session, district: str, state: str, crop: Optional[str]) -> Dict[str, Any]:
+    if not district.strip():
+        return {"prices": [], "data_quality": "unavailable", "note": "no_farm_district"}
     facts = _latest_mandi_prices(db, district, state, crop)
     source = "database"
     if not facts:
         live = agmarknet_fetcher.fetch_live_mandi_prices(district=district or None, state=state or None, commodity=crop)
+        live = [i for i in live if (i.get("district") or "").strip().casefold() == district.strip().casefold()]
         if crop:
             c = crop.lower()
             live = [i for i in live if c in i.get("commodity_name", "").lower() or i.get("commodity_name", "").lower() in c]
@@ -221,10 +224,12 @@ def _fetch_market_facts(db: Session, district: str, state: str, crop: Optional[s
 
 
 def _fetch_forecast_facts(db: Session, district: str, crop: str) -> Dict[str, Any]:
+    if not district.strip():
+        return {"forecast": None, "data_quality": "unavailable", "note": "no_farm_district"}
     from app.intelligence.forecasting.price_forecaster import price_forecaster_service
     try:
         result = price_forecaster_service.forecast_harvest_price(
-            db=db, commodity=crop, district=district or "Palakkad",
+            db=db, commodity=crop, district=district.strip(),
             frequency="monthly", horizon=6, allow_validated_candidate=False,
             persist_history=False,
         )
@@ -234,6 +239,8 @@ def _fetch_forecast_facts(db: Session, district: str, crop: str) -> Dict[str, An
 
 
 def _fetch_optimizer_facts(db: Session, state: str, district: str, lat: Optional[float], lng: Optional[float]) -> Dict[str, Any]:
+    if not district.strip():
+        return {"recommendations": None, "data_quality": "unavailable", "note": "no_farm_district"}
     try:
         result = financial_crop_optimizer.optimize(
             state=state or "", district=district or "", acreage=1.0,
@@ -343,11 +350,12 @@ def answer_voice_query(
         + _FACT_LABELS.get(lang, _FACT_LABELS["en"]) + " "
         "Use ONLY the provided data facts. If data is missing or unavailable, say so honestly and "
         "suggest the relevant app screen. Keep the answer under 90 words, conversational, and easy "
-        "to hear aloud. Never invent prices, yields, or schemes."
+        "to hear aloud. Never invent prices, yields, or schemes. Use only the supplied farm "
+        "location for local advice. If missing, ask the farmer to confirm their farm location."
     )
     prompt = (
         f"Farmer question: {question}\n"
-        f"Location: {district or 'unknown'}, {state or 'unknown'}\n"
+        f"Farm location: {district or 'unknown'}, {state or 'unknown'}\n"
         f"Intent: {intent}\n"
         f"Detected crop: {crop or 'none'}\n"
         f"Data facts (JSON): {json.dumps(facts_compact, default=str)[:3000]}"

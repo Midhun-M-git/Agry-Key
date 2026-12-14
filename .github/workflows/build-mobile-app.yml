@@ -158,8 +158,8 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "Building APK pointing to backend: $BACKEND_URL with version v1.0.${{ github.run_number }} (Flavor: github)"
-          flutter build apk --release --flavor github --android-skip-build-dependency-validation --build-name="1.0.${{ github.run_number }}" --build-number="${{ github.run_number }}" --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=APP_VERSION="v1.0.${{ github.run_number }}" --dart-define=DISTRIBUTION=github
+          echo "Building APK pointing to backend: $BACKEND_URL with version v2.0.0 (Flavor: github)"
+          flutter build apk --release --flavor github --android-skip-build-dependency-validation --build-name="2.0.0" --build-number="${{ github.run_number }}" --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=APP_VERSION="v2.0.0" --dart-define=DISTRIBUTION=github
 
       - name: Verify APK Generated
         run: |
@@ -170,7 +170,7 @@ jobs:
           mkdir -p release-assets
           APK_PATH="Frontend/build/app/outputs/flutter-apk/app-github-release.apk"
           echo "Found compiled release APK at: $APK_PATH"
-          cp "$APK_PATH" release-assets/agrikey-v1.0.${{ github.run_number }}.apk
+          cp "$APK_PATH" release-assets/agrikey-v2.0.0.apk
           cp "$APK_PATH" release-assets/agrikey-latest.apk
           cp "$APK_PATH" release-assets/app-release.apk
 

@@ -10,6 +10,7 @@ import '../screens/market_screen.dart';
 import '../screens/schemes_screen.dart';
 import '../screens/weather_screen.dart';
 import 'tts_service.dart';
+import 'cloud_speech.dart';
 import 'ai_service.dart';
 
 /// Interaction states for voice navigation
@@ -40,6 +41,7 @@ enum VoiceCommand {
 
 class VoiceNavigationService {
   static final stt.SpeechToText _speech = stt.SpeechToText();
+  static Future<void> Function()? _fallback;
   static bool _isInitialized = false;
   static bool _isSpeaking = false;
 
@@ -61,7 +63,8 @@ class VoiceNavigationService {
   static bool get _isHindi => AppState.selectedLanguage == 'Hindi';
 
   /// Picks en/ml/ta spoken string based on the selected app language.
-  static String _tr(String en, [String ml = '', String ta = '', String hi = '']) {
+  static String _tr(String en,
+      [String ml = '', String ta = '', String hi = '']) {
     if (_isMalayalam) return ml.isNotEmpty ? ml : en;
     if (_isTamil) return ta.isNotEmpty ? ta : en;
     if (_isHindi) return hi.isNotEmpty ? hi : en;
@@ -302,12 +305,45 @@ class VoiceNavigationService {
 
     errorNotifier.value = null;
     stateNotifier.value = VoiceInteractionState.listening;
+    bool completed = false;
+    Future<void> finish(String words, {bool noisy = false}) async {
+      if (completed || !context.mounted || !isListening) return;
+      completed = true;
+      _fallback = null;
+      var transcript = words;
+      if (noisy || words.isEmpty) {
+        await _speech.cancel();
+        if (!context.mounted) return;
+        stateNotifier.value = VoiceInteractionState.processing;
+        final heard = await CloudSpeech.retry(context, _sttLocaleId);
+        if (heard != null && heard.isNotEmpty) transcript = heard;
+      }
+      if (!context.mounted) return;
+      if (transcript.isEmpty) {
+        stateNotifier.value = VoiceInteractionState.failed;
+        errorNotifier.value = 'Please try again';
+        return;
+      }
+      lastTranscriptNotifier.value = transcript;
+      await _handleCompletedTranscript(
+          context: context,
+          transcript: transcript,
+          ref: ref,
+          currentScreenName: currentScreenName);
+    }
 
+    _fallback = () => finish('');
     try {
       if (!_isInitialized) {
         _isInitialized = await _speech.initialize(
           onError: (err) {
             debugPrint('[VoiceNav] STT Error: ${err.errorMsg}');
+            if (_fallback != null &&
+                isListening &&
+                !err.errorMsg.contains("permission")) {
+              _fallback!();
+              return;
+            }
             errorNotifier.value = err.errorMsg;
             stateNotifier.value = VoiceInteractionState.failed;
           },
@@ -321,18 +357,27 @@ class VoiceNavigationService {
       }
 
       await _speech.listen(
-        listenOptions: stt.SpeechListenOptions(localeId: _sttLocaleId),
+        listenOptions:
+            stt.SpeechListenOptions(localeId: _sttLocaleId, onDevice: true),
         onResult: (result) {
           final words = result.recognizedWords.trim();
           lastTranscriptNotifier.value = words;
 
-          if (result.finalResult && words.isNotEmpty) {
-            _handleCompletedTranscript(
-              context: context,
-              transcript: words,
-              ref: ref,
-              currentScreenName: currentScreenName,
-            );
+          if (result.finalResult) {
+            final alternatives = result.alternates
+                .where((a) => a.recognizedWords.trim().isNotEmpty)
+                .toList();
+            final match = alternatives
+                .where((a) => parseCommand(a.recognizedWords) != null)
+                .firstOrNull;
+            final best = match ?? alternatives.firstOrNull;
+            final score = best?.confidence ?? -1;
+            final phrase = best?.recognizedWords.trim() ?? words;
+            final mixed = RegExp(r'[A-Za-z]').hasMatch(phrase) &&
+                RegExp(r'[\u0900-\u0D7F]').hasMatch(phrase);
+            finish(phrase,
+                noisy:
+                    (score >= 0 && score < 0.55) || (match == null && mixed));
           }
         },
       );
@@ -345,6 +390,7 @@ class VoiceNavigationService {
 
   /// Stops STT listening immediately.
   static Future<void> stopListening() async {
+    _fallback = null;
     try {
       await _speech.stop();
     } catch (_) {}
@@ -401,7 +447,10 @@ class VoiceNavigationService {
         if (lastResponseNotifier.value.isNotEmpty) {
           await _speakResponse(lastResponseNotifier.value);
         } else {
-          final noRepeatMsg = _tr("Agry-Key AI: No previous statement to repeat.", "അഗ്രി-കീ AI: മുൻപ് പറഞ്ഞ മറുപടികളൊന്നുമില്ല.", "முந்தைய பதில் எதுவும் இல்லை.");
+          final noRepeatMsg = _tr(
+              "Agry-Key AI: No previous statement to repeat.",
+              "അഗ്രി-കീ AI: മുൻപ് പറഞ്ഞ മറുപടികളൊന്നുമില്ല.",
+              "முந்தைய பதில் எதுவும் இல்லை.");
           await _speakResponse(noRepeatMsg);
         }
         stateNotifier.value = VoiceInteractionState.idle;
@@ -415,8 +464,7 @@ class VoiceNavigationService {
 
       case VoiceCommand.changeLanguage:
         const order = ['en', 'ml', 'ta'];
-        final current =
-            ref?.read(localeProvider).languageCode ??
+        final current = ref?.read(localeProvider).languageCode ??
             (AppState.selectedLanguage == 'Malayalam'
                 ? 'ml'
                 : AppState.selectedLanguage == 'Tamil'
@@ -439,61 +487,88 @@ class VoiceNavigationService {
         return;
 
       case VoiceCommand.openMarket:
-        final ack = _tr("Agry-Key AI: Opening market prices.", "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ തുറക്കുന്നു.", "சந்தை விலைகளைத் திறக்கிறேன்.");
+        final ack = _tr(
+            "Agry-Key AI: Opening market prices.",
+            "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ തുറക്കുന്നു.",
+            "சந்தை விலைகளைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
-          Navigator.push(context, MaterialPageRoute(builder: (_) => const MarketScreen()));
+          Navigator.push(
+              context, MaterialPageRoute(builder: (_) => const MarketScreen()));
         }
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.openSchemes:
-        final ack = _tr("Agry-Key AI: Opening government schemes.", "അഗ്രി-കീ AI: സർക്കാർ പദ്ധതികൾ തുറക്കുന്നു.", "அரசுத் திட்டங்களைத் திறக்கிறேன்.");
+        final ack = _tr(
+            "Agry-Key AI: Opening government schemes.",
+            "അഗ്രി-കീ AI: സർക്കാർ പദ്ധതികൾ തുറക്കുന്നു.",
+            "அரசுத் திட்டங்களைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
-          Navigator.push(context, MaterialPageRoute(builder: (_) => const SchemesScreen()));
+          Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const SchemesScreen()));
         }
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.openCommunity:
-        final ack = _tr("Agry-Key AI: Opening farmer community.", "അഗ്രി-കീ AI: കർഷക കൂട്ടായ്മ തുറക്കുന്നു.", "விவசாயிகள் சமூகத்தைத் திறக்கிறேன்.");
+        final ack = _tr(
+            "Agry-Key AI: Opening farmer community.",
+            "അഗ്രി-കീ AI: കർഷക കൂട്ടായ്മ തുറക്കുന്നു.",
+            "விவசாயிகள் சமூகத்தைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
-          Navigator.push(context, MaterialPageRoute(builder: (_) => const CommunityScreen()));
+          Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const CommunityScreen()));
         }
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.openWeather:
-        final ack = _tr("Agry-Key AI: Opening weather forecast.", "അഗ്രി-കീ AI: കാലാവസ്ഥ വിവരങ്ങൾ തുറക്കുന്നു.", "வானிலை தகவல்களைத் திறக்கிறேன்.");
+        final ack = _tr(
+            "Agry-Key AI: Opening weather forecast.",
+            "അഗ്രി-കീ AI: കാലാവസ്ഥ വിവരങ്ങൾ തുറക്കുന്നു.",
+            "வானிலை தகவல்களைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
-          Navigator.push(context, MaterialPageRoute(builder: (_) => const WeatherScreen()));
+          Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const WeatherScreen()));
         }
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.openAlerts:
-        final ack = _tr("Agry-Key AI: Opening weather alerts.", "അഗ്രി-കീ AI: കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ തുറക്കുന്നു.", "எச்சரிக்கைகளைத் திறக்கிறேன்.");
+        final ack = _tr(
+            "Agry-Key AI: Opening weather alerts.",
+            "അഗ്രി-കീ AI: കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ തുറക്കുന്നു.",
+            "எச்சரிக்கைகளைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
-          Navigator.push(context, MaterialPageRoute(builder: (_) => const AlertsScreen()));
+          Navigator.push(
+              context, MaterialPageRoute(builder: (_) => const AlertsScreen()));
         }
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.openCropPlanner:
-        final ack = _tr("Agry-Key AI: Opening Crop Income Planner.", "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ തുറക്കുന്നു.", "வருமான திட்டமிடலைத் திறக்கிறேன்.");
+        final ack = _tr(
+            "Agry-Key AI: Opening Crop Income Planner.",
+            "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ തുറക്കുന്നു.",
+            "வருமான திட்டமிடலைத் திறக்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted) {
-          Navigator.push(context, MaterialPageRoute(builder: (_) => const CropAdvisoryScreen()));
+          Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const CropAdvisoryScreen()));
         }
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.goBack:
-        final ack = _tr("Agry-Key AI: Returning to previous screen.", "അഗ്രി-കീ AI: പ്രധാന പേജിലേക്ക് മടങ്ങുന്നു.", "முந்தைய திரைக்குத் செல்கிறேன்.");
+        final ack = _tr(
+            "Agry-Key AI: Returning to previous screen.",
+            "അഗ്രി-കീ AI: പ്രധാന പേജിലേക്ക് മടങ്ങുന്നു.",
+            "முந்தைய திரைக்குத் செல்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted && Navigator.canPop(context)) {
           Navigator.pop(context);
@@ -519,17 +594,6 @@ class VoiceNavigationService {
         );
         await _speakResponse(thinking);
         try {
-          final state =
-              AppState.farmState.isNotEmpty ? AppState.farmState : AppState.state;
-          final district = AppState.farmDistrict.isNotEmpty
-              ? AppState.farmDistrict
-              : AppState.district;
-          final lat = AppState.farmLatitude != 0.0
-              ? AppState.farmLatitude
-              : (AppState.latitude != 0.0 ? AppState.latitude : null);
-          final lng = AppState.farmLongitude != 0.0
-              ? AppState.farmLongitude
-              : (AppState.longitude != 0.0 ? AppState.longitude : null);
           final langCode = _isMalayalam
               ? 'ml'
               : _isTamil
@@ -537,13 +601,9 @@ class VoiceNavigationService {
                   : _isHindi
                       ? 'hi'
                       : 'en';
-          final answer = await AIService.askVoiceQuery(
+          final answer = await AIService.askFarmVoiceQuery(
             question: question,
-            state: state,
-            district: district,
             language: langCode,
-            latitude: lat,
-            longitude: lng,
           );
           await _speakResponse(answer);
         } catch (e) {
@@ -572,22 +632,40 @@ class VoiceNavigationService {
   static String _getScreenNarration(String screenName) {
     switch (screenName.toLowerCase()) {
       case 'market':
-        return _tr("Agry-Key AI: Mandi market rates. Source: Agmarknet. Missing rates are labeled unavailable, never simulated.", "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ. വിവരങ്ങളുടെ ഉറവിടം അഗ്മാർക്ക്നെറ്റ്. ലഭ്യമല്ലാത്ത വിലകൾ വ്യക്തമായി രേഖപ്പെടുത്തിയിട്ടുണ്ട്.", "Agry-Key AI: சந்தை விலைகள். தகவல் மூலம் Agmarknet. இல்லாத விலைகள் கிடைக்கவில்லை என்று குறிக்கப்பட்டுள்ளது, கற்பனை செய்யப்படவில்லை.");
+        return _tr(
+            "Agry-Key AI: Mandi market rates. Source: Agmarknet. Missing rates are labeled unavailable, never simulated.",
+            "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ. വിവരങ്ങളുടെ ഉറവിടം അഗ്മാർക്ക്നെറ്റ്. ലഭ്യമല്ലാത്ത വിലകൾ വ്യക്തമായി രേഖപ്പെടുത്തിയിട്ടുണ്ട്.",
+            "Agry-Key AI: சந்தை விலைகள். தகவல் மூலம் Agmarknet. இல்லாத விலைகள் கிடைக்கவில்லை என்று குறிக்கப்பட்டுள்ளது, கற்பனை செய்யப்படவில்லை.");
 
       case 'weather':
-        return _tr("Agry-Key AI: Open-Meteo model forecast. This is a computer model output, not a direct ground sensor observation.", "അഗ്രി-കീ AI: ഓപ്പൺ-മെറ്റിയോ മോഡൽ പ്രവചനം. ഇത് കമ്പ്യൂട്ടർ മോഡൽ അനുമാനമാണ്, നേരിട്ടുള്ള ഫീൽഡ് നിരീക്ഷണമല്ല.", "Agry-Key AI: Open-Meteo மாதிரி முன்னறிவிப்பு. இது கணினி மாதிரி கணிப்பு, நேரடி நில அளவீடு அல்ல.");
+        return _tr(
+            "Agry-Key AI: Open-Meteo model forecast. This is a computer model output, not a direct ground sensor observation.",
+            "അഗ്രി-കീ AI: ഓപ്പൺ-മെറ്റിയോ മോഡൽ പ്രവചനം. ഇത് കമ്പ്യൂട്ടർ മോഡൽ അനുമാനമാണ്, നേരിട്ടുള്ള ഫീൽഡ് നിരീക്ഷണമല്ല.",
+            "Agry-Key AI: Open-Meteo மாதிரி முன்னறிவிப்பு. இது கணினி மாதிரி கணிப்பு, நேரடி நில அளவீடு அல்ல.");
 
       case 'schemes':
-        return _tr("Agry-Key AI: Government welfare schemes. Verified schemes include official portal links.", "അഗ്രി-കീ AI: കേന്ദ്ര-സംസ്ഥാന കർഷക ക്ഷേമ പദ്ധതികൾ. പരിശോധിച്ചുറപ്പിച്ച പദ്ധതികളിൽ ഔദ്യോഗിക പോർട്ടൽ ലിങ്കുകൾ ഉൾപ്പെടുത്തിയിട്ടുണ്ട്.", "Agry-Key AI: அரசின் நலத்திட்டங்கள். சரிபார்க்கப்பட்ட திட்டங்களுக்கு அதிகாரப்பூர்வ இணைப்புகள் உள்ளன.");
+        return _tr(
+            "Agry-Key AI: Government welfare schemes. Verified schemes include official portal links.",
+            "അഗ്രി-കീ AI: കേന്ദ്ര-സംസ്ഥാന കർഷക ക്ഷേമ പദ്ധതികൾ. പരിശോധിച്ചുറപ്പിച്ച പദ്ധതികളിൽ ഔദ്യോഗിക പോർട്ടൽ ലിങ്കുകൾ ഉൾപ്പെടുത്തിയിട്ടുണ്ട്.",
+            "Agry-Key AI: அரசின் நலத்திட்டங்கள். சரிபார்க்கப்பட்ட திட்டங்களுக்கு அதிகாரப்பூர்வ இணைப்புகள் உள்ளன.");
 
       case 'crop_planner':
-        return _tr("Agry-Key AI: Crop Income Planner calculates estimated net return from farmer-entered acreage and official mandi prices.", "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ. കൃഷിഭൂമിയുടെ വിസ്തൃതിയും പ്രതീക്ഷിക്കുന്ന വിളവും നൽകി ചെലവും വരുമാനവും കണക്കുകൂട്ടാം.", "Agry-Key AI: வருமான திட்டமிடல்: விவசாயி உள்ளிட்ட நில அளவும் அதிகாரப்பூர்வ சந்தை விலையும் பயன்படுத்தி நிகர வருமானத்தைக் கணக்கிடும்.");
+        return _tr(
+            "Agry-Key AI: Crop Income Planner calculates estimated net return from farmer-entered acreage and official mandi prices.",
+            "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ. കൃഷിഭൂമിയുടെ വിസ്തൃതിയും പ്രതീക്ഷിക്കുന്ന വിളവും നൽകി ചെലവും വരുമാനവും കണക്കുകൂട്ടാം.",
+            "Agry-Key AI: வருமான திட்டமிடல்: விவசாயி உள்ளிட்ட நில அளவும் அதிகாரப்பூர்வ சந்தை விலையும் பயன்படுத்தி நிகர வருமானத்தைக் கணக்கிடும்.");
 
       case 'alerts':
-        return _tr("Agry-Key AI: Active weather and crop advisories for your district.", "അഗ്രി-കീ AI: നിങ്ങളുടെ ജില്ലയിലെ കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ.", "Agry-Key AI: உங்கள் மாவட்டத்திற்கான செயலில் உள்ள வானிலை மற்றும் பயிர் ஆலோசனைகள்.");
+        return _tr(
+            "Agry-Key AI: Active weather and crop advisories for your district.",
+            "അഗ്രി-കീ AI: നിങ്ങളുടെ ജില്ലയിലെ കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ.",
+            "Agry-Key AI: உங்கள் மாவட்டத்திற்கான செயலில் உள்ள வானிலை மற்றும் பயிர் ஆலோசனைகள்.");
 
       default:
-        return _tr("Agry-Key AI: Dashboard. Market, Schemes, Community, Weather, and Crop Income Planner are available.", "അഗ്രി-കീ AI: പ്രധാന പേജ്. മാർക്കറ്റ്, പദ്ധതികൾ, കൂട്ടായ്മ, കാലാവസ്ഥ എന്നീ സേവനങ്ങൾ ലഭ്യമാണ്.", "Agry-Key AI: முகப்பு. சந்தை, திட்டங்கள், சமூகம், வானிலை, வருமான திட்டமிடல் ஆகிய சேவைகள் உள்ளன.");
+        return _tr(
+            "Agry-Key AI: Dashboard. Market, Schemes, Community, Weather, and Crop Income Planner are available.",
+            "അഗ്രി-കീ AI: പ്രധാന പേജ്. മാർക്കറ്റ്, പദ്ധതികൾ, കൂട്ടായ്മ, കാലാവസ്ഥ എന്നീ സേവനങ്ങൾ ലഭ്യമാണ്.",
+            "Agry-Key AI: முகப்பு. சந்தை, திட்டங்கள், சமூகம், வானிலை, வருமான திட்டமிடல் ஆகிய சேவைகள் உள்ளன.");
     }
   }
 }

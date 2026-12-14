@@ -1256,6 +1256,8 @@ class MCDACropRankingEngine:
                 price_unit=fin_res.get("production_unit"),
                 expected_price_inr_per_tonne=price_inr_t,
                 forecast_status=fc_status,
+                cost_coverage_status=fin_res.get("cost_coverage_status"),
+                yield_model_status=yield_res.get("yield_model_status"),
                 forecast_model_version=price_info.get("model_version"),
                 forecast_limitations=fc_limitations,
             )

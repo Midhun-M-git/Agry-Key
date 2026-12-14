@@ -419,6 +419,18 @@ class SavedFarmProfile {
     this.unitCounts = const {},
   });
 
+  Plot? get primaryPlot {
+    final candidates = plots.where((p) => p.farmerConfirmed &&
+        validCoordinates(p.latitude, p.longitude)).toList()
+      ..sort((a,b) => (b.measuredAt?.millisecondsSinceEpoch ?? 0)
+          .compareTo(a.measuredAt?.millisecondsSinceEpoch ?? 0));
+    return candidates.firstOrNull;
+  }
+
+  static bool validCoordinates(double? lat, double? lng) =>
+      lat != null && lng != null && lat != 0 && lng != 0 &&
+      lat.abs() <= 90 && lng.abs() <= 180;
+
   bool get hasLocation =>
       (state?.trim().isNotEmpty ?? false) && (district?.trim().isNotEmpty ?? false);
 

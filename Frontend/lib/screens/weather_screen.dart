@@ -1,321 +1,449 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../core/app_state.dart';
+import 'package:geocoding/geocoding.dart';
+import '../core/locale_provider.dart';
 import '../l10n/app_localizations.dart';
 import '../models/weather.dart';
 import '../services/weather_service.dart';
-import '../widgets/error_widget.dart';
-import '../widgets/loading_widget.dart';
+import '../services/tts_service.dart';
+import '../services/voice_navigation_service.dart';
 import '../widgets/voice_text_field.dart';
+import '../widgets/weather_video_banner.dart';
+import 'market_screen.dart';
+import 'profile_screen.dart';
 
 class WeatherScreen extends ConsumerStatefulWidget {
-  const WeatherScreen({super.key});
+  const WeatherScreen({super.key, this.initial, this.location});
+  final WeatherData? initial;
+  final String? location;
 
   @override
-  _WeatherScreenState createState() => _WeatherScreenState();
+  ConsumerState<WeatherScreen> createState() => _WeatherScreenState();
 }
 
 class _WeatherScreenState extends ConsumerState<WeatherScreen> {
-  final TextEditingController locationSearchController = TextEditingController();
-  WeatherData? _weatherData;
-  bool _isLoading = true;
-  String? _errorMessage;
+  final _search = TextEditingController();
+  WeatherData? _data;
+  String? _place;
+  WeatherScene? _preview;
+  bool _loading = false;
+  bool _failed = false;
+  bool _searching = false;
+  int _request = 0;
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
-    _loadWeather();
-  }
-
-  static const Map<String, List<double>> _knownLocations = {
-    'palakkad': [10.7867, 76.6547],
-    'coimbatore': [11.0168, 76.9558],
-    'thrissur': [10.5276, 76.2144],
-    'ernakulam': [9.9816, 76.2999],
-    'kozhikode': [11.2588, 75.7804],
-    'wayanad': [11.6854, 76.1320],
-    'kannur': [11.8745, 75.3704],
-    'malappuram': [11.0510, 76.0711],
-    'madurai': [9.9252, 78.1198],
-    'salem': [11.6643, 78.1460],
-    'thanjavur': [10.7870, 79.1378],
-    'tirunelveli': [8.7139, 77.7567],
-  };
-
-  void _onLocationSubmitted(String query) {
-    final clean = query.trim().toLowerCase();
-    if (clean.isEmpty) return;
-
-    for (final entry in _knownLocations.entries) {
-      if (clean.contains(entry.key) || entry.key.contains(clean)) {
-        AppState.userLatitude = entry.value[0];
-        AppState.userLongitude = entry.value[1];
-        AppState.userLocation = query.trim();
-        _loadWeather(lat: entry.value[0], lng: entry.value[1]);
+    _data = widget.initial;
+    _place = widget.location;
+    _load();
+    _timer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (ModalRoute.of(context)?.isCurrent != true ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
         return;
       }
-    }
-    AppState.userLocation = query.trim();
-    _loadWeather();
-  }
-
-  Future<void> _loadWeather({double? lat, double? lng}) async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
+      final time = _data?.updatedAt;
+      if (!_loading &&
+          time != null &&
+          DateTime.now().difference(time).inMinutes >= 15) {
+        _load();
+      } else {
+        setState(() {});
+      }
     });
+  }
 
+  Future<void> _load({String? query}) async {
+    final request = ++_request;
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
     try {
-      final effectiveLat = lat ?? (AppState.userLatitude != 0.0 ? AppState.userLatitude : null);
-      final effectiveLng = lng ?? (AppState.userLongitude != 0.0 ? AppState.userLongitude : null);
-
-      final data = await WeatherService.fetchWeather(
-        lat: effectiveLat,
-        lng: effectiveLng,
-      );
-      if (mounted) {
-        setState(() {
-          _weatherData = data;
-          _isLoading = false;
-          if (data == null) {
-            _errorMessage = context.l10n.weatherUnavailable;
-          }
-        });
+      var lat = _data?.latitude;
+      var lng = _data?.longitude;
+      if (query != null) {
+        final matches = await locationFromAddress(query)
+            .timeout(const Duration(seconds: 6));
+        if (!mounted || request != _request) return;
+        lat = matches.first.latitude;
+        lng = matches.first.longitude;
       }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _errorMessage = e.toString();
-          _isLoading = false;
-        });
+      final result = await WeatherService.fetchWeather(lat: lat, lng: lng);
+      if (!mounted || request != _request) return;
+      if (result == null) {
+        _failed = true;
+      } else {
+        _data = result;
+        if (query != null) {
+          _place = query;
+          _searching = false;
+          _preview = null;
+        }
       }
+    } catch (_) {
+      if (mounted && request == _request) _failed = true;
+    } finally {
+      if (mounted && request == _request) setState(() => _loading = false);
     }
-  }
-
-  Widget _buildWeatherMetricCard(IconData icon, String title, String value) {
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: ListTile(
-        leading: Icon(icon, color: Colors.green),
-        title: Text(title, style: const TextStyle(fontSize: 14)),
-        trailing: Text(
-          value,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildForecastCard(ForecastDay forecast) {
-    return Card(
-      elevation: 1,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: ListTile(
-        leading: const Icon(Icons.wb_sunny_outlined, color: Colors.orange),
-        title: Text(forecast.date, style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(forecast.condition, style: TextStyle(color: Colors.grey.shade600, fontSize: 12)),
-        trailing: Text(
-          '${forecast.minTemp.toStringAsFixed(0)}° - ${forecast.maxTemp.toStringAsFixed(0)}°C',
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-        ),
-      ),
-    );
   }
 
   @override
   void dispose() {
-    locationSearchController.dispose();
+    _timer?.cancel();
+    _search.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    AppState.watchAll(ref);
-    final l10n = context.l10n;
-
+    final l = context.l10n;
+    final ml = l.isMalayalam;
+    final w = _data;
+    final scene = resolveWeatherScene(w, _preview);
+    final period = switch (_preview) {
+      null => weatherPeriod(w),
+      WeatherScene.morning => WeatherPeriod.morning,
+      WeatherScene.evening => WeatherPeriod.evening,
+      WeatherScene.night => WeatherPeriod.night,
+      _ => WeatherPeriod.noon,
+    };
     return Scaffold(
-      backgroundColor: const Color(0xFFF5FAF5),
+      backgroundColor: const Color(0xfff8f9f5),
       appBar: AppBar(
-        backgroundColor: Colors.green,
-        title: Text(
-          l10n.weatherTitle,
-          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-        ),
+        systemOverlayStyle: SystemUiOverlayStyle.light,
+        iconTheme: const IconThemeData(color: Colors.white),
+        actionsIconTheme: const IconThemeData(color: Colors.white),
+        foregroundColor: Colors.white,
+        backgroundColor: const Color(0xff17291e),
+        flexibleSpace: IgnorePointer(
+            child: WeatherVideoBanner(
+                scene: scene,
+                period: period,
+                header: true,
+                child: const SizedBox.expand())),
+        titleSpacing: 0,
+        title: Text(ml ? 'കാലാവസ്ഥ' : 'Weather',
+            maxLines: 1,
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 18)),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadWeather,
-            tooltip: l10n.actionRefresh,
-          ),
+              icon: Icon(_searching ? Icons.close : Icons.search),
+              tooltip: l.actionSearch,
+              onPressed: () => setState(() => _searching = !_searching)),
+          ValueListenableBuilder<bool>(
+              valueListenable: TTSService.muteNotifier,
+              builder: (_, muted, child) => IconButton.filled(
+                  style: IconButton.styleFrom(
+                      backgroundColor: const Color(0xffffc107),
+                      foregroundColor: Colors.black87),
+                  onPressed: TTSService.toggleMute,
+                  icon: Icon(muted ? Icons.volume_off : Icons.volume_up,
+                      size: 19))),
+          IconButton(
+              icon: const Icon(Icons.language),
+              tooltip: ml ? 'English' : 'മലയാളം',
+              onPressed: () => ref
+                  .read(localeProvider.notifier)
+                  .setLocale(Locale(ml ? 'en' : 'ml'))),
         ],
       ),
-      body: _isLoading
-          ? LoadingWidget(message: l10n.isMalayalam ? 'കാലാവസ്ഥാ വിവരങ്ങൾ ശേഖരിക്കുന്നു...' : 'Fetching live meteorological data...')
-          : _errorMessage != null && _weatherData == null
-              ? AppErrorWidget(
-                  message: _errorMessage!,
-                  onRetry: _loadWeather,
-                )
-              : RefreshIndicator(
-                  onRefresh: _loadWeather,
-                  child: SingleChildScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      children: [
-                        // Open-Meteo Model Disclaimer Banner
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFE8F5E9),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: Colors.green.shade200),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Icon(Icons.cloud_outlined, color: Colors.green, size: 18),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  l10n.weatherModelDisclaimer,
-                                  style: const TextStyle(fontSize: 12, color: Color(0xFF1B5E20)),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-
-                        Card(
-                          color: Colors.green.shade50,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                          child: ListTile(
-                            leading: const Icon(Icons.location_on, color: Colors.green),
-                            title: Text(
-                              AppState.userLocation.isEmpty
-                                  ? '${_weatherData?.district ?? (AppState.district.isNotEmpty ? AppState.district : "Palakkad")}, ${_weatherData?.state ?? (AppState.state.isNotEmpty ? AppState.state : "Kerala")}'
-                                  : AppState.userLocation,
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            subtitle: Text(
-                              l10n.isMalayalam ? 'പ്രാദേശിക ജിയോ-കോർഡിനേറ്റുകൾ' : 'Regional Geo-Coordinates',
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 15),
-                        VoiceTextField(
-                          controller: locationSearchController,
-                          onSubmitted: _onLocationSubmitted,
-                          hintText: l10n.actionSearch,
-                        ),
-                        const SizedBox(height: 20),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(24),
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              colors: [Colors.green.shade700, Colors.teal.shade800],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
-                            borderRadius: BorderRadius.circular(20),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.green.withOpacity(0.3),
-                                blurRadius: 10,
-                                offset: const Offset(0, 4),
-                              ),
-                            ],
-                          ),
-                          child: Column(
-                            children: [
-                              const Icon(Icons.wb_sunny, color: Colors.white, size: 60),
-                              const SizedBox(height: 10),
-                              Text(
-                                _weatherData != null ? '${_weatherData!.temperature.toStringAsFixed(1)}°C' : '--°C',
-                                style: const TextStyle(
-                                  fontSize: 38,
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              Text(
-                                _weatherData?.condition ?? (l10n.isMalayalam ? 'ലഭ്യമല്ല' : 'Unavailable'),
-                                style: const TextStyle(color: Colors.white70, fontSize: 18),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        _buildWeatherMetricCard(
-                          Icons.thermostat,
-                          l10n.weatherTemp,
-                          _weatherData != null ? '${_weatherData!.temperature.toStringAsFixed(1)}°C' : '--°C',
-                        ),
-                        _buildWeatherMetricCard(
-                          Icons.water_drop,
-                          l10n.weatherHumidity,
-                          _weatherData != null ? '${_weatherData!.humidity}%' : '--%',
-                        ),
-                        _buildWeatherMetricCard(
-                          Icons.air,
-                          l10n.weatherWind,
-                          _weatherData != null ? '${_weatherData!.windSpeedKmH.toStringAsFixed(1)} km/h' : '-- km/h',
-                        ),
-                        _buildWeatherMetricCard(
-                          Icons.umbrella_outlined,
-                          l10n.weatherPrecipitation,
-                          _weatherData != null ? '${_weatherData!.rainfallMm.toStringAsFixed(1)} mm' : '-- mm',
-                        ),
-                        const SizedBox(height: 20),
-                        Card(
-                          color: Colors.orange.shade50,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                          child: ListTile(
-                            leading: const Icon(Icons.agriculture, color: Colors.orange),
-                            title: Text(
-                              l10n.isMalayalam ? 'കാർഷിക നിർദ്ദേശം' : 'Farming Advisory',
-                              style: const TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                            subtitle: Text(
-                              _weatherData?.agriculturalAdvisory ??
-                                  (l10n.isMalayalam
-                                      ? 'കാലാവസ്ഥ പ്രവചനം വിലയിരുത്തി അനുയോജ്യമായ ജലസേചനവും പരിചരണവും നൽകുക.'
-                                      : 'Monitor crop condition and adjust irrigation according to forecast.'),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 24),
-                        Row(
-                          children: [
-                            Text(
-                              l10n.isMalayalam ? '7 ദിവസത്തെ പ്രവചനം' : '7-Day Forecast',
-                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        if (_weatherData != null && _weatherData!.forecast.isNotEmpty)
-                          ..._weatherData!.forecast.map(_buildForecastCard)
-                        else
-                          Card(
-                            child: Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Text(
-                                l10n.isMalayalam
-                                    ? 'ഓപ്പൺ-മെറ്റിയോ കാലാവസ്ഥ പ്രവചനം ലഭ്യമല്ല'
-                                    : 'Forecast data currently unavailable',
-                                style: TextStyle(color: Colors.grey.shade600),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
+      body: RefreshIndicator(
+          onRefresh: _load,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(14, 16, 14, 28),
+            children: [
+              if (_searching)
+                Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: VoiceTextField(
+                        controller: _search,
+                        hintText: l.actionSearch,
+                        onSubmitted: (value) {
+                          if (value.trim().isNotEmpty) {
+                            _load(query: value.trim());
+                          }
+                        })),
+              if (_failed)
+                ListTile(
+                    title: Text(l.weatherUnavailable),
+                    subtitle: w == null
+                        ? null
+                        : Text(ml
+                            ? 'മുമ്പ് ലഭിച്ച വിവരങ്ങൾ'
+                            : 'Showing previous readings'),
+                    trailing: IconButton(
+                        icon: const Icon(Icons.refresh),
+                        onPressed: () => _load(
+                            query: _searching && _search.text.trim().isNotEmpty
+                                ? _search.text.trim()
+                                : null))),
+              if (w == null && _loading)
+                const Padding(
+                    padding: EdgeInsets.all(48),
+                    child: Center(child: CircularProgressIndicator())),
+              if (w != null) ...[
+                WeatherVideoBanner(
+                    scene: scene, period: period, child: _hero(w, ml)),
+                const SizedBox(height: 16),
+                _forecast(w, ml),
+                if (w.agriculturalAdvisory?.isNotEmpty == true)
+                  ListTile(
+                      leading: const Icon(Icons.agriculture_outlined),
+                      title: Text(w.agriculturalAdvisory!)),
+                Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Text(l.weatherModelDisclaimer,
+                        style: const TextStyle(
+                            fontSize: 12, color: Color(0xff425749)))),
+              ],
+            ],
+          )),
+      bottomNavigationBar: BottomNavigationBar(
+        type: BottomNavigationBarType.fixed,
+        selectedItemColor: const Color(0xff17622e),
+        unselectedItemColor: Colors.black54,
+        selectedFontSize: 10,
+        unselectedFontSize: 10,
+        onTap: (index) {
+          switch (index) {
+            case 0:
+              Navigator.maybePop(context);
+              break;
+            case 1:
+              Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const MarketScreen()));
+              break;
+            case 2:
+              VoiceNavigationService.startListening(
+                  context: context, ref: ref, currentScreenName: 'weather');
+              break;
+            case 3:
+              if (w != null) {
+                TTSService.speak(
+                    '${weatherCondition(w.condition, ml)}. ${w.temperature} °C. ${l.weatherHumidity} ${w.humidity}%. ${l.weatherWind} ${w.windSpeedKmH} km/h.',
+                    language: ml ? 'ml' : 'en');
+              }
+              break;
+            case 4:
+              Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const ProfileScreen()));
+              break;
+          }
+        },
+        items: [
+          BottomNavigationBarItem(
+              icon: const Icon(Icons.home_outlined), label: l.dashboardNavHome),
+          BottomNavigationBarItem(
+              icon: const Icon(Icons.currency_rupee),
+              label: ml ? 'വിലകൾ' : 'Prices'),
+          BottomNavigationBarItem(
+              icon: const CircleAvatar(
+                  radius: 19,
+                  backgroundColor: Color(0xff17622e),
+                  child: Icon(Icons.mic, color: Colors.white)),
+              label: ml ? 'സംസാരിക്കുക' : 'Voice'),
+          BottomNavigationBarItem(
+              icon: const Icon(Icons.volume_up_outlined),
+              label: ml ? 'കേൾക്കുക' : 'Listen'),
+          BottomNavigationBarItem(
+              icon: const Icon(Icons.person_outline),
+              label: l.dashboardNavProfile),
+        ],
+      ),
     );
   }
+
+  Widget _hero(WeatherData w, bool ml) {
+    final place = _place?.isNotEmpty == true
+        ? _place!
+        : [w.district, w.state].where((s) => s.isNotEmpty).join(', ');
+    final scenes = <WeatherScene?, String>{
+      null: ml ? 'തത്സമയം' : 'Live',
+      WeatherScene.sunny: ml ? 'വെയിൽ' : 'Sun',
+      WeatherScene.morning: ml ? 'രാവിലെ' : 'Morning',
+      WeatherScene.evening: ml ? 'വൈകുന്നേരം' : 'Evening',
+      WeatherScene.rainy: ml ? 'മഴ' : 'Rain',
+      WeatherScene.cloudy: ml ? 'മേഘം' : 'Clouds',
+      WeatherScene.night: ml ? 'രാത്രി' : 'Night',
+      WeatherScene.snowy: ml ? 'മഞ്ഞ്' : 'Snow',
+    };
+    return DefaultTextStyle(
+        style:
+            const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('OPEN-METEO  ·  ${periodLabel(weatherPeriod(w), ml)}',
+              style: const TextStyle(
+                  color: Color(0xffa5f3d0),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Wrap(
+              spacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('${w.temperature.toStringAsFixed(1)}°C',
+                    style: const TextStyle(
+                        fontSize: 37,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -1.4)),
+                Text(weatherCondition(w.condition, ml),
+                    style: const TextStyle(
+                        fontSize: 17, fontWeight: FontWeight.w800)),
+              ]),
+          const SizedBox(height: 6),
+          Text(
+              [
+                if (place.isNotEmpty) place,
+                if (w.feelsLike != null)
+                  '${ml ? 'അനുഭവപ്പെടുന്നത്' : 'Feels like'} ${w.feelsLike!.toStringAsFixed(1)}°C'
+              ].join(' · '),
+              style: const TextStyle(fontSize: 13)),
+          if (w.latitude != null && w.longitude != null)
+            Text(
+                '${w.latitude!.toStringAsFixed(4)}, ${w.longitude!.toStringAsFixed(4)}',
+                style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          const SizedBox(height: 14),
+          LayoutBuilder(builder: (context, box) {
+            final width = box.maxWidth < 250 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 20
+                ? box.maxWidth
+                : (box.maxWidth - 10) / 2;
+            Widget metric(
+                    IconData icon, String title, String value, Color tint) =>
+                Container(
+                    width: width,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                        color: const Color(0xa7191b12),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: Colors.white24)),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(children: [
+                            Icon(icon, color: tint, size: 16),
+                            const SizedBox(width: 5),
+                            Expanded(
+                                child: Text(title,
+                                    style:
+                                        TextStyle(color: tint, fontSize: 12)))
+                          ]),
+                          const SizedBox(height: 6),
+                          Text(value,
+                              style: const TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.w800)),
+                        ]));
+            return Wrap(spacing: 10, runSpacing: 10, children: [
+              metric(Icons.water_drop_outlined, ml ? 'ഈർപ്പം' : 'Humidity',
+                  '${w.humidity}%', const Color(0xffabe1ff)),
+              metric(Icons.air, ml ? 'കാറ്റ്' : 'Wind',
+                  '${w.windSpeedKmH.toStringAsFixed(1)} km/h', Colors.white),
+              metric(
+                  Icons.grass,
+                  ml ? 'മണ്ണിലെ നനവ്' : 'Topsoil',
+                  w.topsoilMoistureM3M3 == null
+                      ? '—'
+                      : '${w.topsoilMoistureM3M3!.toStringAsFixed(3)} m³/m³',
+                  const Color(0xff9aefbe)),
+              metric(
+                  Icons.landscape_outlined,
+                  ml ? 'ഉയരം' : 'Elevation',
+                  w.elevation == null ? '—' : '${w.elevation!.round()} m',
+                  const Color(0xffffdf84)),
+            ]);
+          }),
+          const SizedBox(height: 10),
+          if (_preview != null)
+            Text(
+                ml
+                    ? 'വീഡിയോ പ്രിവ്യൂ · കാലാവസ്ഥാ വിവരങ്ങൾ തത്സമയം'
+                    : 'Video preview · readings unchanged',
+                style: const TextStyle(fontSize: 12)),
+          SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                  children: scenes.entries
+                      .map((entry) => Padding(
+                          padding: const EdgeInsets.only(right: 7),
+                          child: ChoiceChip(
+                              label: Text(entry.value),
+                              showCheckmark: false,
+                              selected: _preview == entry.key,
+                              selectedColor: Colors.white,
+                              backgroundColor: Colors.black54,
+                              side: const BorderSide(color: Colors.white24),
+                              labelStyle: TextStyle(
+                                  fontSize: 12,
+                                  color: _preview == entry.key
+                                      ? Colors.black
+                                      : Colors.white),
+                              onSelected: (_) =>
+                                  setState(() => _preview = entry.key))))
+                      .toList())),
+        ]));
+  }
+
+  Widget _forecast(WeatherData w, bool ml) => Container(
+      padding: const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: const Color(0xffe1e7df))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(ml ? 'കാലാവസ്ഥാ പ്രവചനം' : 'Forecast',
+            style: const TextStyle(
+                color: Color(0xff172c20),
+                fontSize: 17,
+                fontWeight: FontWeight.bold)),
+        const SizedBox(height: 10),
+        if (w.forecast.isEmpty)
+          Text(ml ? 'പ്രവചനം ലഭ്യമല്ല' : 'Forecast unavailable'),
+        SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+                children: w.forecast
+                    .map((day) => Container(
+                        width: 153,
+                        margin: const EdgeInsets.only(right: 10),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                            color: const Color(0xfff8faf7),
+                            border: Border.all(color: const Color(0xffe3e7e0)),
+                            borderRadius: BorderRadius.circular(16)),
+                        child: DefaultTextStyle(
+                            style: const TextStyle(
+                                color: Color(0xff1a3025), fontSize: 13),
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(day.date,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold)),
+                                  const SizedBox(height: 6),
+                                  Text(weatherCondition(day.condition, ml)),
+                                  Text(
+                                      '${day.maxTemp.round()}° / ${day.minTemp.round()}°',
+                                      style: const TextStyle(
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.w800)),
+                                  Text(
+                                      [
+                                        if (day.precipitationMm != null)
+                                          '${day.precipitationMm!.toStringAsFixed(1)} mm',
+                                        '${day.rainfallProbability.round()}%'
+                                      ].join(' · '),
+                                      style: const TextStyle(
+                                          color: Color(0xff176594))),
+                                ]))))
+                    .toList())),
+        const SizedBox(height: 10),
+        Text(
+            '${ml ? 'ഇപ്പോഴത്തെ മഴ' : 'Current precipitation'} · ${w.rainfallMm.toStringAsFixed(1)} mm',
+            style: const TextStyle(color: Color(0xff176594))),
+      ]));
 }

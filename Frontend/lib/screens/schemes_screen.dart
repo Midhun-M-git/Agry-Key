@@ -27,7 +27,9 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
     _loadSchemes();
   }
 
+  int _request = 0;
   Future<void> _loadSchemes() async {
+    final request = ++_request;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -37,8 +39,16 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
       final list = await SchemesService.fetchSchemes(
         state: AppState.userState.isNotEmpty ? AppState.userState : null,
         sector: _selectedSector,
+        onCached: (items) {
+          if (mounted && request == _request) {
+            setState(() {
+              _schemes = items;
+              _isLoading = false;
+            });
+          }
+        },
       );
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _schemes = list;
           _isLoading = false;
@@ -95,7 +105,8 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                     children: [
                       Flexible(
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
                           decoration: BoxDecoration(
                             color: Colors.blue.shade50,
                             borderRadius: BorderRadius.circular(8),
@@ -112,7 +123,9 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        scheme.level == 'CENTRAL' ? l10n.schemesCentral : l10n.schemesState,
+                        scheme.level == 'CENTRAL'
+                            ? l10n.schemesCentral
+                            : l10n.schemesState,
                         style: TextStyle(
                           color: Colors.green.shade800,
                           fontWeight: FontWeight.w600,
@@ -123,7 +136,8 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                   const SizedBox(height: 12),
                   Text(
                     displayName,
-                    style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                    style: const TextStyle(
+                        fontSize: 20, fontWeight: FontWeight.bold),
                   ),
                   if (l10n.isMalayalam && !isTranslated) ...[
                     const SizedBox(height: 10),
@@ -137,12 +151,14 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(Icons.info_outline, size: 18, color: Color(0xFFF57F17)),
+                          const Icon(Icons.info_outline,
+                              size: 18, color: Color(0xFFF57F17)),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               l10n.schemesTranslationUnavailableNote,
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF5D4037)),
+                              style: const TextStyle(
+                                  fontSize: 12, color: Color(0xFF5D4037)),
                             ),
                           ),
                         ],
@@ -152,13 +168,15 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                   const SizedBox(height: 12),
                   Text(
                     displayDescription,
-                    style: TextStyle(fontSize: 14, color: Colors.grey.shade800, height: 1.4),
+                    style: TextStyle(
+                        fontSize: 14, color: Colors.grey.shade800, height: 1.4),
                   ),
                   const Divider(height: 32),
                   if (scheme.benefits.isNotEmpty) ...[
                     Text(
                       l10n.schemesBenefits,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
                     ...scheme.benefits.map((b) => Padding(
@@ -166,9 +184,12 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(Icons.check_circle, size: 16, color: Colors.green),
+                              const Icon(Icons.check_circle,
+                                  size: 16, color: Colors.green),
                               const SizedBox(width: 8),
-                              Expanded(child: Text(b, style: const TextStyle(fontSize: 13))),
+                              Expanded(
+                                  child: Text(b,
+                                      style: const TextStyle(fontSize: 13))),
                             ],
                           ),
                         )),
@@ -185,14 +206,16 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(Icons.info_outline, size: 18, color: Color(0xFFF57F17)),
+                        const Icon(Icons.info_outline,
+                            size: 18, color: Color(0xFFF57F17)),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             l10n.isMalayalam
                                 ? 'സർക്കാർ മാർഗ്ഗനിർദ്ദേശങ്ങളെ അടിസ്ഥാനമാക്കിയുള്ളതാണ് ഈ അർഹതാ മാനദണ്ഡങ്ങൾ. അന്തിമ പരിശോധന ഔദ്യോഗിക വകുപ്പുമായി സ്ഥിരീകരിക്കേണ്ടതാണ്.'
                                 : 'Eligibility shown is indicative based on government guidelines. Final approval and verification must be confirmed with the official implementing department.',
-                            style: const TextStyle(fontSize: 12, color: Color(0xFF5D4037)),
+                            style: const TextStyle(
+                                fontSize: 12, color: Color(0xFF5D4037)),
                           ),
                         ),
                       ],
@@ -201,7 +224,8 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                   if (scheme.eligibility.isNotEmpty) ...[
                     Text(
                       l10n.schemesEligibility,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
                     ...scheme.eligibility.map((e) => Padding(
@@ -209,9 +233,12 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(Icons.verified_user_outlined, size: 16, color: Colors.blue),
+                              const Icon(Icons.verified_user_outlined,
+                                  size: 16, color: Colors.blue),
                               const SizedBox(width: 8),
-                              Expanded(child: Text(e, style: const TextStyle(fontSize: 13))),
+                              Expanded(
+                                  child: Text(e,
+                                      style: const TextStyle(fontSize: 13))),
                             ],
                           ),
                         )),
@@ -220,7 +247,8 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                   if (scheme.documents.isNotEmpty) ...[
                     Text(
                       l10n.schemesDocuments,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
                     ...scheme.documents.map((d) => Padding(
@@ -228,15 +256,19 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(Icons.description_outlined, size: 16, color: Colors.orange),
+                              const Icon(Icons.description_outlined,
+                                  size: 16, color: Colors.orange),
                               const SizedBox(width: 8),
-                              Expanded(child: Text(d, style: const TextStyle(fontSize: 13))),
+                              Expanded(
+                                  child: Text(d,
+                                      style: const TextStyle(fontSize: 13))),
                             ],
                           ),
                         )),
                   ],
                   const SizedBox(height: 24),
-                  if (scheme.officialUrl != null && scheme.officialUrl!.isNotEmpty) ...[
+                  if (scheme.officialUrl != null &&
+                      scheme.officialUrl!.isNotEmpty) ...[
                     Container(
                       margin: const EdgeInsets.only(bottom: 12),
                       padding: const EdgeInsets.all(12),
@@ -251,10 +283,14 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                           Expanded(
                             child: Builder(
                               builder: (context) {
-                                final portalLink = '${l10n.actionOpenOfficialPortal}: ${scheme.officialUrl}';
+                                final portalLink =
+                                    '${l10n.actionOpenOfficialPortal}: ${scheme.officialUrl}';
                                 return Text(
                                   portalLink,
-                                  style: const TextStyle(fontSize: 12, color: Color(0xFF1B5E20), fontWeight: FontWeight.bold),
+                                  style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Color(0xFF1B5E20),
+                                      fontWeight: FontWeight.bold),
                                 );
                               },
                             ),
@@ -268,7 +304,8 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.green,
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
                     ),
                     child: Text(
                       l10n.actionClose,
@@ -295,7 +332,8 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
         backgroundColor: Colors.green,
         title: Text(
           l10n.schemesTitle,
-          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+          style:
+              const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         actions: [
           IconButton(
@@ -313,17 +351,28 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Row(
               children: [
-                _buildFilterChip(l10n.isMalayalam ? 'എല്ലാം' : 'All Sectors', null),
+                _buildFilterChip(
+                    l10n.isMalayalam ? 'എല്ലാം' : 'All Sectors', null),
                 _buildFilterChip(l10n.isMalayalam ? 'വിളകൾ' : 'Crops', 'CROP'),
-                _buildFilterChip(l10n.isMalayalam ? 'ക്ഷീരം & കന്നുകാലി' : 'Dairy & Livestock', 'LIVESTOCK'),
-                _buildFilterChip(l10n.isMalayalam ? 'കോഴിവളർത്തൽ' : 'Poultry', 'POULTRY'),
-                _buildFilterChip(l10n.isMalayalam ? 'മത്സ്യബന്ധനം' : 'Fisheries', 'AQUACULTURE'),
+                _buildFilterChip(
+                    l10n.isMalayalam
+                        ? 'ക്ഷീരം & കന്നുകാലി'
+                        : 'Dairy & Livestock',
+                    'LIVESTOCK'),
+                _buildFilterChip(
+                    l10n.isMalayalam ? 'കോഴിവളർത്തൽ' : 'Poultry', 'POULTRY'),
+                _buildFilterChip(
+                    l10n.isMalayalam ? 'മത്സ്യബന്ധനം' : 'Fisheries',
+                    'AQUACULTURE'),
               ],
             ),
           ),
           Expanded(
             child: _isLoading
-                ? LoadingWidget(message: l10n.isMalayalam ? 'പദ്ധതികൾ ശേഖരിക്കുന്നു...' : 'Fetching state and central schemes...')
+                ? LoadingWidget(
+                    message: l10n.isMalayalam
+                        ? 'പദ്ധതികൾ ശേഖരിക്കുന്നു...'
+                        : 'Fetching state and central schemes...')
                 : _errorMessage != null && _schemes.isEmpty
                     ? AppErrorWidget(
                         message: _errorMessage!,
@@ -336,12 +385,17 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Icon(Icons.account_balance_outlined, size: 64, color: Colors.grey.shade400),
+                                  Icon(Icons.account_balance_outlined,
+                                      size: 64, color: Colors.grey.shade400),
                                   const SizedBox(height: 12),
                                   Text(
-                                    l10n.isMalayalam ? 'നിലവിൽ പദ്ധതി വിവരങ്ങൾ ലഭ്യമല്ല.' : 'No schemes available at this time.',
+                                    l10n.isMalayalam
+                                        ? 'നിലവിൽ പദ്ധതി വിവരങ്ങൾ ലഭ്യമല്ല.'
+                                        : 'No schemes available at this time.',
                                     textAlign: TextAlign.center,
-                                    style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
+                                    style: TextStyle(
+                                        fontSize: 16,
+                                        color: Colors.grey.shade600),
                                   ),
                                 ],
                               ),

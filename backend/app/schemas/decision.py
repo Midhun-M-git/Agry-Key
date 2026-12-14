@@ -619,6 +619,7 @@ class AutoDecisionRequest(BaseModel):
     state: Optional[str] = None
     geo_type: Optional[str] = None
     location_source: str = "GPS"
+    plot_id: Optional[int] = Field(default=None, gt=0)
     original_crop: Optional[str] = None
     season: Optional[str] = None
     farm_area: Optional[float] = Field(default=None, gt=0.0)
@@ -637,6 +638,9 @@ class AutoAlternativeCropItem(BaseModel):
     crop_id: str
     crop_name: str
     suitability_status: str
+    forecast_verified: bool = False
+    forecast_model: Optional[str] = None
+    conservative_return_inr: Optional[float] = None
     expected_yield_t_ha: Optional[float] = None
     expected_price_inr_per_tonne: Optional[float] = None
     total_cultivation_cost_inr: Optional[float] = None

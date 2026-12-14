@@ -4,7 +4,6 @@ import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../core/app_state.dart';
 import '../models/weather.dart';
-import 'location_service.dart';
 
 class WeatherService {
   static WeatherData? _lastCachedWeather;
@@ -14,26 +13,13 @@ class WeatherService {
   /// Fetches real-time weather from backend or Open-Meteo.
   /// Strictly fails closed: Returns null if weather cannot be fetched. Never fabricates values.
   static Future<WeatherData?> fetchWeather({double? lat, double? lng}) async {
-    double? latitude = lat ?? (AppState.latitude != 0.0 ? AppState.latitude : null);
-    double? longitude = lng ?? (AppState.longitude != 0.0 ? AppState.longitude : null);
-
-    if (latitude == null || longitude == null) {
-      try {
-        final loc = await LocationService.resolveRealLocation();
-        if (loc != null) {
-          latitude = loc.latitude;
-          longitude = loc.longitude;
-        }
-      } catch (_) {}
-    }
-
-    if (latitude == null || longitude == null || (latitude == 0.0 && longitude == 0.0)) {
-      debugPrint('[WeatherService] No GPS coordinates available. Weather cannot be determined.');
-      return null;
-    }
-
-    final effectiveDistrict = AppState.district;
-    final effectiveState = AppState.state;
+    final farm = AppState.activeFarm;
+    final latitude = lat ?? (lng == null ? farm.latitude : 0.0);
+    final longitude = lng ?? (lat == null ? farm.longitude : 0.0);
+    if (latitude == 0 || longitude == 0) return null;
+    final isFarm = latitude == farm.latitude && longitude == farm.longitude;
+    final effectiveDistrict = isFarm ? farm.district : '';
+    final effectiveState = isFarm ? farm.state : '';
 
     // 1. Try Backend Proxy
     try {
@@ -51,39 +37,68 @@ class WeatherService {
         if (status != 'unavailable' && current != null && isLive) {
           final tempVal = (current['temperature_c'] as num?)?.toDouble();
           final humidVal = (current['humidity_percent'] as num?)?.toInt();
-          final windVal = (current['wind_speed_kmh'] as num?)?.toDouble() ?? 0.0;
-          final rainVal = (current['precipitation_mm'] as num?)?.toDouble() ?? 0.0;
+          final windVal = (current['wind_speed_kmh'] as num?)?.toDouble();
+          final rainVal = (current['precipitation_mm'] as num?)?.toDouble();
           final rawForecast = data['forecast'] as List<dynamic>? ?? [];
           final alerts = data['alerts'] as List<dynamic>? ?? [];
 
-          if (tempVal != null && humidVal != null) {
-            final forecastList = rawForecast.map((f) {
+          if (tempVal != null &&
+              humidVal != null &&
+              windVal != null &&
+              rainVal != null &&
+              current['weather_code'] is num) {
+            final forecastList = rawForecast
+                .where((f) =>
+                    f is Map &&
+                    f['date'] != null &&
+                    [
+                      'temperature_min_c',
+                      'temperature_max_c',
+                      'weather_code',
+                      'precipitation_probability_percent'
+                    ].every((k) => f[k] is num))
+                .map((f) {
               final item = f as Map<String, dynamic>;
               return ForecastDay(
+                precipitationMm: (item['precipitation_mm'] as num?)?.toDouble(),
                 date: item['date'] as String? ?? '',
                 minTemp: (item['temperature_min_c'] as num?)?.toDouble() ?? 0.0,
                 maxTemp: (item['temperature_max_c'] as num?)?.toDouble() ?? 0.0,
                 condition: _mapWeatherCode(item['weather_code'] as int? ?? 0),
-                rainfallProbability: (item['precipitation_probability_percent'] as num?)?.toDouble() ?? 0.0,
+                rainfallProbability:
+                    (item['precipitation_probability_percent'] as num?)
+                            ?.toDouble() ??
+                        0.0,
               );
             }).toList();
 
             String? alertMsg;
             if (alerts.isNotEmpty) {
               final firstAlert = alerts.first as Map<String, dynamic>;
-              alertMsg = "${firstAlert['title'] ?? 'Alert'}: ${firstAlert['description'] ?? ''}";
+              alertMsg =
+                  "${firstAlert['title'] ?? 'Alert'}: ${firstAlert['description'] ?? ''}";
             }
 
             final weatherData = WeatherData(
-              district: effectiveDistrict.isNotEmpty ? effectiveDistrict : 'Local Farm',
+              latitude: latitude,
+              longitude: longitude,
+              feelsLike: (current['apparent_temperature'] as num?)?.toDouble(),
+              elevation: (data['elevation'] as num?)?.toDouble(),
+              utcOffsetSeconds: (data['utc_offset_seconds'] as num?)?.toInt(),
+              isDay: current['is_day'] is num ? current['is_day'] == 1 : null,
+              district: effectiveDistrict.isNotEmpty
+                  ? effectiveDistrict
+                  : 'Local Farm',
               state: effectiveState.isNotEmpty ? effectiveState : '',
               temperature: tempVal,
               condition: _mapWeatherCode(current['weather_code'] as int? ?? 0),
               humidity: humidVal,
               windSpeedKmH: windVal,
               rainfallMm: rainVal,
+              topsoilMoistureM3M3:
+                  (current['soil_moisture_0_to_1cm_m3_m3'] as num?)?.toDouble(),
               forecast: forecastList,
-              agriculturalAdvisory: alertMsg ?? "Live weather active.",
+              agriculturalAdvisory: alertMsg,
               updatedAt: DateTime.now(),
             );
 
@@ -100,11 +115,13 @@ class WeatherService {
     try {
       final directUri = Uri.parse(
         'https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude'
-        '&current=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,weather_code'
+        '&current=temperature_2m,apparent_temperature,is_day,relative_humidity_2m,wind_speed_10m,precipitation,weather_code'
+        '&hourly=soil_moisture_0_to_1cm'
         '&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,weather_code'
         '&timezone=auto&forecast_days=7',
       );
-      final directResp = await http.get(directUri).timeout(const Duration(seconds: 5));
+      final directResp =
+          await http.get(directUri).timeout(const Duration(seconds: 12));
       if (directResp.statusCode == 200) {
         final data = jsonDecode(directResp.body) as Map<String, dynamic>;
         final current = data['current'] as Map<String, dynamic>?;
@@ -113,38 +130,85 @@ class WeatherService {
         if (current != null) {
           final tempVal = (current['temperature_2m'] as num?)?.toDouble();
           final humidVal = (current['relative_humidity_2m'] as num?)?.toInt();
-          final windVal = (current['wind_speed_10m'] as num?)?.toDouble() ?? 0.0;
-          final rainVal = (current['precipitation'] as num?)?.toDouble() ?? 0.0;
+          final windVal = (current['wind_speed_10m'] as num?)?.toDouble();
+          final rainVal = (current['precipitation'] as num?)?.toDouble();
+          final hourly = data['hourly'] as Map<String, dynamic>? ?? {};
+          final hourlyTimes = hourly['time'] as List<dynamic>? ?? [];
+          final hourlyMoisture =
+              hourly['soil_moisture_0_to_1cm'] as List<dynamic>? ?? [];
+          final currentTime = current['time']?.toString();
+          final moistureIndex = currentTime == null
+              ? -1
+              : hourlyTimes.indexWhere(
+                  (t) => t.toString().startsWith(currentTime.split(':').first));
+          final topsoilMoisture =
+              moistureIndex >= 0 && moistureIndex < hourlyMoisture.length
+                  ? (hourlyMoisture[moistureIndex] as num?)?.toDouble()
+                  : null;
           final wCode = (current['weather_code'] as num?)?.toInt() ?? 0;
 
-          if (tempVal != null && humidVal != null) {
+          if (tempVal != null &&
+              humidVal != null &&
+              windVal != null &&
+              rainVal != null &&
+              current['weather_code'] is num) {
             final times = (daily['time'] as List<dynamic>? ?? []);
-            final maxTemps = (daily['temperature_2m_max'] as List<dynamic>? ?? []);
-            final minTemps = (daily['temperature_2m_min'] as List<dynamic>? ?? []);
+            final maxTemps =
+                (daily['temperature_2m_max'] as List<dynamic>? ?? []);
+            final minTemps =
+                (daily['temperature_2m_min'] as List<dynamic>? ?? []);
             final dailyCodes = (daily['weather_code'] as List<dynamic>? ?? []);
-            final dailyProbs = (daily['precipitation_probability_max'] as List<dynamic>? ?? []);
+            final rainTotals = daily['precipitation_sum'] as List? ?? const [];
+            final dailyProbs =
+                (daily['precipitation_probability_max'] as List<dynamic>? ??
+                    []);
 
             final forecastList = <ForecastDay>[];
             for (int i = 0; i < times.length; i++) {
+              if ([minTemps, maxTemps, dailyCodes, dailyProbs]
+                  .any((list) => i >= list.length || list[i] is! num)) {
+                continue;
+              }
               forecastList.add(ForecastDay(
+                precipitationMm: i < rainTotals.length
+                    ? (rainTotals[i] as num?)?.toDouble()
+                    : null,
                 date: times[i].toString(),
-                minTemp: (minTemps.length > i ? minTemps[i] as num? : null)?.toDouble() ?? 0.0,
-                maxTemp: (maxTemps.length > i ? maxTemps[i] as num? : null)?.toDouble() ?? 0.0,
-                condition: _mapWeatherCode((dailyCodes.length > i ? dailyCodes[i] as num? : null)?.toInt() ?? 0),
-                rainfallProbability: (dailyProbs.length > i ? dailyProbs[i] as num? : null)?.toDouble() ?? 0.0,
+                minTemp: (minTemps.length > i ? minTemps[i] as num? : null)
+                        ?.toDouble() ??
+                    0.0,
+                maxTemp: (maxTemps.length > i ? maxTemps[i] as num? : null)
+                        ?.toDouble() ??
+                    0.0,
+                condition: _mapWeatherCode(
+                    (dailyCodes.length > i ? dailyCodes[i] as num? : null)
+                            ?.toInt() ??
+                        0),
+                rainfallProbability:
+                    (dailyProbs.length > i ? dailyProbs[i] as num? : null)
+                            ?.toDouble() ??
+                        0.0,
               ));
             }
 
             final weatherData = WeatherData(
-              district: effectiveDistrict.isNotEmpty ? effectiveDistrict : 'Local Farm',
+              latitude: latitude,
+              longitude: longitude,
+              feelsLike: (current['apparent_temperature'] as num?)?.toDouble(),
+              elevation: (data['elevation'] as num?)?.toDouble(),
+              utcOffsetSeconds: (data['utc_offset_seconds'] as num?)?.toInt(),
+              isDay: current['is_day'] is num ? current['is_day'] == 1 : null,
+              district: effectiveDistrict.isNotEmpty
+                  ? effectiveDistrict
+                  : 'Local Farm',
               state: effectiveState.isNotEmpty ? effectiveState : '',
               temperature: tempVal,
               condition: _mapWeatherCode(wCode),
               humidity: humidVal,
               windSpeedKmH: windVal,
               rainfallMm: rainVal,
+              topsoilMoistureM3M3: topsoilMoisture,
               forecast: forecastList,
-              agriculturalAdvisory: "Live Open-Meteo satellite observations.",
               updatedAt: DateTime.now(),
             );
 
@@ -163,12 +227,15 @@ class WeatherService {
 
   static String _mapWeatherCode(int code) {
     if (code == 0) return 'Clear Sky';
-    if (code <= 3) return 'Partly Cloudy';
+    if (code == 1) return 'Mainly Clear';
+    if (code == 2) return 'Partly Cloudy';
+    if (code == 3) return 'Overcast';
     if (code <= 48) return 'Foggy';
     if (code <= 55) return 'Drizzle';
-    if (code <= 65) return 'Rain';
+    if (code <= 67) return 'Rain';
+    if (code <= 77 || code == 85 || code == 86) return 'Snow';
     if (code <= 82) return 'Rain Showers';
     if (code <= 99) return 'Thunderstorm';
-    return 'Clear';
+    return 'Unknown';
   }
 }

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.intelligence.constants import ValidationStatus
 from app.intelligence.processing.normalizer import normalize_commodity_name, normalize_district_name
 from app.models.climate import WeatherObservation
+from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.models.economics import MarketPriceTrend
 
 FREQ_TO_PANDAS = {
@@ -80,7 +81,7 @@ def load_market_series(
     market: Optional[str] = None,
     price_unit: Optional[str] = None,
     frequency: str = "monthly",
-    include_flagged: bool = True,
+    include_flagged: bool = False,
 ) -> Optional[HistoricalSeriesBundle]:
     """
     Loads validated historical observations from market_price_trends for a single
@@ -92,16 +93,11 @@ def load_market_series(
     norm_comm = normalize_commodity_name(commodity)
     norm_dist = normalize_district_name(district)
 
-    allowed_statuses = [ValidationStatus.VALID.value]
-    if include_flagged:
-        allowed_statuses.append(ValidationStatus.FLAGGED.value)
-
+    # The legacy flag cannot override evidence checks in training or serving.
     query = db.query(MarketPriceTrend).filter(
         MarketPriceTrend.commodity_name.ilike(norm_comm),
         MarketPriceTrend.district.ilike(norm_dist),
-        MarketPriceTrend.validation_status.in_(allowed_statuses),
-        (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
-        MarketPriceTrend.observation_date.isnot(None),
+        *market_evidence(),
     )
     if market and market.upper() != "ALL":
         query = query.filter(MarketPriceTrend.mandi_name.ilike(market.strip()))
@@ -116,11 +112,11 @@ def load_market_series(
     else:
         unit_counts: Dict[str, int] = {}
         for r in rows:
-            u = (r.price_unit or "quintal").lower()
+            u = r.price_unit.lower()
             unit_counts[u] = unit_counts.get(u, 0) + 1
         chosen_unit = max(unit_counts.items(), key=lambda x: x[1])[0]
 
-    filtered = [r for r in rows if (r.price_unit or "quintal").lower() == chosen_unit]
+    filtered = [r for r in rows if r.price_unit.lower() == chosen_unit]
     if not filtered:
         return None
 
@@ -199,7 +195,8 @@ def load_weather_series_for_district(db: Session, district: str) -> pd.DataFrame
         .filter(
             WeatherObservation.district.ilike(norm_dist),
             WeatherObservation.observation_type == "HISTORICAL_DAILY",
-            WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+            WeatherObservation.validation_status == ValidationStatus.VALID.value,
+            WeatherObservation.observation_date < today_ist(),
         )
         .order_by(WeatherObservation.observation_date.asc())
         .all()

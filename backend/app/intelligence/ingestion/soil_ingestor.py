@@ -62,7 +62,7 @@ def _infer_texture(clay_pct: Optional[float], sand_pct: Optional[float]) -> Opti
 class SoilGridsAdapter(BaseSourceAdapter):
     """ISRIC SoilGrids v2.0 250m spatial soil property adapter (estimated spatial fallback only)."""
 
-    def __init__(self, timeout_seconds: float = 15.0):
+    def __init__(self, timeout_seconds: float = 5.0):
         self.timeout_seconds = timeout_seconds
 
     def get_metadata(self) -> SourceAdapterMetadata:
@@ -99,7 +99,7 @@ class SoilGridsAdapter(BaseSourceAdapter):
                 resp.raise_for_status()
                 return resp.json()
 
-        return retry_with_backoff(_do_get, max_retries=3)
+        return retry_with_backoff(_do_get, max_retries=2)
 
     def parse_record(self, raw: Dict[str, Any], fetched_at: datetime) -> Dict[str, Any]:
         layers = raw.get("properties", {}).get("layers", []) or []

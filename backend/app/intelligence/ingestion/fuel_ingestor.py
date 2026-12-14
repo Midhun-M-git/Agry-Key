@@ -295,7 +295,10 @@ class FuelIngestor:
         if norm_dist:
             row = (
                 db.query(FuelPriceIndex)
-                .filter(FuelPriceIndex.district.ilike(norm_dist))
+                .filter(
+                    FuelPriceIndex.district.ilike(norm_dist),
+                    FuelPriceIndex.state.ilike(norm_state),
+                )
                 .order_by(FuelPriceIndex.effective_date.desc(), FuelPriceIndex.updated_at.desc())
                 .first()
             )

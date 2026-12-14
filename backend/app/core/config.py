@@ -116,11 +116,12 @@ class Settings(BaseSettings):
         return v
 
     WEATHER_API_KEY: str = Field(default="sample_weather_key")
+    GEMINI_AUDIO_MODEL: str = "gemini-2.5-flash"
     GEMINI_API_KEY: str = Field(default="sample_gemini_key")
     DATA_GOV_IN_API_KEY: str = Field(default="")
     DATA_GOV_IN_RESOURCE_ID: str = Field(default="9ef84268-d588-465a-a308-a864a43d0070")
     DATA_GOV_IN_BASE_URL: str = Field(default="https://api.data.gov.in/resource")
-    DATA_GOV_IN_TIMEOUT_SECONDS: float = Field(default=15.0)
+    DATA_GOV_IN_TIMEOUT_SECONDS: float = Field(default=6.0)
     DATA_GOV_IN_PAGE_SIZE: int = Field(default=100)
     DATA_GOV_IN_MAX_PAGES: int = Field(default=25)
     DATA_GOV_IN_RATE_LIMIT_DELAY_SECONDS: float = Field(default=0.25)
@@ -128,6 +129,9 @@ class Settings(BaseSettings):
     OPEN_METEO_ARCHIVE_URL: str = Field(default="https://archive-api.open-meteo.com/v1/archive")
 
     # Automated Data Ingestion & Background Scheduler Settings
+    MARKET_HISTORY_CSV_PATH: str | None = None
+    CROP_PRODUCTION_CSV_PATH: str | None = None
+    CULTIVATION_COST_CSV_PATH: str | None = None
     ENABLE_BACKGROUND_SCHEDULER: bool = Field(default=False)
     MARKET_INGESTION_INTERVAL_MINUTES: int = Field(default=360)
     WEATHER_INGESTION_INTERVAL_MINUTES: int = Field(default=180)

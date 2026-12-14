@@ -531,7 +531,7 @@ class AgmarknetFetcher:
         district: Optional[str] = None,
         state: Optional[str] = None,
         commodity: Optional[str] = None,
-        allow_archive_fallback: bool = True,
+        allow_archive_fallback: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Fetches normalized mandi prices from data.gov.in if configured.

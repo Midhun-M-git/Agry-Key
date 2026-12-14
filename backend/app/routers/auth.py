@@ -343,6 +343,7 @@ async def request_otp(
                 status="success",
                 message="Verification code sent to your mobile number.",
                 expires_in_seconds=_OTP_EXPIRY_MINUTES * 60,
+                development_otp=test_code,
             )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

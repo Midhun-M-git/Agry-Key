@@ -3,9 +3,11 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  connectivity_plus
   file_selector_windows
   flutter_tts
   geolocator_windows
+  record_windows
   speech_to_text_windows
   url_launcher_windows
 )

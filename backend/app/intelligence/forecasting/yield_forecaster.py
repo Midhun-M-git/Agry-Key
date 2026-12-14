@@ -130,7 +130,8 @@ class YieldForecaster:
         norm_crop = normalize_commodity_name(crop_name)
         q = db.query(DistrictCropProduction).filter(
             DistrictCropProduction.crop_name.ilike(norm_crop),
-            DistrictCropProduction.validation_status != ValidationStatus.REJECTED.value,
+            DistrictCropProduction.validation_status == ValidationStatus.VALID.value,
+            DistrictCropProduction.publication_date <= date.today(),
         )
         if district:
             q = q.filter(DistrictCropProduction.district.ilike(normalize_district_name(district)))
@@ -149,7 +150,9 @@ class YieldForecaster:
             try:
                 yr_num = int(yr_str)
             except ValueError:
-                yr_num = 0
+                continue
+            if yr_num < 1900 or yr_num > date.today().year:
+                continue
 
             dist = r.district
             if dist not in soil_cache:
@@ -164,7 +167,8 @@ class YieldForecaster:
                     .filter(
                         WeatherObservation.district.ilike(dist),
                         WeatherObservation.observation_type == "HISTORICAL_DAILY",
-                        WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+                        WeatherObservation.validation_status == ValidationStatus.VALID.value,
+                        WeatherObservation.observation_date < date.today(),
                     )
                     .order_by(WeatherObservation.observation_date.asc())
                     .all()
@@ -181,7 +185,7 @@ class YieldForecaster:
                 ]) if w_rows else pd.DataFrame()
 
             w_df = weather_cache[dist]
-            cutoff = pd.Timestamp(r.publication_date or _season_cutoff_date(yr_num, r.season))
+            cutoff = pd.Timestamp(min(r.publication_date, _season_cutoff_date(yr_num, r.season)))
             r7 = r30 = r60 = r90 = t30 = t_anom = e30 = sm14 = np.nan
             if not w_df.empty:
                 sub7 = w_df[(w_df["observation_date"] > cutoff - pd.Timedelta(days=7)) & (w_df["observation_date"] <= cutoff)]
@@ -234,6 +238,8 @@ class YieldForecaster:
                 "weather_soil_moisture_14d": sm14,
             })
 
+        if not records:
+            return pd.DataFrame()
         df = pd.DataFrame(records).sort_values(["year_num", "district", "season"]).reset_index(drop=True)
         # Strictly causal lagged district-season yield (prior year only)
         df["lag_yield_t_ha"] = df.groupby(["district", "season"])["yield_t_ha"].shift(1)

@@ -13,6 +13,8 @@ class ForecastModelVersion(Base):
     __tablename__ = "forecast_model_versions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    matured_forecasts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    observed_mae: Mapped[float | None] = mapped_column(Float, nullable=True)
     model_name: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     model_version: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     commodity_name: Mapped[str] = mapped_column(String(80), index=True, nullable=False)

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:geocoding/geocoding.dart' as geocoding;
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
@@ -132,9 +131,13 @@ typedef FarmPlaceSearchFn = Future<LatLng?> Function(String query);
 
 Future<LatLng?> defaultPlaceSearch(String query) async {
   try {
-    final results = await geocoding.locationFromAddress(query);
+    final results = await ApiService.searchPlaces(query);
     if (results.isEmpty) return null;
-    return LatLng(results.first.latitude, results.first.longitude);
+    final place = results.first;
+    return LatLng(
+      (place['latitude'] as num).toDouble(),
+      (place['longitude'] as num).toDouble(),
+    );
   } catch (_) {
     return null;
   }
@@ -181,6 +184,7 @@ class FarmMapMeasurementResult {
 class FarmMapMeasurementScreen extends ConsumerStatefulWidget {
   final int? plotId;
   final String plotName;
+  final String locationLabel;
   final String soilType;
   final String waterSource;
   final List<LatLng>? initialVertices;
@@ -195,6 +199,7 @@ class FarmMapMeasurementScreen extends ConsumerStatefulWidget {
     super.key,
     this.plotId,
     this.plotName = 'Main Plot',
+    this.locationLabel = '',
     this.soilType = '',
     this.waterSource = '',
     this.initialVertices,
@@ -212,7 +217,8 @@ class FarmMapMeasurementScreen extends ConsumerStatefulWidget {
 }
 
 class _FarmMapMeasurementScreenState
-    extends ConsumerState<FarmMapMeasurementScreen> with WidgetsBindingObserver {
+    extends ConsumerState<FarmMapMeasurementScreen>
+    with WidgetsBindingObserver {
   final MapController _mapController = MapController();
   final TextEditingController _searchController = TextEditingController();
 
@@ -227,13 +233,14 @@ class _FarmMapMeasurementScreenState
   bool _farmerConfirmed = false;
 
   // Map viewport tracking
-  LatLng _currentCenter = const LatLng(10.7867, 76.6547); // Palakkad default fallback
+  LatLng _currentCenter =
+      const LatLng(10.7867, 76.6547); // Palakkad default fallback
   double _currentZoom = 17.5;
   LatLng? _currentDeviceLatLng;
   bool _isSearching = false;
+  bool _showSearchBar = false;
   bool _isValidatingServer = false;
   bool _isSaving = false;
-  bool _savedToBackend = false;
   bool _pendingSyncRetry = false;
 
   // Authoritative server measurement when validated online
@@ -275,16 +282,20 @@ class _FarmMapMeasurementScreenState
     if (widget.initialCenter != null) {
       _currentCenter = widget.initialCenter!;
     } else if (_vertices.isNotEmpty) {
-      _currentCenter = FarmGeometry.polygonCentroid(_vertices) ?? _vertices.first;
-    } else if (AppState.farmLatitude != 0.0 && AppState.farmLongitude != 0.0) {
-      _currentCenter = LatLng(AppState.farmLatitude, AppState.farmLongitude);
+      _currentCenter =
+          FarmGeometry.polygonCentroid(_vertices) ?? _vertices.first;
+    } else if (AppState.activeFarm.latitude != 0 && AppState.activeFarm.longitude != 0) {
+      _currentCenter = LatLng(AppState.activeFarm.latitude, AppState.activeFarm.longitude);
     } else if (AppState.latitude != 0.0 && AppState.longitude != 0.0) {
       _currentCenter = LatLng(AppState.latitude, AppState.longitude);
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadDraftIfAvailable();
-      _centerOnCurrentLocation(quiet: true);
+      if (widget.initialCenter == null && _vertices.isEmpty &&
+          AppState.activeFarm.latitude == 0) {
+        _centerOnCurrentLocation(quiet: true);
+      }
     });
   }
 
@@ -295,7 +306,8 @@ class _FarmMapMeasurementScreenState
         (state == AppLifecycleState.paused ||
             state == AppLifecycleState.inactive ||
             state == AppLifecycleState.detached)) {
-      _pauseGpsWalk(reason: L10n.get(
+      _pauseGpsWalk(
+          reason: L10n.get(
         'GPS walk paused because the app moved to the background. Tap Resume to continue.',
         'ആപ്പ് പശ്ചാത്തലത്തിലേക്ക് മാറിയതിനാൽ GPS നടത്തം താൽക്കാലികമായി നിർത്തി. തുടരാൻ പുനരാരംഭിക്കുക അമർത്തുക.',
       ));
@@ -338,8 +350,8 @@ class _FarmMapMeasurementScreenState
     }
     final minAcc = _acceptedAccuracies.reduce((a, b) => a < b ? a : b);
     final maxAcc = _acceptedAccuracies.reduce((a, b) => a > b ? a : b);
-    final meanAcc =
-        _acceptedAccuracies.reduce((a, b) => a + b) / _acceptedAccuracies.length;
+    final meanAcc = _acceptedAccuracies.reduce((a, b) => a + b) /
+        _acceptedAccuracies.length;
     return {
       'mean_accuracy_m': double.parse(meanAcc.toStringAsFixed(2)),
       'max_accuracy_m': double.parse(maxAcc.toStringAsFixed(2)),
@@ -353,7 +365,16 @@ class _FarmMapMeasurementScreenState
     };
   }
 
+  bool _edited = false;
+
   Future<void> _persistDraft({bool pendingSync = false}) async {
+    _edited = true;
+    if (mounted && (_recoverableDraft != null || (!pendingSync && _pendingSyncRetry))) {
+      setState(() {
+        _recoverableDraft = null;
+        _pendingSyncRetry = pendingSync;
+      });
+    }
     if (_vertices.isEmpty) {
       await FarmMapDraftService.deleteDraft(_draftKey);
       return;
@@ -366,7 +387,7 @@ class _FarmMapMeasurementScreenState
         soilType: widget.soilType,
         waterSource: widget.waterSource,
         measurementMethod: _methodCode(),
-        vertices: _vertices,
+        vertices: List.of(_vertices),
         isPolygonClosed: _isPolygonClosed,
         pendingSync: pendingSync,
         gpsAccuracyMetadata: _buildGpsMetadata(),
@@ -377,10 +398,9 @@ class _FarmMapMeasurementScreenState
 
   Future<void> _loadDraftIfAvailable() async {
     final draft = await FarmMapDraftService.loadDraft(_draftKey);
-    if (!mounted || draft == null || draft.vertices.isEmpty) return;
+    if (!mounted || draft == null || draft.vertices.isEmpty || _edited) return;
     setState(() {
       _recoverableDraft = draft;
-      if (draft.pendingSync) _pendingSyncRetry = true;
     });
   }
 
@@ -388,6 +408,7 @@ class _FarmMapMeasurementScreenState
     final draft = _recoverableDraft;
     if (draft == null) return;
     setState(() {
+      _errorMessage = null;
       _vertices = List<LatLng>.from(draft.vertices);
       _isPolygonClosed = draft.isPolygonClosed;
       _mode = draft.measurementMethod == 'GPS_WALK'
@@ -442,7 +463,8 @@ class _FarmMapMeasurementScreenState
 
     final pos = await widget.gpsGateway.getCurrentPosition();
     if (!mounted) return;
-    if (pos == null || !FarmGeometry.isValidCoordinate(pos.latitude, pos.longitude)) {
+    if (pos == null ||
+        !FarmGeometry.isValidCoordinate(pos.latitude, pos.longitude)) {
       setState(() {
         _gpsSignalLost = true;
         if (!quiet) {
@@ -461,7 +483,7 @@ class _FarmMapMeasurementScreenState
       _gpsSignalLost = false;
       _currentDeviceLatLng = latLng;
       _lastAccuracyM = pos.accuracyMetres;
-      if (_vertices.isEmpty && widget.initialVertices == null) {
+      if (_vertices.isEmpty && widget.initialVertices == null && (!quiet || widget.initialCenter == null)) {
         _currentCenter = latLng;
         _moveMapSafely(latLng, 18.0);
         _currentZoom = 18.0;
@@ -521,17 +543,20 @@ class _FarmMapMeasurementScreenState
   }
 
   void _onMapTap(LatLng point) {
-    if (!FarmGeometry.isValidCoordinate(point.latitude, point.longitude)) return;
+    if (!FarmGeometry.isValidCoordinate(point.latitude, point.longitude)) {
+      return;
+    }
 
-    if (_mode == FarmMappingMode.gpsWalk && _walkPhase == GpsWalkPhase.recording) {
+    if (_mode == FarmMappingMode.gpsWalk &&
+        _walkPhase == GpsWalkPhase.recording) {
       return;
     }
 
     setState(() {
       _errorMessage = null;
+      _statusBanner = null;
       _serverMeasurement = null;
       _farmerConfirmed = false;
-      _savedToBackend = false;
 
       if (_movingSelectedVertex &&
           _selectedVertexIndex != null &&
@@ -540,7 +565,8 @@ class _FarmMapMeasurementScreenState
         _movingSelectedVertex = false;
         _selectedVertexIndex = null;
       } else {
-        if (_mode == FarmMappingMode.manualMap || _walkPhase == GpsWalkPhase.reviewing) {
+        if (_mode == FarmMappingMode.manualMap ||
+            _walkPhase == GpsWalkPhase.reviewing) {
           if (_vertices.isNotEmpty &&
               FarmGeometry.distanceMetres(_vertices.last, point) < 0.25) {
             _errorMessage = L10n.get(
@@ -567,7 +593,6 @@ class _FarmMapMeasurementScreenState
       _movingSelectedVertex = false;
       _serverMeasurement = null;
       _farmerConfirmed = false;
-      _savedToBackend = false;
       _errorMessage = null;
       if (_vertices.length < 3) _isPolygonClosed = false;
     });
@@ -575,7 +600,8 @@ class _FarmMapMeasurementScreenState
   }
 
   void _deleteSelectedVertex() {
-    if (_selectedVertexIndex == null || _selectedVertexIndex! >= _vertices.length) {
+    if (_selectedVertexIndex == null ||
+        _selectedVertexIndex! >= _vertices.length) {
       return;
     }
     setState(() {
@@ -584,7 +610,6 @@ class _FarmMapMeasurementScreenState
       _movingSelectedVertex = false;
       _serverMeasurement = null;
       _farmerConfirmed = false;
-      _savedToBackend = false;
       _errorMessage = null;
       if (_vertices.length < 3) _isPolygonClosed = false;
     });
@@ -622,12 +647,13 @@ class _FarmMapMeasurementScreenState
     _cancelGpsStream();
     setState(() {
       _vertices = [];
+      _pendingSyncRetry = false;
+      _recoverableDraft = null;
       _isPolygonClosed = false;
       _selectedVertexIndex = null;
       _movingSelectedVertex = false;
       _serverMeasurement = null;
       _farmerConfirmed = false;
-      _savedToBackend = false;
       _walkPhase = GpsWalkPhase.idle;
       _acceptedAccuracies.clear();
       _distanceWalkedM = 0.0;
@@ -672,9 +698,9 @@ class _FarmMapMeasurementScreenState
 
     _gpsSub = widget.gpsGateway
         .positionStream(
-          distanceFilterMetres: 1,
-          intervalSeconds: widget.gpsFilterConfig.samplingIntervalSeconds,
-        )
+      distanceFilterMetres: 1,
+      intervalSeconds: widget.gpsFilterConfig.samplingIntervalSeconds,
+    )
         .listen(
       _handleGpsSample,
       onError: (_) {
@@ -688,6 +714,21 @@ class _FarmMapMeasurementScreenState
         });
       },
     );
+  }
+
+  Future<void> _openLocationSettings() async {
+    try {
+      final opened = await widget.gpsGateway.openAppSettings();
+      if (!opened && mounted) {
+        setState(() => _errorMessage =
+            'Could not open device settings. Enable location permission in Settings.');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _errorMessage =
+            'Could not open device settings. Enable location permission in Settings.');
+      }
+    }
   }
 
   void _pauseGpsWalk({String? reason}) {
@@ -798,10 +839,11 @@ class _FarmMapMeasurementScreenState
         .toList();
 
     try {
-      final serverRes = await ref.read(decisionServiceProvider).validatePlotBoundary(
-            vertices: payloadVerts,
-            measurementMethod: _methodCode(),
-          );
+      final serverRes =
+          await ref.read(decisionServiceProvider).validatePlotBoundary(
+                vertices: payloadVerts,
+                measurementMethod: _methodCode(),
+              );
       if (!mounted) return;
       setState(() {
         _isValidatingServer = false;
@@ -847,7 +889,7 @@ class _FarmMapMeasurementScreenState
     }
   }
 
-  Future<void> _confirmAndSave() async {
+  Future<void> _confirmAndSave({bool localOnly = false}) async {
     final localCheck = FarmGeometry.validateAndMeasure(_vertices);
     if (!localCheck.isValid) {
       setState(() => _errorMessage = localCheck.errorMessage);
@@ -865,21 +907,10 @@ class _FarmMapMeasurementScreenState
 
     final centroid = localCheck.centroid ?? _vertices.first;
     final gpsMeta = _buildGpsMetadata();
-    final geoJson = _serverMeasurement?.boundaryGeoJson ??
-        FarmGeometry.toGeoJsonPolygon(_vertices);
-    final areaSqM = _serverMeasurement?.areaSqM ?? localCheck.areaSqM;
-    final areaAcres = _serverMeasurement?.areaAcres ?? localCheck.areaAcres;
-    final areaCents = _serverMeasurement?.areaCents ?? localCheck.areaCents;
-    final areaHa = _serverMeasurement?.areaHa ?? localCheck.areaHa;
-    final perimeterM = _serverMeasurement?.perimeterM ?? localCheck.perimeterM;
-    final centroidLat = _serverMeasurement?.centroidLat ?? centroid.latitude;
-    final centroidLon = _serverMeasurement?.centroidLon ?? centroid.longitude;
-    final calcVer = _serverMeasurement?.calculationVersion ?? 'client-preview';
-
     Plot? persistedPlot;
     bool synced = false;
 
-    if (widget.saveDirectlyToBackend) {
+    if (widget.saveDirectlyToBackend && !localOnly) {
       setState(() {
         _isSaving = true;
         _errorMessage = null;
@@ -891,7 +922,8 @@ class _FarmMapMeasurementScreenState
               soilType: widget.soilType,
               waterSource: widget.waterSource,
               vertices: _vertices
-                  .map((v) => {'latitude': v.latitude, 'longitude': v.longitude})
+                  .map(
+                      (v) => {'latitude': v.latitude, 'longitude': v.longitude})
                   .toList(),
               measurementMethod: _methodCode(),
               measurementSource: _sourceCode(),
@@ -899,49 +931,45 @@ class _FarmMapMeasurementScreenState
               farmerConfirmed: true,
             );
         synced = true;
-        await FarmMapDraftService.deleteDraft(_draftKey);
-      } on ApiException catch (e) {
+      } catch (error) {
         if (!mounted) return;
-        setState(() => _isSaving = false);
-        if (e.isValidationError) {
-          setState(() => _errorMessage = e.message);
-          return;
-        }
-        await _persistDraft(pendingSync: true);
-        setState(() {
-          _pendingSyncRetry = true;
-          _errorMessage = L10n.get(
-            'Could not sync to server (${e.message}). Saved locally as pending retry.',
-            'സെർവറിലേക്ക് സംരക്ഷിക്കാൻ കഴിഞ്ഞില്ല; ഡ്രാഫ്റ്റ് ഫോണിൽ സൂക്ഷിച്ചിട്ടുണ്ട്.',
-          );
-        });
-        return;
-      } catch (e) {
-        if (!mounted) return;
-        await _persistDraft(pendingSync: true);
+        final rejected = error is ApiException &&
+            (error.statusCode ?? 0) >= 400 && (error.statusCode ?? 0) < 500;
         setState(() {
           _isSaving = false;
-          _pendingSyncRetry = true;
-          _errorMessage = L10n.get(
-            'Network error while saving boundary. Draft preserved locally.',
-            'നെറ്റ്‌വർക്ക് തടസ്സം. ഡ്രാഫ്റ്റ് ഫോണിൽ സൂക്ഷിച്ചിട്ടുണ്ട്.',
-          );
+          _pendingSyncRetry = !rejected;
+          _errorMessage = rejected ? error.message : null;
         });
         return;
       }
-    } else {
+      try {
+        await FarmMapDraftService.deleteDraft(_draftKey);
+      } catch (_) {
+        debugPrint('Could not clear saved map draft');
+      }
+    } else if (!localOnly) {
       await _persistDraft(pendingSync: false);
     }
 
     if (!mounted) return;
     setState(() {
       _isSaving = false;
-      _savedToBackend = synced;
+      _pendingSyncRetry = false;
     });
 
-    if (widget.saveDirectlyToBackend) {
-      if (!mounted) return;
-      await Navigator.push(
+    final geoJson = persistedPlot?.boundaryGeoJson ?? _serverMeasurement?.boundaryGeoJson ??
+        FarmGeometry.toGeoJsonPolygon(_vertices);
+    final areaSqM = persistedPlot?.areaSqM ?? _serverMeasurement?.areaSqM ?? localCheck.areaSqM;
+    final areaAcres = persistedPlot?.acreage ?? _serverMeasurement?.areaAcres ?? localCheck.areaAcres;
+    final areaCents = persistedPlot?.areaCents ?? _serverMeasurement?.areaCents ?? localCheck.areaCents;
+    final areaHa = persistedPlot?.areaHa ?? _serverMeasurement?.areaHa ?? localCheck.areaHa;
+    final perimeterM = persistedPlot?.perimeterM ?? _serverMeasurement?.perimeterM ?? localCheck.perimeterM;
+    final centroidLat = persistedPlot?.latitude ?? _serverMeasurement?.centroidLat ?? centroid.latitude;
+    final centroidLon = persistedPlot?.longitude ?? _serverMeasurement?.centroidLon ?? centroid.longitude;
+    final calcVer = persistedPlot?.calculationVersion ?? _serverMeasurement?.calculationVersion ?? 'client-preview';
+
+    if (widget.saveDirectlyToBackend && !localOnly) {
+      final analysisConfirmed = await Navigator.push<bool>(
         context,
         MaterialPageRoute(
           builder: (context) => PlotAutoAnalysisScreen(
@@ -957,50 +985,98 @@ class _FarmMapMeasurementScreenState
         ),
       );
       if (!mounted) return;
-      Navigator.pop(
-        context,
-        FarmMapMeasurementResult(
-          vertices: List<LatLng>.from(_vertices),
-          boundaryGeoJson: geoJson,
-          areaSqM: areaSqM,
-          areaAcres: areaAcres,
-          areaCents: areaCents,
-          areaHa: areaHa,
-          perimeterM: perimeterM,
-          centroidLat: centroidLat,
-          centroidLon: centroidLon,
-          measurementMethod: _methodCode(),
-          measurementSource: _sourceCode(),
-          gpsAccuracyMetadata: gpsMeta,
-          farmerConfirmed: true,
-          calculationVersion: calcVer,
-          savedPlot: persistedPlot,
-          savedToBackend: synced,
-        ),
+      // This map is also opened with Navigator.push during onboarding. Return
+      // the saved plot result to that caller; it owns the route transition.
+      if (analysisConfirmed != true) return;
+      final result = FarmMapMeasurementResult(
+        vertices: List<LatLng>.from(_vertices),
+        boundaryGeoJson: geoJson,
+        areaSqM: areaSqM,
+        areaAcres: areaAcres,
+        areaCents: areaCents,
+        areaHa: areaHa,
+        perimeterM: perimeterM,
+        centroidLat: centroidLat,
+        centroidLon: centroidLon,
+        measurementMethod: _methodCode(),
+        measurementSource: _sourceCode(),
+        gpsAccuracyMetadata: gpsMeta,
+        farmerConfirmed: true,
+        calculationVersion: calcVer,
+        savedPlot: persistedPlot,
+        savedToBackend: synced,
       );
+      if (Navigator.canPop(context)) {
+        Navigator.pop(context, result);
+      } else {
+        setState(
+            () => _statusBanner = 'Plot saved. You can go back when ready.');
+      }
     } else {
-      Navigator.pop(
-        context,
-        FarmMapMeasurementResult(
-          vertices: List<LatLng>.from(_vertices),
-          boundaryGeoJson: geoJson,
-          areaSqM: areaSqM,
-          areaAcres: areaAcres,
-          areaCents: areaCents,
-          areaHa: areaHa,
-          perimeterM: perimeterM,
-          centroidLat: centroidLat,
-          centroidLon: centroidLon,
-          measurementMethod: _methodCode(),
-          measurementSource: _sourceCode(),
-          gpsAccuracyMetadata: gpsMeta,
-          farmerConfirmed: true,
-          calculationVersion: calcVer,
-          savedPlot: persistedPlot,
-          savedToBackend: synced,
-        ),
+      final result = FarmMapMeasurementResult(
+        vertices: List<LatLng>.from(_vertices),
+        boundaryGeoJson: geoJson,
+        areaSqM: areaSqM,
+        areaAcres: areaAcres,
+        areaCents: areaCents,
+        areaHa: areaHa,
+        perimeterM: perimeterM,
+        centroidLat: centroidLat,
+        centroidLon: centroidLon,
+        measurementMethod: _methodCode(),
+        measurementSource: _sourceCode(),
+        gpsAccuracyMetadata: gpsMeta,
+        farmerConfirmed: true,
+        calculationVersion: calcVer,
+        savedPlot: persistedPlot,
+        savedToBackend: synced,
       );
+      if (Navigator.canPop(context)) {
+        Navigator.pop(context, result);
+      } else {
+        setState(() => _statusBanner =
+            'Boundary saved locally. You can go back when ready.');
+      }
     }
+  }
+
+  Future<void> _confirmBoundaryAndSave() async {
+    setState(() {
+      _farmerConfirmed = true;
+      _errorMessage = null;
+    });
+    if (widget.saveDirectlyToBackend) {
+      // The save endpoint validates the boundary and returns its measurements.
+      _cancelGpsStream();
+      final check = FarmGeometry.validateAndMeasure(_vertices);
+      if (!check.isValid) {
+        setState(() => _errorMessage = check.errorMessage);
+        return;
+      }
+      setState(() {
+        _isPolygonClosed = true;
+        _isSaving = true;
+        _statusBanner = null;
+        _recoverableDraft = null;
+        if (_mode == FarmMappingMode.gpsWalk) _walkPhase = GpsWalkPhase.reviewing;
+      });
+      try {
+        await _persistDraft(pendingSync: true);
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _isSaving = false;
+            _errorMessage = L10n.get('Cannot save on this phone. Check storage.',
+                'ഫോണിൽ സൂക്ഷിക്കാനായില്ല. സംഭരണ സ്ഥലം പരിശോധിക്കുക.');
+          });
+        }
+        return;
+      }
+    } else {
+      await _finishAndValidateBoundary();
+    }
+    if (!mounted || _errorMessage != null) return;
+    await _confirmAndSave();
   }
 
   @override
@@ -1010,8 +1086,8 @@ class _FarmMapMeasurementScreenState
     final displayCents = _serverMeasurement?.areaCents ?? preview.areaCents;
     final displayHa = _serverMeasurement?.areaHa ?? preview.areaHa;
     final displaySqM = _serverMeasurement?.areaSqM ?? preview.areaSqM;
-    final displayPerim = _serverMeasurement?.perimeterM ?? preview.perimeterM;
-    final hasArea = _vertices.length >= 3 && (preview.isValid || _serverMeasurement != null);
+    final displayPerimeterM =
+        _serverMeasurement?.perimeterM ?? preview.perimeterM;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FBF5),
@@ -1022,16 +1098,26 @@ class _FarmMapMeasurementScreenState
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              L10n.get('Map & Measure Plot', 'കൃഷിയിടം മാപ്പ് ചെയ്ത് അളക്കുക'),
-              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Colors.white),
+              L10n.get('Map plot', 'സ്ഥലം അളക്കുക'),
+              style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white),
             ),
             Text(
-              widget.plotName,
+              widget.locationLabel.isNotEmpty
+                  ? widget.locationLabel
+                  : widget.plotName,
               style: const TextStyle(fontSize: 12, color: Colors.white70),
             ),
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: L10n.get('Search location', 'സ്ഥലം തിരയുക'),
+            icon: const Icon(Icons.search),
+            onPressed: () => setState(() => _showSearchBar = !_showSearchBar),
+          ),
           IconButton(
             tooltip: _layerType == FarmMapLayerType.satellite
                 ? 'Switch to Standard Map'
@@ -1051,7 +1137,9 @@ class _FarmMapMeasurementScreenState
           ),
         ],
       ),
-      body: Column(
+      body: SafeArea(top: false, child: AbsorbPointer(
+        absorbing: _isSaving || _isValidatingServer,
+        child: Column(
         children: [
           // Top Mode Selector + Search Bar
           Container(
@@ -1067,7 +1155,7 @@ class _FarmMapMeasurementScreenState
                         selected: _mode == FarmMappingMode.manualMap,
                         selectedColor: Colors.green.shade100,
                         label: Text(
-                          L10n.get('Manual Satellite Mark', 'മാപ്പിൽ അടയാളപ്പെടുത്തുക'),
+                          L10n.get('Tap map', 'മാപ്പിൽ തൊടുക'),
                           overflow: TextOverflow.ellipsis,
                         ),
                         avatar: const Icon(Icons.touch_app, size: 18),
@@ -1088,7 +1176,7 @@ class _FarmMapMeasurementScreenState
                         selected: _mode == FarmMappingMode.gpsWalk,
                         selectedColor: Colors.green.shade100,
                         label: Text(
-                          L10n.get('GPS Boundary Walk', 'GPS നടന്ന് അളക്കുക'),
+                          L10n.get('GPS walk', 'നടന്ന് അളക്കുക'),
                           overflow: TextOverflow.ellipsis,
                         ),
                         avatar: const Icon(Icons.directions_walk, size: 18),
@@ -1104,56 +1192,61 @@ class _FarmMapMeasurementScreenState
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('farm_map_search_field'),
-                        controller: _searchController,
-                        textInputAction: TextInputAction.search,
-                        onSubmitted: (_) => _searchLocation(),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          hintText: L10n.get(
-                            'Search village, panchayat or town...',
-                            'വില്ലേജ് / പഞ്ചായത്ത് തിരയുക...',
+                if (_showSearchBar) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('farm_map_search_field'),
+                          controller: _searchController,
+                          textInputAction: TextInputAction.search,
+                          onSubmitted: (_) => _searchLocation(),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            hintText: L10n.get(
+                              'Search village, panchayat or town...',
+                              'വില്ലേജ് / പഞ്ചായത്ത് തിരയുക...',
+                            ),
+                            prefixIcon: const Icon(Icons.search, size: 20),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                                vertical: 8, horizontal: 10),
                           ),
-                          prefixIcon: const Icon(Icons.search, size: 20),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    ElevatedButton(
-                      onPressed: _isSearching ? null : _searchLocation,
-                      style: ElevatedButton.styleFrom(
-                        minimumSize: const Size(52, 40),
-                        backgroundColor: Colors.green.shade700,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        onPressed: _isSearching ? null : _searchLocation,
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(52, 40),
+                          backgroundColor: Colors.green.shade700,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        child: _isSearching
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
+                              )
+                            : Text(L10n.get('Go', 'പോകുക')),
                       ),
-                      child: _isSearching
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : Text(L10n.get('Go', 'പോകുക')),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
 
-          if (_recoverableDraft != null)
+          if (_recoverableDraft != null && !_edited)
             Material(
               color: Colors.amber.shade50,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: Row(
                   children: [
                     Icon(Icons.restore, color: Colors.amber.shade900, size: 18),
@@ -1164,7 +1257,8 @@ class _FarmMapMeasurementScreenState
                           'Unfinished draft found (${_recoverableDraft!.vertices.length} points).',
                           'പൂർത്തിയാക്കാത്ത ഡ്രാഫ്റ്റ് ഉണ്ട് (${_recoverableDraft!.vertices.length} പോയിന്റുകൾ).',
                         ),
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w600),
                       ),
                     ),
                     TextButton(
@@ -1210,12 +1304,15 @@ class _FarmMapMeasurementScreenState
                         polygons: [
                           Polygon(
                             points: _vertices,
-                            color: FarmGeometry.hasSelfIntersection(_vertices)
+                            color: !preview.isValid
                                 ? Colors.red.withValues(alpha: 0.22)
                                 : Colors.green.withValues(alpha: 0.26),
-                            borderColor: FarmGeometry.hasSelfIntersection(_vertices)
-                                ? Colors.red.shade700
-                                : (_isPolygonClosed ? Colors.green.shade800 : Colors.amber.shade700),
+                            borderColor:
+                                !preview.isValid
+                                    ? Colors.red.shade700
+                                    : (_isPolygonClosed
+                                        ? Colors.green.shade800
+                                        : Colors.amber.shade700),
                             borderStrokeWidth: 3.0,
                           ),
                         ],
@@ -1243,7 +1340,8 @@ class _FarmMapMeasurementScreenState
                               decoration: BoxDecoration(
                                 color: Colors.blue.shade600,
                                 shape: BoxShape.circle,
-                                border: Border.all(color: Colors.white, width: 2.5),
+                                border:
+                                    Border.all(color: Colors.white, width: 2.5),
                               ),
                             ),
                           ),
@@ -1266,7 +1364,8 @@ class _FarmMapMeasurementScreenState
                                       ? Colors.orange.shade800
                                       : Colors.green.shade700,
                                   shape: BoxShape.circle,
-                                  border: Border.all(color: Colors.white, width: 2),
+                                  border:
+                                      Border.all(color: Colors.white, width: 2),
                                 ),
                                 child: Text(
                                   '${i + 1}',
@@ -1322,29 +1421,66 @@ class _FarmMapMeasurementScreenState
                   ),
                 ),
 
-                // Top-left status badge (Local Draft vs Saved, Layer label)
+                // Reference workflow instruction overlay.
+                if (!_pendingSyncRetry && !_isSaving && _mode == FarmMappingMode.manualMap && _vertices.length < 3)
                 Positioned(
                   left: 10,
+                  right: 64,
                   top: 10,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
                       color: Colors.black.withValues(alpha: 0.72),
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Text(
-                      _savedToBackend
-                          ? L10n.get('Saved • ${_vertices.length} pts', 'സംരക്ഷിച്ചു • ${_vertices.length}')
-                          : L10n.get(
-                              'Local Draft • ${_vertices.length} pts',
-                              'ഡ്രാഫ്റ്റ് • ${_vertices.length} പോയിന്റ്',
-                            ),
-                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
+                      _statusBanner ??
+                          L10n.get(
+                            'Tap each corner of your plot on the satellite map.',
+                            'സാറ്റലൈറ്റ് മാപ്പിൽ നിങ്ങളുടെ കൃഷിയിടത്തിന്റെ ഓരോ മൂലയും ടാപ്പ് ചെയ്യുക.',
+                          ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600),
                     ),
                   ),
                 ),
-
-                // Selected vertex edit bar
+                if (_gpsBannerMessage != null ||
+                    _walkPhase == GpsWalkPhase.recording)
+                  Positioned(
+                    left: 10,
+                    right: 64,
+                    top: 62,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: _poorAccuracyWarning
+                            ? const Color(0xFFE68A00).withValues(alpha: 0.92)
+                            : Colors.white.withValues(alpha: 0.94),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        _walkPhase == GpsWalkPhase.recording
+                            ? '${_gpsBannerMessage ?? L10n.get('GPS boundary recording', 'GPS അതിർത്തി രേഖപ്പെടുത്തുന്നു')} · ${_vertices.length} pts · ${_distanceWalkedM.toStringAsFixed(0)} m'
+                            : _gpsBannerMessage!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: _poorAccuracyWarning
+                              ? Colors.white
+                              : Colors.black87,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+// Selected vertex edit bar
                 if (_selectedVertexIndex != null)
                   Positioned(
                     left: 10,
@@ -1352,9 +1488,11 @@ class _FarmMapMeasurementScreenState
                     bottom: 28,
                     child: Card(
                       color: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
                         child: Row(
                           children: [
                             Expanded(
@@ -1362,11 +1500,13 @@ class _FarmMapMeasurementScreenState
                                 _movingSelectedVertex
                                     ? 'Tap new position on map for Corner #${_selectedVertexIndex! + 1}'
                                     : 'Corner #${_selectedVertexIndex! + 1} selected',
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                style: const TextStyle(
+                                    fontSize: 12, fontWeight: FontWeight.w600),
                               ),
                             ),
                             TextButton(
-                              onPressed: () => setState(() => _movingSelectedVertex = true),
+                              onPressed: () =>
+                                  setState(() => _movingSelectedVertex = true),
                               child: Text(L10n.get('Move', 'നീക്കുക')),
                             ),
                             TextButton(
@@ -1387,11 +1527,13 @@ class _FarmMapMeasurementScreenState
                   left: 8,
                   bottom: 6,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     color: Colors.white.withValues(alpha: 0.8),
                     child: Text(
                       MapTileConfig.attributionFor(_layerType),
-                      style: const TextStyle(fontSize: 9, color: Colors.black87),
+                      style:
+                          const TextStyle(fontSize: 9, color: Colors.black87),
                     ),
                   ),
                 ),
@@ -1399,372 +1541,229 @@ class _FarmMapMeasurementScreenState
             ),
           ),
 
-          // Lower Control + Measurement Review Panel
+          // Reference area tiles and plot confirmation action sheet.
           Expanded(
-            flex: 4,
+            flex: 3,
             child: SingleChildScrollView(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (_mode == FarmMappingMode.gpsWalk) _buildGpsWalkControls(),
-                  if (_mode == FarmMappingMode.manualMap) _buildManualMapControls(),
-
-                  if (_errorMessage != null) ...[
-                    const SizedBox(height: 8),
+                  if (_vertices.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        _isSaving
+                            ? L10n.get('Saving plot…', 'സ്ഥലം സേവ് ചെയ്യുന്നു…')
+                            : _pendingSyncRetry
+                                ? L10n.get('Saved on this phone. Retry sync when online.',
+                                    'ഫോണിൽ സൂക്ഷിച്ചു. ഇന്റർനെറ്റ് ലഭിക്കുമ്പോൾ വീണ്ടും ശ്രമിക്കുക.')
+                                : L10n.get('Local Draft • ${_vertices.length} pts',
+                                    'അടയാളപ്പെടുത്തിയ പോയിന്റുകൾ · ${_vertices.length}'),
+                        key: const Key('boundary_point_count'),
+                        style: TextStyle(
+                          color: Colors.grey.shade700,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  if (_errorMessage != null && !_pendingSyncRetry) ...[
+                    const SizedBox(height: 6),
                     Container(
-                      padding: const EdgeInsets.all(10),
+                      padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
                         color: Colors.red.shade50,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(color: Colors.red.shade300),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _errorMessage!,
-                            style: TextStyle(color: Colors.red.shade900, fontSize: 12, fontWeight: FontWeight.w600),
-                          ),
-                          if (_permissionIssue == FarmLocationPermissionState.deniedForever)
-                            TextButton(
-                              onPressed: widget.gpsGateway.openAppSettings,
-                              child: Text(L10n.get('Open App Settings', 'ആപ്പ് ക്രമീകരണങ്ങൾ തുറക്കുക')),
-                            ),
-                        ],
-                      ),
+                      child: Text(_errorMessage!,
+                          style: TextStyle(
+                              color: Colors.red.shade900,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600)),
                     ),
-                  ],
-
-                  if (_statusBanner != null) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: Colors.green.shade50,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.green.shade300),
-                      ),
-                      child: Text(
-                        _statusBanner!,
-                        style: TextStyle(color: Colors.green.shade900, fontSize: 12, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-
-                  if (hasArea) ...[
-                    const SizedBox(height: 10),
-                    _buildMeasurementSummaryCard(
-                      acres: displayAcres,
-                      cents: displayCents,
-                      ha: displayHa,
-                      sqM: displaySqM,
-                      perimeterM: displayPerim,
-                    ),
-                    const SizedBox(height: 8),
-                    CheckboxListTile(
-                      key: const Key('confirm_boundary_checkbox'),
-                      value: _farmerConfirmed,
-                      contentPadding: EdgeInsets.zero,
-                      activeColor: Colors.green.shade700,
-                      title: Text(
-                        L10n.get(
-                          'I confirm this boundary accurately marks my farmland plot.',
-                          'ഈ അതിർത്തി എന്റെ കൃഷിയിടത്തെ കൃത്യമായി കാണിക്കുന്നു എന്ന് ഞാൻ സ്ഥിരീകരിക്കുന്നു.',
+                    if (_permissionIssue ==
+                        FarmLocationPermissionState.deniedForever)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: _openLocationSettings,
+                          icon: const Icon(Icons.settings_outlined),
+                          label: const Text('Open App Settings'),
                         ),
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                       ),
-                      onChanged: (val) => setState(() => _farmerConfirmed = val ?? false),
-                    ),
-                    ElevatedButton.icon(
-                      key: const Key('save_confirm_plot_btn'),
-                      onPressed: _isSaving ? null : _confirmAndSave,
-                      icon: _isSaving
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                            )
-                          : const Icon(Icons.check_circle_outline),
-                      label: Text(
-                        _pendingSyncRetry
-                            ? L10n.get('Retry & Save Plot', 'വീണ്ടും ശ്രമിക്കൂ & സംരക്ഷിക്കുക')
-                            : L10n.get('Save & Confirm Area', 'അളവ് സ്ഥിരീകരിച്ച് സംരക്ഷിക്കുക'),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.green.shade800,
-                        minimumSize: const Size(double.infinity, 48),
-                      ),
-                    ),
                   ],
+                  _buildReferenceAreaTiles(
+                    acres: displayAcres,
+                    cents: displayCents,
+                    ha: displayHa,
+                    sqm: displaySqM,
+                    perimeterM: displayPerimeterM,
+                  ),
+                  const SizedBox(height: 7),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        key: const Key('undo_point_btn'),
+                        onPressed: _vertices.isEmpty ? null : _undoLastPoint,
+                        icon: const Icon(Icons.undo, size: 17),
+                        label: Text(L10n.get('Undo', 'തിരുത്തുക')),
+                        style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 44)),
+                      ),
+                      const SizedBox(width: 6),
+                      OutlinedButton(
+                        key: const Key('clear_boundary_btn'),
+                        onPressed:
+                            _vertices.isEmpty ? null : _confirmAndClearBoundary,
+                        style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                            padding: EdgeInsets.zero),
+                        child: const Icon(Icons.delete_outline, size: 18),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          key: const Key('finish_calculate_btn'),
+                          onPressed: _vertices.length < 3 ||
+                                  _isSaving ||
+                                  _isValidatingServer
+                              ? null
+                              : _confirmBoundaryAndSave,
+                          icon: (_isSaving || _isValidatingServer)
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2, color: Colors.white))
+                              : const Icon(Icons.check, size: 18),
+                          label: Text(_pendingSyncRetry
+                              ? L10n.get(
+                                  'Retry sync', 'വീണ്ടും ശ്രമിക്കുക')
+                              : _vertices.length < 3
+                                  ? L10n.get('Mark 3 corners', '3 മൂലകൾ വേണം')
+                                  : L10n.get('Save plot', 'സേവ് ചെയ്യുക')),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.green.shade800,
+                            disabledBackgroundColor: Colors.grey.shade300,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 44),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_pendingSyncRetry && widget.saveDirectlyToBackend && widget.plotId == null)
+                    TextButton(
+                      onPressed: () {
+                        _farmerConfirmed = true;
+                        _confirmAndSave(localOnly: true);
+                      },
+                      child: Text(L10n.get('Continue with draft', 'ഡ്രാഫ്റ്റുമായി തുടരുക')),
+                    ),
+                  const SizedBox(height: 4),
+                  Text(
+                    L10n.get(
+                      'Note: Farmer-mapped boundaries are for farm planning only and do not constitute an official revenue survey record.',
+                      'കർഷകർ അടയാളപ്പെടുത്തുന്ന അതിർത്തികൾ കൃഷി ആസൂത്രണത്തിനുള്ളതാണ്; ഔദ്യോഗിക ഭൂസർവേ രേഖയല്ല.',
+                    ),
+                    style: TextStyle(
+                        fontSize: 10,
+                        color: Colors.grey.shade600,
+                        height: 1.15),
+                  ),
                 ],
               ),
             ),
           ),
         ],
-      ),
+      ))),
     );
   }
 
-  Widget _buildManualMapControls() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          L10n.get(
-            'Tap each corner of your farm on the satellite map. Tap a marker number to move or delete it.',
-            'സാറ്റലൈറ്റ് മാപ്പിൽ കൃഷിയിടത്തിന്റെ ഓരോ മൂലയും ടാപ്പ് ചെയ്യുക.',
-          ),
-          style: TextStyle(fontSize: 12, color: Colors.grey.shade800),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            OutlinedButton.icon(
-              key: const Key('undo_point_btn'),
-              onPressed: _vertices.isEmpty ? null : _undoLastPoint,
-              icon: const Icon(Icons.undo, size: 18),
-              label: Text(L10n.get('Undo', 'തിരുത്തുക')),
-            ),
-            OutlinedButton.icon(
-              key: const Key('clear_boundary_btn'),
-              onPressed: _vertices.isEmpty ? null : _confirmAndClearBoundary,
-              icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-              label: Text(L10n.get('Clear', 'മായ്ക്കുക')),
-            ),
-            ElevatedButton.icon(
-              key: const Key('finish_calculate_btn'),
-              onPressed: (_vertices.length < 3 || _isValidatingServer)
-                  ? null
-                  : _finishAndValidateBoundary,
-              style: ElevatedButton.styleFrom(
-                minimumSize: const Size(150, 40),
-                backgroundColor: Colors.green.shade700,
-              ),
-              icon: _isValidatingServer
-                  ? const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Icon(Icons.straighten, size: 18),
-              label: Text(L10n.get('Calculate Area', 'വിസ്തീർണ്ണം കാണുക')),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildGpsWalkControls() {
-    final accText = _lastAccuracyM != null
-        ? '±${_lastAccuracyM!.toStringAsFixed(1)} m'
-        : L10n.get('Waiting', 'കാത്തിരിക്കുന്നു');
-    final accColor = _gpsSignalLost
-        ? Colors.red.shade700
-        : (_poorAccuracyWarning ? Colors.orange.shade800 : Colors.green.shade700);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Colors.green.shade200),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'GPS Accuracy: $accText',
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: accColor),
-                  ),
-                  Text(
-                    'Walked: ${_distanceWalkedM.toStringAsFixed(1)} m • ${_vertices.length} pts',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                _gpsBannerMessage ??
-                    L10n.get(
-                      'Stand at a plot corner and press Start Walk, then walk along the boundary.',
-                      'കൃഷിയിടത്തിന്റെ ഒരു മൂലയിൽ നിന്ന് "നടത്തം തുടങ്ങുക" അമർത്തി അതിർത്തിയിലൂടെ നടക്കുക.',
-                    ),
-                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade800),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            if (_walkPhase == GpsWalkPhase.idle || _walkPhase == GpsWalkPhase.reviewing)
-              ElevatedButton.icon(
-                key: const Key('gps_start_walk_btn'),
-                onPressed: _startGpsWalk,
-                style: ElevatedButton.styleFrom(
-                  minimumSize: const Size(140, 40),
-                  backgroundColor: Colors.green.shade700,
-                ),
-                icon: const Icon(Icons.play_arrow, size: 18),
-                label: Text(L10n.get('Start Walk', 'നടത്തം തുടങ്ങുക')),
-              ),
-            if (_walkPhase == GpsWalkPhase.recording)
-              OutlinedButton.icon(
-                key: const Key('gps_pause_walk_btn'),
-                onPressed: () => _pauseGpsWalk(),
-                icon: const Icon(Icons.pause, size: 18),
-                label: Text(L10n.get('Pause', 'നിർത്തുക')),
-              ),
-            if (_walkPhase == GpsWalkPhase.paused)
-              ElevatedButton.icon(
-                key: const Key('gps_resume_walk_btn'),
-                onPressed: _resumeGpsWalk,
-                style: ElevatedButton.styleFrom(
-                  minimumSize: const Size(120, 40),
-                  backgroundColor: Colors.green.shade700,
-                ),
-                icon: const Icon(Icons.play_arrow, size: 18),
-                label: Text(L10n.get('Resume', 'തുടരുക')),
-              ),
-            if (_walkPhase == GpsWalkPhase.recording || _walkPhase == GpsWalkPhase.paused)
-              ElevatedButton.icon(
-                key: const Key('gps_stop_walk_btn'),
-                onPressed: _stopGpsWalkForReview,
-                style: ElevatedButton.styleFrom(
-                  minimumSize: const Size(130, 40),
-                  backgroundColor: Colors.orange.shade800,
-                ),
-                icon: const Icon(Icons.stop, size: 18),
-                label: Text(L10n.get('Stop & Review', 'അവസാനിപ്പിക്കുക')),
-              ),
-            if (_vertices.length >= 3 && _walkPhase != GpsWalkPhase.recording)
-              ElevatedButton.icon(
-                key: const Key('gps_calculate_area_btn'),
-                onPressed: _isValidatingServer ? null : _finishAndValidateBoundary,
-                style: ElevatedButton.styleFrom(
-                  minimumSize: const Size(140, 40),
-                  backgroundColor: Colors.green.shade800,
-                ),
-                icon: const Icon(Icons.straighten, size: 18),
-                label: Text(L10n.get('Calculate Area', 'വിസ്തീർണ്ണം കാണുക')),
-              ),
-            OutlinedButton.icon(
-              onPressed: _vertices.isEmpty ? null : _undoLastPoint,
-              icon: const Icon(Icons.undo, size: 18),
-              label: Text(L10n.get('Undo', 'തിരുത്തുക')),
-            ),
-            OutlinedButton.icon(
-              onPressed: _vertices.isEmpty ? null : _confirmAndClearBoundary,
-              icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-              label: Text(L10n.get('Clear', 'മായ്ക്കുക')),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildMeasurementSummaryCard({
+  Widget _buildReferenceAreaTiles({
     required double acres,
     required double cents,
     required double ha,
-    required double sqM,
+    required double sqm,
     required double perimeterM,
   }) {
-    final isGps = _mode == FarmMappingMode.gpsWalk;
-    final meta = _buildGpsMetadata();
-    final meanAcc = meta?['mean_accuracy_m'];
+    Widget measure(String key, String value, String unit) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(value, key: Key(key), style: const TextStyle(
+          fontWeight: FontWeight.bold, color: Color(0xff165730))),
+        const SizedBox(width: 4),
+        Text(unit),
+      ],
+    );
+    return Wrap(spacing: 14, runSpacing: 6, children: [
+      measure('area_acres_value', acres.toStringAsFixed(3), L10n.get('acres','ഏക്കർ')),
+      measure('area_cents_value', cents.toStringAsFixed(1), L10n.get('cents','സെന്റ്')),
+      measure('area_ha_value', ha.toStringAsFixed(4), 'ha'),
+      measure('area_sqm_value', sqm.toStringAsFixed(1), 'm²'),
+      measure('perimeter_m_value', perimeterM.toStringAsFixed(1), L10n.get('m around','മീ ചുറ്റളവ്')),
+    ]);
+  }
 
-    return Card(
-      color: Colors.white,
-      elevation: 1,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: Colors.green.shade200),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  L10n.get('Measured Plot Area', 'അളന്ന കൃഷിയിട വിസ്തീർണ്ണം'),
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.green.shade900),
-                ),
-                Chip(
-                  visualDensity: VisualDensity.compact,
-                  backgroundColor: isGps ? Colors.orange.shade50 : Colors.green.shade50,
-                  label: Text(
-                    isGps
-                        ? (meanAcc != null
-                            ? 'GPS Walk (±$meanAcc m approx.)'
-                            : 'GPS Walk (Approximate)')
-                        : 'Manual Satellite Map',
-                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              children: [
-                _UnitTile(
-                  key: const Key('area_acres_value'),
-                  label: L10n.get('Acres (ഏക്കർ)', 'ഏക്കർ'),
-                  value: acres.toStringAsFixed(3),
-                  highlight: true,
-                ),
-                _UnitTile(
-                  key: const Key('area_cents_value'),
-                  label: L10n.get('Cents (സെന്റ്)', 'സെന്റ്'),
-                  value: cents.toStringAsFixed(1),
-                  highlight: true,
-                ),
-                _UnitTile(
-                  key: const Key('area_ha_value'),
-                  label: L10n.get('Hectares (ഹെക്ടർ)', 'ഹെക്ടർ'),
-                  value: ha.toStringAsFixed(4),
-                ),
-                _UnitTile(
-                  key: const Key('area_sqm_value'),
-                  label: L10n.get('Sq. Metres (ച.മീ)', 'ച.മീ'),
-                  value: sqM.toStringAsFixed(1),
-                ),
-                _UnitTile(
-                  key: const Key('perimeter_m_value'),
-                  label: L10n.get('Perimeter (ചുറ്റളവ്)', 'ചുറ്റളവ്'),
-                  value: '${perimeterM.toStringAsFixed(1)} m',
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              L10n.get(
-                'Note: Farmer-mapped boundaries are for farm planning only and do not constitute an official revenue survey record.',
-                'കുറിപ്പ്: ഇത് കൃഷി ആസൂത്രണത്തിന് മാത്രമുള്ളതാണ്; ഔദ്യോഗിക സർവേ രേഖയല്ല.',
+  Widget _buildGpsWalkControls() {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        if (_walkPhase != GpsWalkPhase.recording)
+          ElevatedButton.icon(
+            key: const Key('gps_start_walk_btn'),
+            onPressed: _startGpsWalk,
+            icon: Icon(_walkPhase == GpsWalkPhase.paused
+                ? Icons.play_arrow
+                : Icons.directions_walk),
+            label: Text(_walkPhase == GpsWalkPhase.paused
+                ? L10n.get('Resume', 'തുടരുക')
+                : L10n.get('Start Walk', 'നടത്തം തുടങ്ങുക')),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.green.shade700),
+          ),
+        if (_walkPhase == GpsWalkPhase.recording) ...[
+          OutlinedButton.icon(
+            key: const Key('gps_pause_walk_btn'),
+            onPressed: _pauseGpsWalk,
+            icon: const Icon(Icons.pause),
+            label: Text(L10n.get('Pause', 'നിർത്തുക')),
+          ),
+          ElevatedButton.icon(
+            key: const Key('gps_stop_walk_btn'),
+            onPressed: _stopGpsWalkForReview,
+            icon: const Icon(Icons.stop),
+            label: Text(L10n.get('Stop & Review', 'നിർത്തി പരിശോധിക്കുക')),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.orange.shade800),
+          ),
+        ],
+        if (_walkPhase == GpsWalkPhase.paused)
+          OutlinedButton.icon(
+            key: const Key('gps_resume_walk_btn'),
+            onPressed: _resumeGpsWalk,
+            icon: const Icon(Icons.play_arrow),
+            label: Text(L10n.get('Resume', 'തുടരുക')),
+          ),
+        if (_lastAccuracyM != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+            child: Text(
+              'GPS accuracy: ${_lastAccuracyM!.toStringAsFixed(1)} m',
+              style: TextStyle(
+                fontSize: 12,
+                color: _gpsSignalLost
+                    ? Colors.red.shade700
+                    : Colors.green.shade800,
+                fontWeight: FontWeight.w600,
               ),
-              style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
             ),
-          ],
-        ),
-      ),
+          ),
+      ],
     );
   }
 }
@@ -1791,48 +1790,6 @@ class _MapControlButton extends StatelessWidget {
         tooltip: tooltip,
         icon: Icon(icon, color: Colors.green.shade800, size: 20),
         onPressed: onTap,
-      ),
-    );
-  }
-}
-
-class _UnitTile extends StatelessWidget {
-  final String label;
-  final String value;
-  final bool highlight;
-
-  const _UnitTile({
-    super.key,
-    required this.label,
-    required this.value,
-    this.highlight = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: highlight ? const Color(0xFFF1F8F1) : Colors.grey.shade50,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: highlight ? Colors.green.shade300 : Colors.grey.shade300,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: highlight ? 16 : 14,
-              fontWeight: FontWeight.bold,
-              color: highlight ? Colors.green.shade900 : Colors.black87,
-            ),
-          ),
-        ],
       ),
     );
   }

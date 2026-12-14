@@ -1,0 +1,161 @@
+"""Bounded concurrent provider lookups and pre-ranking evidence checks."""
+import asyncio
+from datetime import datetime, timezone
+import math
+from time import monotonic
+
+import httpx
+
+from app.core.config import settings
+from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
+
+from app.intelligence.ingestion.soil_ingestor import SOILGRIDS_URL, soil_ingestor
+from app.intelligence.processing.evidence import today_ist
+from app.intelligence.processing.validator import validate_market_record
+from app.services.agmarknet_fetcher import AgmarknetFetcher
+from app.services.agricultural_data_service import agricultural_data_service
+from app.services.retail_fuel import regional_rates
+
+_cache = {}
+_inflight = {}
+
+
+async def cached(key, ttl, fetch):
+    cached_entry = _cache.get(key)
+    if cached_entry and cached_entry[0] > monotonic():
+        return cached_entry[1]
+    flight = (asyncio.get_running_loop(), key)
+    if flight in _inflight:
+        return await asyncio.shield(_inflight[flight])
+
+    async def load():
+        try:
+            result = await asyncio.wait_for(fetch(), timeout=8)
+        except (httpx.HTTPError, asyncio.TimeoutError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+            result = None
+        finally:
+            _inflight.pop(flight, None)
+        if len(_cache) >= 512:
+            _cache.pop(next(iter(_cache)))
+        valid = result and (not isinstance(result, dict) or result.get("status") != "UNAVAILABLE")
+        _cache[key] = (monotonic() + (ttl if valid else 30), result)
+        return result
+
+    _inflight[flight] = asyncio.create_task(load())
+    return await asyncio.shield(_inflight[flight])
+
+
+async def _json(url, params):
+    async with httpx.AsyncClient(timeout=4) as client:
+        for attempt in range(2):
+            try:
+                res = await client.get(url, params=params)
+                res.raise_for_status()
+                return res.json()
+            except (httpx.HTTPError, ValueError):
+                if attempt:
+                    raise
+                await asyncio.sleep(0.2)
+
+
+async def _soil(lat, lon):
+    raw = await _json(SOILGRIDS_URL, {"lat": lat, "lon": lon, "depth": "0-5cm", "value": "mean",
+                                      "property": ["phh2o", "clay", "soc", "sand"]})
+    parsed = soil_ingestor.adapter.parse_record(raw, datetime.now(timezone.utc))
+    return {k: parsed.get(k) for k in ("ph_level", "clay_percent", "organic_carbon_percent", "soil_texture")}
+
+
+async def _weather(lat, lon):
+    raw = await _json(settings.OPEN_METEO_FORECAST_URL, {
+        "latitude": lat, "longitude": lon, "timezone": "Asia/Kolkata", "forecast_days": 1,
+        "current": "temperature_2m,soil_moisture_0_to_1cm", "daily": "et0_fao_evapotranspiration",
+    })
+    current = raw["current"]
+    if raw["daily"]["time"][0] != today_ist().isoformat():
+        return None
+    return dict(temperature_c=current.get("temperature_2m"), topsoil_m3_m3=current.get("soil_moisture_0_to_1cm"),
+                et0_mm=raw["daily"]["et0_fao_evapotranspiration"][0], time=current["time"])
+
+
+async def _rain(lat, lon):
+    raw = await _json("https://power.larc.nasa.gov/api/temporal/climatology/point", {
+        "latitude": lat, "longitude": lon, "parameters": "PRECTOTCORR", "community": "AG", "format": "JSON",
+    })
+    daily = raw["properties"]["parameter"]["PRECTOTCORR"]["ANN"]
+    if raw["parameters"]["PRECTOTCORR"]["units"] != "mm/day" or not _valid(daily, 0, 100):
+        return None
+    return {"annual_rainfall_mm": round(daily * 365.25, 1)}
+
+
+def _prices(state, district):
+    items = AgmarknetFetcher(timeout_seconds=4, max_retries=2).fetch_live_mandi_prices(
+        state=state, district=district, allow_archive_fallback=False)
+    found = set()
+    for item in items:
+        row = validate_market_record(item, today=today_ist()).normalized
+        if (row and row["validation_status"] == "VALID" and row["is_live"]
+                and row["observation_date"] == today_ist() and row["district"].casefold() == district.casefold()
+                and row["state"].casefold() == state.casefold()):
+            found.add(row["commodity_name"].casefold())
+    return sorted(found)
+
+
+def _valid(value, low, high):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and low <= value <= high
+
+
+def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, state, day):
+    """A missing measurement cannot become a default and authorize a crop."""
+    soil, weather, nasa, fuel = soil or {}, weather or {}, nasa or {}, fuel or {}
+    season = "KHARIF" if 6 <= day.month <= 9 else "ZAID" if 3 <= day.month <= 5 else "RABI"
+    checks = {
+        "soil_ph": _valid(soil.get("ph_level"), 0, 14),
+        "clay": _valid(soil.get("clay_percent"), 0, 100),
+        "organic_carbon": _valid(soil.get("organic_carbon_percent"), 0, 100),
+        "temperature": _valid(weather.get("temperature_c"), -60, 65),
+        "moisture": _valid(weather.get("topsoil_m3_m3"), 0, 1),
+        "et0": _valid(weather.get("et0_mm"), 0, 50),
+        "rainfall": _valid(nasa.get("annual_rainfall_mm"), 0, 36525),
+        "diesel": fuel.get("effective_date") == day.isoformat() and _valid(fuel.get("diesel_rate_per_liter"), 1, 1000),
+        "omc_source": fuel.get("official") is True,
+        "agmarknet": bool(market),
+    }
+    missing = [k for k, ok in checks.items() if not ok]
+    eligible, excluded = [], {}
+    for crop in agricultural_data_service.list_supported_crops():
+        windows = KAU_ICAR_SUPPLEMENTAL_METADATA.get(crop.crop_id, {}).get("seasons", [])
+        compatible = {"KHARIF": {"KHARIF", "VIRIPPU"}, "RABI": {"RABI", "MUNDAKAN"},
+                      "ZAID": {"ZAID", "SUMMER", "PUNCHA"}}[season]
+        if not any(w.season_name in compatible and day.month in (w.planting_months or ())
+                   and w.region.casefold() == state.casefold() for w in windows):
+            excluded[crop.crop_id] = "sowing_window"
+        elif checks["soil_ph"] and not crop.ph_tolerable[0] <= soil["ph_level"] <= crop.ph_tolerable[1]:
+            excluded[crop.crop_id] = "soil_ph"
+        elif checks["temperature"] and not crop.temp_tolerable_c[0] <= weather["temperature_c"] <= crop.temp_tolerable_c[1]:
+            excluded[crop.crop_id] = "temperature"
+        elif not ({agricultural_data_service.get_crop_profile(c).canonical_market_name.casefold() for c in market or [] if agricultural_data_service.get_crop_profile(c)} & {crop.crop_name.casefold(), crop.canonical_market_name.casefold()}):
+            excluded[crop.crop_id] = "agmarknet"
+        elif not missing:
+            eligible.append(crop.crop_id)
+    return dict(season=season, missing=missing, eligible=eligible, excluded=excluded,
+                soilgrids=soil, open_meteo=weather, nasa_power=nasa, fuel=fuel, agmarknet=market or [])
+
+
+async def collect_telemetry(latitude, longitude, state, district, official_fuel=None):
+    day = today_ist()
+    if latitude is None or longitude is None or not state or not district or settings.ENVIRONMENT in ("test", "testing"):
+        return build_energy_coupled_knowledge_base(soil=None, weather=None, nasa=None, fuel=official_fuel,
+                                                   market=[], state=state or "", day=day)
+    point = (round(latitude, 4), round(longitude, 4))
+    region = (state, district, day)
+    results = await asyncio.gather(
+        cached(("soil", point), 86400, lambda: _soil(*point)),
+        cached(("weather", day, point), 900, lambda: _weather(*point)),
+        cached(("rain", point), 86400, lambda: _rain(*point)),
+        cached(("fuel", region), 900, lambda: regional_rates(district, state)),
+        cached(("market", region), 900, lambda: asyncio.to_thread(_prices, state, district)),
+        return_exceptions=True,
+    )
+    soil, weather, nasa, fuel, market = [None if isinstance(v, BaseException) else v for v in results]
+    return build_energy_coupled_knowledge_base(soil=soil, weather=weather, nasa=nasa,
+                                               fuel=official_fuel or fuel, market=market, state=state, day=day)

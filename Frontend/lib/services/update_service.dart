@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:open_filex/open_filex.dart';
@@ -88,7 +89,8 @@ class UpdateService {
         'GET',
         Uri.parse('https://github.com/Midhun-M-git/Agry-Key/releases/latest'),
       )..followRedirects = false;
-      final streamed = await client.send(request).timeout(const Duration(seconds: 4));
+      final streamed =
+          await client.send(request).timeout(const Duration(seconds: 4));
       final location = streamed.headers['location'];
       if (location != null && location.contains('/releases/tag/')) {
         redirectLatestTag = location.split('/releases/tag/').last.trim();
@@ -108,7 +110,8 @@ class UpdateService {
     // Determine the truly latest tag among redirect and backend
     String latest = redirectLatestTag ?? '';
     if (backendData != null) {
-      final backendTag = (backendData['latest_version'] as String? ?? '').trim();
+      final backendTag =
+          (backendData['latest_version'] as String? ?? '').trim();
       if (latest.isEmpty || isNewerVersion(backendTag, latest)) {
         latest = backendTag;
       }
@@ -136,12 +139,16 @@ class UpdateService {
 
     if (latest.isNotEmpty) {
       final hasUpdate = isNewerVersion(latest, currentVersion);
-      final title = backendData?['release_title'] as String? ??
-          'AgriKey Release $latest';
+      final downloadUrl = backendData?['download_url'] as String?;
+      if (downloadUrl == null ||
+          downloadUrl.trim().isEmpty ||
+          !downloadUrl.toLowerCase().split('?').first.endsWith('.apk')) {
+        return null;
+      }
+      final title =
+          backendData?['release_title'] as String? ?? 'AgriKey Release $latest';
       final notes = backendData?['release_notes'] as String? ??
-          'A new version of AgriKey is available with bug fixes and new features.';
-      final downloadUrl = backendData?['download_url'] as String? ??
-          'https://github.com/Midhun-M-git/Agry-Key/releases/download/$latest/agrikey-latest.apk';
+          'No release notes were published.';
 
       return UpdateInfo(
         hasUpdate: hasUpdate,
@@ -163,6 +170,10 @@ class UpdateService {
   }) async {
     // Play Store policy: In-app self-updater is disabled
     if (ApiConfig.isPlayStore) return;
+
+    // Keep the release prompt from covering first-run onboarding in debug.
+    // A manual check from Settings is still allowed.
+    if (kDebugMode && !manual) return;
 
     // Auto check: skip if already prompted this session
     if (!manual && _hasPromptedThisSession) return;
@@ -197,10 +208,11 @@ class UpdateService {
         SnackBar(
           content: Text(
             info == null
-              ? "Could not connect to update server. Check your internet connection."
-              : "You are already using the latest version ($currentVer) — Latest: $latestVer",
+                ? "Could not connect to update server. Check your internet connection."
+                : "You are already using the latest version ($currentVer) — Latest: $latestVer",
           ),
-          backgroundColor: info == null ? Colors.orange.shade700 : Colors.green.shade700,
+          backgroundColor:
+              info == null ? Colors.orange.shade700 : Colors.green.shade700,
           duration: const Duration(seconds: 4),
         ),
       );
@@ -211,7 +223,8 @@ class UpdateService {
   /// and automatically triggers the Android Package Installer prompt via OpenFilex.
   static Future<void> downloadAndInstallApk({
     required String downloadUrl,
-    required void Function(double progress, int receivedBytes, int totalBytes) onProgress,
+    required void Function(double progress, int receivedBytes, int totalBytes)
+        onProgress,
     required void Function(String error) onError,
   }) async {
     try {
@@ -223,7 +236,8 @@ class UpdateService {
       final streamedResponse = await client.send(request);
 
       if (streamedResponse.statusCode != 200) {
-        onError('Failed to download update (HTTP ${streamedResponse.statusCode})');
+        onError(
+            'Failed to download update (HTTP ${streamedResponse.statusCode})');
         return;
       }
 
@@ -256,7 +270,8 @@ class UpdateService {
         type: 'application/vnd.android.package-archive',
       );
 
-      if (result.type != ResultType.done && result.type != ResultType.noAppToOpen) {
+      if (result.type != ResultType.done &&
+          result.type != ResultType.noAppToOpen) {
         onError(result.message);
       }
     } catch (e) {
