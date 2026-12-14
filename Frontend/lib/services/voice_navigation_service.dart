@@ -4,6 +4,7 @@ import 'package:speech_to_text/speech_to_text.dart' as stt;
 import '../core/app_state.dart';
 import '../core/locale_provider.dart';
 import '../screens/alerts_screen.dart';
+import '../screens/ai_assistant_screen.dart';
 import '../screens/community_screen.dart';
 import '../screens/crop_advisory_screen.dart';
 import 'planting_cycle.dart';
@@ -614,6 +615,9 @@ class VoiceNavigationService {
             question: question,
             language: langCode,
           );
+          if(context.mounted && currentScreenName=='dashboard' && ModalRoute.of(context)?.isCurrent==true){
+            Navigator.push(context,MaterialPageRoute(builder:(_)=>AIAssistantScreen(initialQuestion:question,initialAnswer:answer)));
+          }
           await _speakResponse(answer);
         } catch (e) {
           debugPrint('[VoiceNav] Advisor error: $e');

@@ -795,7 +795,7 @@ def recalculate_plot_boundary(
 
 
 @router.post("/plots/auto-analyse", response_model=PlotAutoAnalyseResponse)
-async def auto_analyse_plot(
+def auto_analyse_plot(
     request: PlotAutoAnalyseRequest,
     profile: FarmerProfile = Depends(get_authorized_farmer_profile),
     db: Session = Depends(get_db),
@@ -814,6 +814,7 @@ async def auto_analyse_plot(
 
     data_gaps: list[DataGapItem] = []
     soil_type: Optional[str] = None
+    soil_source = None
     water_source: Optional[str] = None
     top_crops: list[str] = []
     weather_zone: Optional[str] = None
@@ -866,10 +867,11 @@ async def auto_analyse_plot(
             village=None,
             geo_id=None,
             coordinate_source="GPS",
-            allow_remote_soilgrids=False,
+            allow_remote_soilgrids=True,
         )
-        if soil_res.get("status") == "AVAILABLE" and soil_res.get("soil_type"):
-            soil_type = str(soil_res["soil_type"]).upper()
+        if soil_res.get("status") == "AVAILABLE" and soil_res.get("soil_texture"):
+            soil_type = str(soil_res["soil_texture"])
+            soil_source = soil_res.get("source_classification")
     except Exception:
         pass
 
@@ -948,6 +950,7 @@ async def auto_analyse_plot(
 
     return PlotAutoAnalyseResponse(
         soil_type=soil_type,
+        soil_source=soil_source,
         water_source=water_source,
         top_crops=top_crops,
         weather_zone=weather_zone,

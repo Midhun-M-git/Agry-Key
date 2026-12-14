@@ -229,6 +229,8 @@ class _PlotAutoAnalysisScreenState
                           icon: Icons.terrain,
                           label: L10n.get('Soil Type', 'മണ്ണ്'),
                           value: _result!.soilType ?? 'Not detected'),
+                      if (_result!.soilSource == 'SOILGRIDS_SPATIAL_ESTIMATE')
+                        const Text('ESTIMATED · 250 m grid · 0–5 cm. Soil data: ISRIC — World Soil Information, SoilGrids v2.0 (CC BY 4.0)'),
                       _DataRow(
                           icon: Icons.water_drop,
                           label: L10n.get('Water Source', 'വെള്ളം'),

@@ -215,6 +215,22 @@ async def auto_recommend_crops_endpoint(
     )
     evidence["district_yield_history"] = district_yield_history(db, eff_state, eff_district)
     evidence["district_cropping_intensity"] = district_intensity(eff_state, eff_district)
+    # The dashboard can have a grid sample even if the local resolver missed
+    # its cache. Preserve higher-priority lab and survey evidence.
+    grid = telemetry.get("soilgrids") or {}
+    if (loc_ctx["soil"].get("status") != "AVAILABLE"
+            and grid.get("ph_level") is not None
+            and resolved_loc.get("nearest_reference_district_km") is None
+            and len(plots) == 1 and plots[0].farmer_confirmed
+            and plots[0].latitude == resolved_loc.get("latitude")
+            and plots[0].longitude == resolved_loc.get("longitude")):
+        loc_ctx["soil"] = evidence["soil"] = {
+            **grid, "status": "AVAILABLE", "data_quality": "ESTIMATED",
+            "source": "ISRIC SoilGrids v2.0 (CC BY 4.0)",
+            "source_classification": "SOILGRIDS_SPATIAL_ESTIMATE",
+            "evidence_type": "ESTIMATED", "confidence": "LOW",
+            "geographic_resolution": "250 m", "is_plot_specific": False,
+        }
     evidence["telemetry"] = telemetry
     evidence["fuel"] = telemetry["fuel"] or loc_ctx["fuel"]
     missing = list(telemetry["missing"])

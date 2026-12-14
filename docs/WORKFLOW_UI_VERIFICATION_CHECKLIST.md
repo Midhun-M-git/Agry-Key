@@ -8,16 +8,20 @@ A check mark covers only the evidence in the row. Live probes used the configure
 
 | Check | Result | Evidence |
 |---|---|---|
-| Flutter widgets and unit tests | [x] SUCCESS | 151 passed. Verified the planting picker remains accessible on a saved confirmed plot during a simulated server timeout. Includes saved location, onboarding, layouts, translations, mapping, decision screens and missing soil values. |
+| Flutter widgets and unit tests | [x] SUCCESS | 153 passed. Verified the planting picker remains accessible on a saved confirmed plot during a simulated server timeout. Includes saved location, onboarding, layouts, translations, mapping, decision screens and missing soil values. |
 | Planting cycle | [x] SUCCESS | Tested preview isolation, legacy storage, per-plot completion, explicit speech parsing and picker confirmation. |
+| Map zoom and marking | [x] SUCCESS in widget test | Zoom reached 23, a corner was placed at the centre and zoom returned to 22. Above 19, the same imagery is magnified. Field accuracy remains unverified. |
+| Conversation | [x] SUCCESS in automated tests | Verified a Malayalam response, follow-up history, clear chat and backend message limits. |
+| Live hands-free conversation | [ ] UNVERIFIED | Emulator opened the welcome screen. Microphone recognition, speaker timing and live model replies need a signed-in device. |
+| Soil and market lookups | [x] SUCCESS for sample requests | The ISRIC point query returned all five properties at 10.78, 76.20. The Thrissur provider spelling returned 58 rows dated 14 December 2026. The sample still lacked an official diesel quote. |
 | Live planting through harvest | [ ] UNVERIFIED | Check microphone recognition, offline harvest sync and fresh recommendations on a test farm. |
-| Flutter analysis | [ ] WARNINGS | No errors with CI flags. 14 warnings and 155 information messages remain. |
-| Backend suite | [x] SUCCESS for executed cases | 402 passed, zero failed, four skipped on local SQLite. Includes regional eligibility, allocation, economics, cost basis, typed outcomes, crop coverage and dated cost selection. |
+| Flutter analysis | [ ] WARNINGS | No errors with CI flags. 14 warnings and 154 information messages remain. |
+| Backend suite | [x] SUCCESS for executed cases | 414 passed, zero failed, four skipped on local SQLite. Includes regional eligibility, allocation, economics, cost basis, typed outcomes, crop coverage and dated cost selection. |
 | Skipped backend cases | [ ] PENDING | Three Docker startup tests require a dedicated local PostgreSQL instance. One field evaluation requires chronological, verified harvest outcomes. |
 | Migration | [x] SUCCESS | One head 9fa21c40e7b3. SQLite upgrade, check, downgrade to d8479c02aa13, upgrade and recheck succeeded. Development PostgreSQL upgraded and Alembic found no drift. |
 | Workflow configuration | [x] SUCCESS for syntax | Three YAML files parsed. PR validation uses a debug APK without release secrets. Play and GitHub builds use the configured backend. The ingestion worker dry run listed four priority districts. |
 | Hosted workflows, signed releases and production ingestion | [ ] PENDING | Require a GitHub run and repository secrets. The ingestion schedule is disabled. |
-| Crop and soil provenance | [x] SUCCESS for probes | Official EARAS data imported twice. The second run inserted zero and recognized 3,048 duplicates. ISRIC WCS returned all five properties at the sample point. |
+| Crop and soil provenance | [x] SUCCESS for probes | Official EARAS data imported twice. The second run inserted zero and recognized 3,048 duplicates. ISRIC WCS returned all five properties at the sample point. The point query now runs first and WCS covers missing fields. |
 | Current district market evidence | [x] SUCCESS for three districts | Palakkad, Ernakulam and Coimbatore returned current eligible commodities. Thrissur had none. No adjacent district substitution. |
 | Android debug build and emulator | [x] SUCCESS | GitHub flavor built in 62.3 seconds. Installed with data preserved on emulator-5554. Android reported a cold start of 4,711 ms. UI inspection found the dashboard and income labels. The startup log sample contained no fatal exception or overflow matches. |
 | On-device operation | [ ] PENDING | Physical device GPS, permissions, OTP, offline recovery, low-memory playback, app updates and export still need a walkthrough. |

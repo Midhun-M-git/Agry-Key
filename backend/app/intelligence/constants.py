@@ -99,6 +99,9 @@ STATE_EXACT_ALIASES: Dict[str, str] = {
 
 DISTRICT_EXACT_ALIASES: Dict[str, str] = {
     "palakad": "Palakkad",
+    "thirssur": "Thrissur",
+    "kasargod": "Kasaragod",
+    "kozhikode(calicut)": "Kozhikode",
 }
 
 # Exact canonical -> source API query mappings for data.gov.in
@@ -109,6 +112,9 @@ SOURCE_STATE_QUERY_MAP: Dict[str, str] = {
 
 SOURCE_DISTRICT_QUERY_MAP: Dict[str, str] = {
     "palakkad": "Palakad",
+    "thrissur": "Thirssur",
+    "kasaragod": "Kasargod",
+    "kozhikode": "Kozhikode(Calicut)",
     "palakad": "Palakad",
 }
 

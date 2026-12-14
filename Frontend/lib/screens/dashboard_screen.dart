@@ -1,5 +1,6 @@
 import '../services/planting_cycle.dart';
 import '../widgets/planting_picker.dart';
+import 'ai_assistant_screen.dart';
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../services/farm_store.dart';
@@ -1063,6 +1064,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             Text(ml ? 'കാലാവസ്ഥ' : 'Retry weather')
                           ])),
                     const SizedBox(height: 18),
+                    ListTile(
+                      leading:
+                          const CircleAvatar(child: Icon(Icons.forum_outlined)),
+                      title: Text(ml ? 'നമുക്ക് സംസാരിക്കാം' : 'Let’s talk'),
+                      subtitle: Text(ml
+                          ? 'ചോദിക്കാം, എഴുതാം, മറുപടി കേൾക്കാം'
+                          : 'Talk or type, then ask a follow-up'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) =>
+                                  AIAssistantScreen(plantedCrop: _planted))),
+                    ),
                     _buildHomeIncomeSection(languageCode),
                     if (_homeIsSowed && _homePrefsKey != null)
                       TextButton.icon(
@@ -1349,18 +1364,47 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
 
     final ml = languageCode == 'ml';
+    final gaps = _homeDataStatus['missing_evidence'];
+    final missing = gaps is List
+        ? gaps
+            .whereType<String>()
+            .map((key) => switch (key) {
+                  'agmarknet' =>
+                    ml ? 'ഇന്നത്തെ വിപണി വില' : 'today’s local market prices',
+                  'omc_source' ||
+                  'diesel' =>
+                    ml ? 'ഔദ്യോഗിക ഡീസൽ വില' : 'today’s official diesel price',
+                  'soil_ph' ||
+                  'organic_carbon' ||
+                  'clay' =>
+                    ml ? 'മണ്ണ് വിവരങ്ങൾ' : 'soil readings',
+                  'temperature' ||
+                  'moisture' ||
+                  'rainfall' ||
+                  'et0' =>
+                    ml ? 'കാലാവസ്ഥാ വിവരങ്ങൾ' : 'weather readings',
+                  'sowing_window' =>
+                    ml ? 'നടീൽ സമയം' : 'a suitable sowing window',
+                  _ => key.replaceAll('_', ' '),
+                })
+            .toSet()
+            .join(', ')
+        : '';
     return Column(children: [
       Card(
           child: ListTile(
         title: Text(_planted == null
             ? (ml ? 'വിള നിർദേശം' : 'Crop suggestion')
             : (ml ? 'നട്ട വിള: $_planted' : 'Planted: $_planted')),
-        subtitle: Text(_homeCropMessage ??
-            (_isHomeCropLoading
-                ? (ml ? 'പരിശോധിക്കുന്നു…' : 'Checking your farm…')
-                : (ml
-                    ? 'സ്ഥിരീകരിച്ച പ്രവചനം ലഭ്യമല്ല.'
-                    : 'No verified forecast available.'))),
+        subtitle: Text(
+            missing.isNotEmpty && !_networkFailed && !_isHomeCropLoading
+                ? (ml ? 'ലഭ്യമല്ല: $missing' : 'Waiting for $missing.')
+                : _homeCropMessage ??
+                    (_isHomeCropLoading
+                        ? (ml ? 'പരിശോധിക്കുന്നു…' : 'Checking your farm…')
+                        : (ml
+                            ? 'സ്ഥിരീകരിച്ച പ്രവചനം ലഭ്യമല്ല.'
+                            : 'No verified forecast available.'))),
         trailing: IconButton(
             tooltip: ml
                 ? '\u0d2a\u0d41\u0d24\u0d41\u0d15\u0d4d\u0d15\u0d41\u0d15'
@@ -1380,6 +1424,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ? (ml ? 'നട്ട വിള തിരുത്തുക' : 'Correct planted crop')
                 : (ml ? 'ഇതിനകം നട്ടു' : 'I already planted'))),
       _buildHomeDataCoverage(),
+      if (_homeDataStatus['soil'] is Map &&
+          _homeDataStatus['soil']['source_classification'] ==
+              'SOILGRIDS_SPATIAL_ESTIMATE')
+        const Text(
+            'Soil data: ISRIC — World Soil Information, SoilGrids v2.0 (CC BY 4.0) · Estimated',
+            style: TextStyle(fontSize: 12)),
       ExpansionTile(
           key: const PageStorageKey<String>('compare-farm-figures'),
           title: Text(ml ? 'സ്വന്തം കണക്ക്' : 'Compare your own figures'),

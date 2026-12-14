@@ -365,6 +365,27 @@ void main() {
   });
 
   group('FarmMapMeasurementScreen Widget Behavior', () {
+    testWidgets('Zoom past native tiles and mark the crosshair without changing zoom', (tester) async {
+      await tester.pumpWidget(_wrapScreen(
+        FarmMapMeasurementScreen(gpsGateway:_FakeGpsGateway(permissionState:FarmLocationPermissionState.denied)),
+        decisionService:_StubDecisionService()));
+      await tester.pumpAndSettle();
+      final controller=tester.widget<FlutterMap>(find.byType(FlutterMap)).mapController!;
+      final center=controller.camera.center;
+      for(int i=0;i<7;i++){
+        await tester.tap(find.byKey(const Key('map_zoom_in_btn')));
+        await tester.pumpAndSettle();
+      }
+      expect(controller.camera.zoom,23);
+      expect(controller.camera.center.latitude,closeTo(center.latitude,0.000001));
+      await tester.tap(find.byKey(const Key('map_add_center')));
+      await tester.pumpAndSettle();
+      expect(find.text('1'),findsWidgets);
+      expect(controller.camera.zoom,23);
+      await tester.tap(find.byKey(const Key('map_zoom_out_btn')));
+      await tester.pumpAndSettle();
+      expect(controller.camera.zoom,22);
+    });
     testWidgets(
         'manual map displays polygon controls, undo, edit, clear confirmation, and unit summary',
         (tester) async {
