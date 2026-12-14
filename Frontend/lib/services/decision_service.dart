@@ -115,6 +115,8 @@ class DecisionService {
     String? measurementSource,
     Map<String, dynamic>? gpsAccuracyMetadata,
     required bool farmerConfirmed,
+    bool? cropSowed,
+    String? currentCrop,
   }) async {
     final body = <String, dynamic>{
       if (plotId != null) 'plot_id': plotId,
@@ -129,6 +131,9 @@ class DecisionService {
       if (gpsAccuracyMetadata != null)
         'gps_accuracy_metadata': gpsAccuracyMetadata,
       'farmer_confirmed': farmerConfirmed,
+      if (cropSowed != null) 'crop_sowed': cropSowed,
+      if (currentCrop != null && currentCrop.trim().isNotEmpty)
+        'current_crop': currentCrop.trim(),
     };
     final json = await ApiService.requestJson(
       method: plotId != null ? 'PUT' : 'POST',
@@ -170,6 +175,25 @@ class DecisionService {
     final json = await ApiService.requestJson(
       method: 'GET',
       endpoint: '/api/v1/onboarding/plots/$plotId/boundary',
+      timeout: ApiService.defaultTimeout,
+    );
+    return Plot.fromJson(json);
+  }
+
+  /// Persists whether a crop has already been sowed/grown on an owned plot.
+  Future<Plot> updatePlotCropStatus(
+    int plotId, {
+    required bool cropSowed,
+    String? currentCrop,
+  }) async {
+    final json = await ApiService.requestJson(
+      method: 'PATCH',
+      endpoint: '/api/v1/onboarding/plots/$plotId/crop-status',
+      body: {
+        'crop_sowed': cropSowed,
+        if (cropSowed && currentCrop != null && currentCrop.trim().isNotEmpty)
+          'current_crop': currentCrop.trim(),
+      },
       timeout: ApiService.defaultTimeout,
     );
     return Plot.fromJson(json);

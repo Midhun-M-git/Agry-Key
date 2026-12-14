@@ -21,6 +21,9 @@ class Plot {
   final String? geoId;
   final bool officialSurveyVerified;
   final List<String> cropsCurrentlyGrown;
+  final bool? cropSowed;
+  final String? currentCrop;
+  final DateTime? sowedAt;
 
   Plot({
     this.id,
@@ -45,6 +48,9 @@ class Plot {
     this.geoId,
     this.officialSurveyVerified = false,
     this.cropsCurrentlyGrown = const [],
+    this.cropSowed,
+    this.currentCrop,
+    this.sowedAt,
   });
 
   factory Plot.fromJson(Map<String, dynamic> json) {
@@ -52,6 +58,13 @@ class Plot {
     final rawGpsMeta = json['gps_accuracy_metadata'];
     final rawMeasuredAt = json['measured_at']?.toString();
     final rawConfirmedAt = json['farmer_confirmed_at']?.toString();
+    final rawSowedAt = json['sowed_at']?.toString();
+    final currentCrop = json['current_crop'] as String?;
+    final cropSowed = json['crop_sowed'] as bool?;
+    final parsedCrops = (json['crops_currently_grown'] as List<dynamic>?)
+            ?.map((e) => e.toString())
+            .toList() ??
+        const <String>[];
     return Plot(
       id: (json['id'] as num?)?.toInt(),
       plotName: json['plot_name'] as String? ?? 'Main Plot',
@@ -83,10 +96,16 @@ class Plot {
       geoId: json['geo_id'] as String?,
       officialSurveyVerified:
           json['official_survey_verified'] as bool? ?? false,
-      cropsCurrentlyGrown: (json['crops_currently_grown'] as List<dynamic>?)
-              ?.map((e) => e.toString())
-              .toList() ??
-          const [],
+      cropsCurrentlyGrown: parsedCrops.isNotEmpty
+          ? parsedCrops
+          : (cropSowed == true && currentCrop != null && currentCrop.isNotEmpty
+              ? [currentCrop]
+              : const []),
+      cropSowed: cropSowed,
+      currentCrop: currentCrop,
+      sowedAt: rawSowedAt != null && rawSowedAt.isNotEmpty
+          ? DateTime.tryParse(rawSowedAt)
+          : null,
     );
   }
 
@@ -117,6 +136,9 @@ class Plot {
       if (geoId != null) 'geo_id': geoId,
       'official_survey_verified': officialSurveyVerified,
       'crops_currently_grown': cropsCurrentlyGrown,
+      if (cropSowed != null) 'crop_sowed': cropSowed,
+      if (currentCrop != null) 'current_crop': currentCrop,
+      if (sowedAt != null) 'sowed_at': sowedAt!.toIso8601String(),
     };
   }
 
@@ -128,6 +150,8 @@ class Plot {
       'soil_type': soilType ?? '',
       'water_source': waterSource ?? '',
       'crops_currently_grown': cropsCurrentlyGrown,
+      if (cropSowed != null) 'crop_sowed': cropSowed,
+      if (currentCrop != null) 'current_crop': currentCrop,
       if (latitude != null) 'latitude': latitude,
       if (longitude != null) 'longitude': longitude,
       if (boundaryGeoJson != null) 'boundary_geojson': boundaryGeoJson,

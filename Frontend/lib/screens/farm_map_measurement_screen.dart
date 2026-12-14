@@ -973,6 +973,9 @@ class _FarmMapMeasurementScreenState
         context,
         MaterialPageRoute(
           builder: (context) => PlotAutoAnalysisScreen(
+            plotId: persistedPlot?.id,
+            initialCropSowed: persistedPlot?.cropSowed,
+            initialCurrentCrop: persistedPlot?.currentCrop,
             centroidLat: centroidLat,
             centroidLon: centroidLon,
             areaAcres: areaAcres,

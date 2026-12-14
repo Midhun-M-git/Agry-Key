@@ -940,6 +940,14 @@ def summarize_saved_plots(plots: List[Any]) -> Dict[str, Any]:
                 "farmer_confirmed_at": getattr(plot, "farmer_confirmed_at", None),
                 "geo_id": getattr(plot, "geo_id", None),
                 "official_survey_verified": bool(getattr(plot, "official_survey_verified", False)),
+                "crop_sowed": getattr(plot, "crop_sowed", None),
+                "current_crop": getattr(plot, "current_crop", None),
+                "sowed_at": getattr(plot, "sowed_at", None),
+                "crops_currently_grown": (
+                    [getattr(plot, "current_crop")]
+                    if getattr(plot, "crop_sowed", None) is True and getattr(plot, "current_crop", None)
+                    else []
+                ),
             }
         )
 

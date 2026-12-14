@@ -688,6 +688,11 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 final item = raw as Map<String, dynamic>;
                 final diff = item['profit_difference_vs_original_inr'];
                 final risks = (item['main_risks'] as List<dynamic>?) ?? const [];
+                final tier = item['recommendation_tier']?.toString();
+                final priceSource = item['price_source_type']?.toString();
+                final priceDate = item['price_observation_date']?.toString();
+                final costCoverage = item['cost_coverage_status']?.toString();
+                final missingEv = (item['missing_evidence'] as List<dynamic>?) ?? const [];
                 return Container(
                   margin: const EdgeInsets.only(top: 8),
                   padding: const EdgeInsets.all(10),
@@ -702,9 +707,36 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                         '${item['crop_name']} (${item['suitability_status']}) — Confidence: ${item['confidence_level']}',
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                       ),
+                      if (tier != null || priceSource != null || costCoverage != null) ...[
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            if (tier != null)
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(tier, style: const TextStyle(fontSize: 10)),
+                              ),
+                            if (priceSource != null && priceSource != 'UNAVAILABLE')
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
+                                  priceDate != null ? '$priceSource ($priceDate)' : priceSource,
+                                  style: const TextStyle(fontSize: 10),
+                                ),
+                              ),
+                            if (costCoverage != null)
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(costCoverage, style: const TextStyle(fontSize: 10)),
+                              ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 4),
                       Text(
-                        'Est. Net Profit: ${item['expected_net_profit_inr'] != null ? '₹${item['expected_net_profit_inr']}' : 'N/A'}'
+                        'Est. Net Profit: ${item['expected_net_profit_inr'] != null ? '₹${item['expected_net_profit_inr']}' : 'Pending verified cost/price'}'
                         '${diff != null ? ' (Diff vs original: ₹$diff)' : ''}'
                         ' | Cost: ${item['total_cultivation_cost_inr'] != null ? '₹${item['total_cultivation_cost_inr']}' : 'N/A'}'
                         ' | Investment: ${item['investment_requirement_inr'] != null ? '₹${item['investment_requirement_inr']}' : 'N/A'}'
@@ -717,6 +749,8 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                         'Duration: ${item['crop_duration_days'] ?? 'N/A'}d | Market: ${item['market_availability']} | Data: ${item['data_quality']}',
                         style: const TextStyle(fontSize: 11, color: Colors.black54),
                       ),
+                      if (missingEv.isNotEmpty)
+                        Text('Missing evidence: ${missingEv.join(", ")}', style: const TextStyle(fontSize: 11, color: Colors.brown)),
                       if (risks.isNotEmpty)
                         Text('Main risks: ${risks.join("; ")}', style: const TextStyle(fontSize: 11, color: Colors.deepOrange)),
                       if (item['explanation'] != null)
@@ -946,26 +980,37 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             ),
             const SizedBox(height: 12),
 
-            const Text('Crops (Leave unselected to evaluate all)', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              children: _supportedCrops.map((crop) {
-                final selected = _selectedCrops.contains(crop);
-                return FilterChip(
-                  label: Text(crop),
-                  selected: selected,
-                  onSelected: (val) {
-                    setState(() {
-                      if (val) {
-                        _selectedCrops.add(crop);
-                      } else {
-                        _selectedCrops.remove(crop);
-                      }
-                    });
-                  },
-                );
-              }).toList(),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text(
+                'Optional: Filter Specific Crops (Leave empty to evaluate all)',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Wrap(
+                    spacing: 6,
+                    children: _supportedCrops.map((crop) {
+                      final selected = _selectedCrops.contains(crop);
+                      return FilterChip(
+                        label: Text(crop),
+                        selected: selected,
+                        onSelected: (val) {
+                          setState(() {
+                            if (val) {
+                              _selectedCrops.add(crop);
+                            } else {
+                              _selectedCrops.remove(crop);
+                            }
+                          });
+                        },
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
             ),
             const SizedBox(height: 14),
 

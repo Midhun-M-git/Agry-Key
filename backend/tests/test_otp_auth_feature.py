@@ -484,3 +484,57 @@ def test_hmac_otp_hash_verification_and_phone_separation():
     legacy_digest = hashlib.sha256(f"+919876543210:519283:{secret}".encode("utf-8")).hexdigest()
     assert legacy_digest != digest
     assert verify_otp_hash("+919876543210", "519283", secret, legacy_digest) is False
+
+
+def test_password_register_and_login_normalize_indian_phone():
+    """Password/PIN auth normalizes Indian numbers, rejects weak passwords, and returns user metadata."""
+    short_pwd = client.post(
+        "/api/v1/auth/register",
+        json={"phone_number": "9820011401", "password": "12", "role": "FARMER"},
+    )
+    assert short_pwd.status_code == 400
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "phone_number": "9820011401",
+            "password": "4321",
+            "full_name": "Free Login Farmer",
+            "role": "FARMER",
+            "preferred_language": "ml",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    assert reg.json()["phone_number"] == "+919820011401"
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"phone_number": "+91 98200 11401", "password": "4321"},
+    )
+    assert login.status_code == 200, login.text
+    body = login.json()
+    assert body["access_token"]
+    assert body["user"]["phone_number"] == "+919820011401"
+    assert body["user"]["role"] == "FARMER"
+
+
+def test_password_login_on_otp_only_user_returns_401():
+    """An OTP-created user without a password receives 401 rather than 500 on password login."""
+    db = SessionLocal()
+    try:
+        u = User(
+            phone_number="+919820011402",
+            hashed_password=None,
+            role=UserRole.FARMER,
+            is_active=True,
+        )
+        db.add(u)
+        db.commit()
+    finally:
+        db.close()
+
+    resp = client.post(
+        "/api/v1/auth/login",
+        json={"phone_number": "9820011402", "password": "any-password"},
+    )
+    assert resp.status_code == 401

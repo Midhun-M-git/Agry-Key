@@ -1,16 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 final _incomePlaying = ValueNotifier<Key?>(null);
-final _singlePlayer = _readMemoryPolicy();
+Future<bool>? _singlePlayerFuture;
 
-Future<bool> _readMemoryPolicy() async {
+Future<bool> _readMemoryPolicy() {
+  return _singlePlayerFuture ??= _fetchMemoryPolicy();
+}
+
+Future<bool> _fetchMemoryPolicy() async {
   try {
     return await const MethodChannel('agrikey/media')
-            .invokeMethod<bool>('singlePlayer')
-            .timeout(const Duration(seconds: 1)) ??
+            .invokeMethod<bool>('singlePlayer') ??
         true;
   } catch (_) {
     return true;
@@ -51,7 +56,7 @@ mixin VisibleVideo<T extends StatefulWidget> on State<T>
     WidgetsBinding.instance.addObserver(this);
     if (!incomeCard) {
       _incomePlaying.addListener(_onPriorityChanged);
-      _singlePlayer.then((limited) {
+      _readMemoryPolicy().then((limited) {
         if (!mounted) return;
         _limited = limited;
         _sync();

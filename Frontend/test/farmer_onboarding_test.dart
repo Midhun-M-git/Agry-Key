@@ -163,6 +163,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     ApiService.mockSaveFarmOnboarding = null;
     AppState.farmerProfileId = 1;
+    AppState.activeFarm = const LocationState();
     AppState.state = '';
     AppState.district = '';
     AppState.userLocation = '';
@@ -423,16 +424,25 @@ void main() {
     });
     AppState.state = 'Kerala';
     AppState.district = 'Palakkad';
+    AppState.activeFarm = const LocationState(state: 'Kerala', district: 'Palakkad');
     AppState.userLocation = 'Palakkad, Kerala';
     AppState.farmName = 'Green Valley';
     AppState.farmerProfileId = 42;
 
-    await tester.pumpWidget(_buildDirectApp(home: const DashboardScreen()));
+    final stubService = _TestDecisionService(
+      onGetFarm: () async => _savedProfileWithId(42),
+    );
+    await tester.pumpWidget(
+      _buildDirectApp(
+        home: const DashboardScreen(),
+        decisionService: stubService,
+      ),
+    );
     await _pumpUntilSettledDashboard(tester);
 
     expect(tester.takeException(), isNull);
     expect(find.byType(DashboardScreen), findsOneWidget);
     expect(find.byType(LocationSetupScreen), findsNothing);
-    expect(find.text('Palakkad, Kerala'), findsOneWidget);
+    expect(find.textContaining('Palakkad, Kerala'), findsOneWidget);
   });
 }

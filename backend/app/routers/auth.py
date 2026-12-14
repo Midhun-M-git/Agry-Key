@@ -1,50 +1,4 @@
-"""Authentication, JWT session management, registration, and OTP recovery router."""
-
-from datetime import datetime, timedelta, timezone
-from collections import defaultdict, deque
-import secrets
-
-import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.security import OAuth2PasswordBearer
-from typing import Optional
-from pydantic import BaseModel
-from sqlalchemy.orm import Session
-
-from app.core.config import settings
-from app.core.database import get_db
-from app.core.security import (
-    create_access_token,
-    create_refresh_token,
-    decode_token,
-    get_password_hash,
-    verify_password,
-)
-from app.models.user import User, FarmerProfile, OTPRecord, UserRole
-from app.schemas.user import (
-    OTPRequest,
-    OTPResponse,
-    OTPVerifyRequest,
-    TokenResponse,
-    UserLoginRequest,
-    UserProfileResponse,
-    UserRegisterRequest,
-)
-from app.services.otp_provider import DevelopmentOTPProvider, get_otp_provider
-from app.utils.phone import (
-    generate_otp_code,
-    hash_otp,
-    normalize_indian_phone,
-    verify_otp_hash,
-)
-
-import logging
-
-logger = logging.getLogger("auth")
-
-router = APIRouter(prefix="/auth", tags=["Authentication & Accounts"])
-
-
+70
 def _get_test_login_numbers() -> set[str]:
     """Return normalized phone numbers explicitly authorized for developer/test OTP login."""
     raw = getattr(settings, "TEST_LOGIN_NUMBERS", "") or ""
@@ -177,6 +131,7 @@ def get_optional_user(
 
 
 @router.post("/register", response_model=UserProfileResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=UserProfileResponse, status_code=status.HTTP_201_CREATED)
 def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
     """Registers a new user and initializes their default farmer profile."""
     if req.role == UserRole.ADMIN:
@@ -185,7 +140,26 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
             detail="Administrator accounts cannot be created via public registration.",
         )
 
-    existing = db.query(User).filter(User.phone_number == req.phone_number).first()
+    try:
+        normalized_phone = normalize_indian_phone(req.phone_number)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+
+    raw_password = (req.password or "").strip()
+    if len(raw_password) < 4:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password or PIN must be at least 4 characters.",
+        )
+
+    existing = (
+        db.query(User)
+        .filter(User.phone_number.in_([normalized_phone, req.phone_number.strip()]))
+        .first()
+    )
     if existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -193,9 +167,9 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
         )
 
     user = User(
-        phone_number=req.phone_number,
-        hashed_password=get_password_hash(req.password),
-        full_name=req.full_name,
+        phone_number=normalized_phone,
+        hashed_password=get_password_hash(raw_password),
+        full_name=(req.full_name or "").strip() or None,
         role=req.role,
         preferred_language=req.preferred_language,
     )
@@ -225,8 +199,17 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
 @router.post("/login", response_model=TokenResponse)
 def login_user(req: UserLoginRequest, db: Session = Depends(get_db)):
     """Authenticates credentials and returns a JWT access and refresh token pair."""
-    user = db.query(User).filter(User.phone_number == req.phone_number).first()
-    if not user or not verify_password(req.password, user.hashed_password):
+    raw_phone = req.phone_number.strip()
+    candidates = [raw_phone]
+    try:
+        normalized = normalize_indian_phone(raw_phone)
+        if normalized not in candidates:
+            candidates.append(normalized)
+    except ValueError:
+        pass
+
+    user = db.query(User).filter(User.phone_number.in_(candidates)).first()
+    if not user or not user.hashed_password or not verify_password(req.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect phone number or password",
@@ -235,10 +218,16 @@ def login_user(req: UserLoginRequest, db: Session = Depends(get_db)):
     access_token = create_access_token(subject=user.id)
     refresh_token = create_refresh_token(subject=user.id)
 
+    profile_resp = UserProfileResponse.model_validate(user)
+    profile_resp.access_token = access_token
+    profile_resp.refresh_token = refresh_token
+
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
         token_type="bearer",
+        is_new_user=False,
+        user=profile_resp,
     )
 
 

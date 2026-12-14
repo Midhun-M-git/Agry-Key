@@ -315,9 +315,11 @@ def resolve_location_agricultural_context(
     fuel_row = fuel_ingestor.get_latest_diesel_rate(
         db, state=resolved_state, district=resolved_district
     ) if resolved_state and resolved_district else None
-    if fuel_row and (fuel_row.district.casefold() != resolved_district.casefold()
-                     or fuel_row.state.casefold() != resolved_state.casefold()
-                     or fuel_row.effective_date != today_ist()):
+    if fuel_row and (
+        fuel_row.district.casefold() != resolved_district.casefold()
+        or fuel_row.state.casefold() != resolved_state.casefold()
+        or (today_ist() - fuel_row.effective_date).days > 14
+    ):
         fuel_row = None
     prod_count = (
         db.query(DistrictCropProduction)

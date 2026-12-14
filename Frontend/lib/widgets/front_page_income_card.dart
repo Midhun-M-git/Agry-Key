@@ -71,12 +71,36 @@ class _FrontPageIncomeCardState extends State<FrontPageIncomeCard> {
               'copra-milling': 'തെങ്ങ് / കൊപ്ര',
               'ragi': 'റാഗി (മുത്താറി)',
               'paddy-common': 'നെല്ല്',
+              'paddy': 'നെല്ല്',
+              'coconut': 'തെങ്ങ്',
+              'banana': 'വാഴ',
+              'tapioca': 'മരച്ചീനി / കപ്പ',
+              'ginger': 'ഇഞ്ചി',
+              'groundnut': 'നിലക്കടല',
+              'vegetables': 'പച്ചക്കറികൾ',
               'maize': 'ചോളം'
             }[c.cropId] ??
             c.cropNameLocal
         : c.cropNameLocal;
     final net = crop.expectedNetIncomeInr;
+    final hasMoney = crop.hasFinancialEstimate && crop.totalInputCostInr > 0;
     final allCrops = widget.kb?.allCrops ?? [crop];
+    final srcBadge = () {
+      switch (crop.priceSourceType) {
+        case 'VALIDATED_FORECAST':
+          return ml ? 'സാധൂകരിച്ച വില പ്രവചനം' : 'Validated price forecast';
+        case 'LIVE_MANDI':
+          return ml
+              ? 'ഇന്നത്തെ വിപണി വില${crop.priceObservationDate != null ? ' · ${crop.priceObservationDate}' : ''}'
+              : 'Live mandi price${crop.priceObservationDate != null ? ' · ${crop.priceObservationDate}' : ''}';
+        case 'CACHED_MANDI':
+          return ml
+              ? 'വിപണി വില (${crop.priceObservationDate ?? "രേഖ"})'
+              : 'Observed mandi price${crop.priceObservationDate != null ? ' · ${crop.priceObservationDate}' : ''}';
+        default:
+          return null;
+      }
+    }();
     return ClipRRect(
       borderRadius: BorderRadius.circular(24),
       child: Stack(
@@ -126,20 +150,62 @@ class _FrontPageIncomeCardState extends State<FrontPageIncomeCard> {
                     selected: {widget.isSowed},
                     onSelectionChanged: (v) => widget.onToggleSowed(v.first)),
                 const SizedBox(height: 12),
-                Text(_money(net * 100),
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 32)),
-                Text(
-                    '${ml ? "കണക്കാക്കിയ ലാഭം" : "Estimated net"}${_returnLabel(net, crop.totalInputCostInr, ml)}',
-                    style: const TextStyle(
-                        color: Colors.white, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 6),
-                Text(
-                    '${ml ? "വിൽപ്പന" : "Sales"} ${_money(crop.grossRevenueInr * 100)} · ${ml ? "ചെലവ്" : "Costs"} ${_money(crop.totalInputCostInr * 100)}',
-                    style: const TextStyle(
-                        color: Color(0xffd1fae5), fontSize: 12)),
+                if (hasMoney) ...[
+                  Text(_money(net * 100),
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 32)),
+                  Text(
+                      '${ml ? "കണക്കാക്കിയ ലാഭം" : "Estimated net"}${_returnLabel(net, crop.totalInputCostInr, ml)}',
+                      style: const TextStyle(
+                          color: Colors.white, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  Text(
+                      '${ml ? "വിൽപ്പന" : "Sales"} ${_money(crop.grossRevenueInr * 100)} · ${ml ? "ചെലവ്" : "Costs"} ${_money(crop.totalInputCostInr * 100)}',
+                      style: const TextStyle(
+                          color: Color(0xffd1fae5), fontSize: 12)),
+                ] else ...[
+                  Text(
+                      ml ? 'കൃഷിയിടത്തിന് അനുയോജ്യം' : 'Suitable for this plot',
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 22)),
+                  const SizedBox(height: 4),
+                  if (crop.marketPriceInrPerKg != null)
+                    Text(
+                        '${ml ? "വിപണി വില" : "Market price"}: ₹${crop.marketPriceInrPerKg!.toStringAsFixed(2)}/kg',
+                        style: const TextStyle(
+                            color: Color(0xffd1fae5),
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600)),
+                  if (crop.totalInputCostInr > 0)
+                    Text(
+                        '${ml ? "കൃഷി ചെലവ്" : "Cultivation cost"}: ${_money(crop.totalInputCostInr * 100)}',
+                        style: const TextStyle(
+                            color: Color(0xffd1fae5), fontSize: 12)),
+                  Text(
+                      ml
+                          ? 'വ്യക്തമായ ലാഭ കണക്കിന് ചെലവും വിപണി വിലയും ചേർക്കുക.'
+                          : 'Verified price & complete cost records required for net profit total.',
+                      style: const TextStyle(
+                          color: Color(0xffd1fae5), fontSize: 12)),
+                ],
+                if (srcBadge != null) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.black38,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(srcBadge,
+                        style: const TextStyle(
+                            color: Color(0xffccf5e5), fontSize: 11)),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 FilledButton.icon(
                     style: FilledButton.styleFrom(
@@ -147,9 +213,13 @@ class _FrontPageIncomeCardState extends State<FrontPageIncomeCard> {
                         foregroundColor: const Color(0xff185a28),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(11))),
-                    onPressed: () => widget.onSpeakText(ml
-                        ? '${name(crop)}. പ്രതീക്ഷിക്കുന്ന വരുമാനം $net രൂപ. ഉറപ്പില്ല.'
-                        : '${name(crop)}. estimated net $net rupees. Actual income may differ.'),
+                    onPressed: () => widget.onSpeakText(hasMoney
+                        ? (ml
+                            ? '${name(crop)}. പ്രതീക്ഷിക്കുന്ന വരുമാനം $net രൂപ. ഉറപ്പില്ല.'
+                            : '${name(crop)}. estimated net $net rupees. Actual income may differ.')
+                        : (ml
+                            ? '${name(crop)}. ഈ കൃഷിയിടത്തിന് അനുയോജ്യമായ വിളയാണ്.'
+                            : '${name(crop)}. Suitable crop candidate for your plot.')),
                     icon: const Icon(Icons.volume_up_outlined, size: 18),
                     label: Text(s.listen)),
                 if (!widget.isSowed && allCrops.length > 1) ...[
@@ -159,13 +229,17 @@ class _FrontPageIncomeCardState extends State<FrontPageIncomeCard> {
                     child: Row(
                       children: allCrops.map((item) {
                         final sel = item.cropId == crop.cropId;
+                        final chipText = item.hasFinancialEstimate
+                            ? '${name(item)}  ${_money(item.expectedNetIncomeInr * 100)}'
+                            : (item.marketPriceInrPerKg != null
+                                ? '${name(item)}  ₹${item.marketPriceInrPerKg!.toStringAsFixed(1)}/kg'
+                                : name(item));
                         return Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(
                             selected: sel,
                             showCheckmark: false,
-                            label: Text(
-                                '${name(item)}  ${_money(item.expectedNetIncomeInr * 100)}'),
+                            label: Text(chipText),
                             selectedColor: const Color(0xFFFFC107),
                             color: WidgetStatePropertyAll(
                                 sel ? const Color(0xFFFFC107) : Colors.black54),

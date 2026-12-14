@@ -638,8 +638,15 @@ class AutoAlternativeCropItem(BaseModel):
     crop_id: str
     crop_name: str
     suitability_status: str
+    recommendation_tier: str = "EVIDENCE_BACKED_ESTIMATE"
     forecast_verified: bool = False
     forecast_model: Optional[str] = None
+    price_source_type: Optional[str] = None
+    price_observation_date: Optional[str] = None
+    cost_coverage_status: Optional[str] = None
+    financial_status: Optional[str] = None
+    missing_evidence: List[str] = Field(default_factory=list)
+    is_conditional: bool = False
     conservative_return_inr: Optional[float] = None
     expected_yield_t_ha: Optional[float] = None
     expected_price_inr_per_tonne: Optional[float] = None
@@ -666,6 +673,10 @@ class AutoDecisionResponse(BaseModel):
     data_collection_status: Dict[str, Any]
     original_crop_id: Optional[str] = None
     original_crop_net_profit_inr: Optional[float] = None
+    active_plot_id: Optional[int] = None
+    active_plot_name: Optional[str] = None
+    active_plot_crop_sowed: Optional[bool] = None
+    active_plot_current_crop: Optional[str] = None
     recommended_alternatives: List[AutoAlternativeCropItem] = Field(default_factory=list)
     decision_plan: Optional[DecisionPlanResponse] = None
     stale_warnings: List[str] = Field(default_factory=list)

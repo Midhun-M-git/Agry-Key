@@ -180,6 +180,12 @@ class CropIncomePrediction {
   final int expectedNetIncomeInr;
   final String rationaleLocal;
   final double? districtAcreSharePct;
+  final bool hasFinancialEstimate;
+  final String? recommendationTier;
+  final String? priceSourceType;
+  final String? priceObservationDate;
+  final String? costCoverageStatus;
+  final List<String> missingEvidence;
 
   const CropIncomePrediction({
     required this.cropId,
@@ -196,10 +202,17 @@ class CropIncomePrediction {
     required this.expectedNetIncomeInr,
     required this.rationaleLocal,
     required this.districtAcreSharePct,
+    this.hasFinancialEstimate = true,
+    this.recommendationTier,
+    this.priceSourceType,
+    this.priceObservationDate,
+    this.costCoverageStatus,
+    this.missingEvidence = const [],
   });
 
   factory CropIncomePrediction.fromJson(Map<String, dynamic> j) {
     final cb = (j['costBreakdown'] as Map<String, dynamic>?) ?? {};
+    final rawNet = j['expectedNetIncomeInr'] as num?;
     return CropIncomePrediction(
       cropId: (j['cropId'] ?? '').toString(),
       cropNameEn: (j['cropNameEn'] ?? '').toString(),
@@ -212,9 +225,15 @@ class CropIncomePrediction {
       grossRevenueInr: (j['grossRevenueInr'] as num?)?.toInt() ?? 0,
       fuelAndMachineryInr: (cb['fuelAndMachineryInr'] as num?)?.toInt(),
       totalInputCostInr: (cb['totalInputCostInr'] as num?)?.toInt() ?? 0,
-      expectedNetIncomeInr: (j['expectedNetIncomeInr'] as num?)?.toInt() ?? 0,
+      expectedNetIncomeInr: rawNet?.toInt() ?? 0,
       rationaleLocal: (j['rationaleLocal'] ?? '').toString(),
       districtAcreSharePct: (j['districtAcreSharePct'] as num?)?.toDouble(),
+      hasFinancialEstimate: j['hasFinancialEstimate'] as bool? ?? (rawNet != null),
+      recommendationTier: j['recommendationTier']?.toString(),
+      priceSourceType: j['priceSourceType']?.toString(),
+      priceObservationDate: j['priceObservationDate']?.toString(),
+      costCoverageStatus: j['costCoverageStatus']?.toString(),
+      missingEvidence: (j['missingEvidence'] as List? ?? []).map((e) => e.toString()).toList(),
     );
   }
 }

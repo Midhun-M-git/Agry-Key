@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../utils/localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import '../core/locale_provider.dart';
 import '../i18n/translations.dart';
@@ -20,9 +21,14 @@ class LoginScreen extends ConsumerStatefulWidget {
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final TextEditingController phoneController = TextEditingController();
+  final TextEditingController passwordController = TextEditingController();
+  final TextEditingController fullNameController = TextEditingController();
   late final stt.SpeechToText _speech;
   bool _isLoading = false;
   bool _isListening = false;
+  bool _usePasswordAuth = true;
+  bool _isCreateAccount = false;
+  bool _obscurePassword = true;
 
   @override
   void initState() {
@@ -44,6 +50,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   void dispose() {
     _speech.stop();
     phoneController.dispose();
+    passwordController.dispose();
+    fullNameController.dispose();
     super.dispose();
   }
 
@@ -101,6 +109,130 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       return "+91${digits.substring(1)}";
     }
     return null;
+  }
+
+  Future<void> _submitPasswordAuth() async {
+    final normalized = _normalizeInput(phoneController.text.trim());
+    if (normalized == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            L10n.get(
+              "Please enter a valid 10-digit mobile number",
+              "ദയവായി സാധുവായ 10 അക്ക മൊബൈൽ നമ്പർ നൽകുക",
+              "कृपया 10 अंकों का वैध मोबाइल नंबर दर्ज करें",
+              "சரியான 10 இலக்க மொபைல் எண்ணை உள்ளிடவும்",
+            ),
+          ),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+      return;
+    }
+
+    final password = passwordController.text.trim();
+    if (password.length < 4) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            L10n.get(
+              "Enter a password or PIN with at least 4 characters",
+              "കുറഞ്ഞത് 4 അക്ഷരങ്ങളുള്ള പാസ്‌വേഡ് അല്ലെങ്കിൽ പിൻ നൽകുക",
+              "कम से कम 4 अक्षरों का पासवर्ड या पिन दर्ज करें",
+              "குறைந்தது 4 எழுத்துகள் கொண்ட கடவுச்சொல் அல்லது பின்னை உள்ளிடவும்",
+            ),
+          ),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+
+    final selectedRole = ref.read(authProvider).selectedRole.isNotEmpty
+        ? ref.read(authProvider).selectedRole
+        : "FARMER";
+    final langCode = ref.read(localeProvider).languageCode;
+
+    try {
+      ref.read(authProvider.notifier).setPhoneNumber(normalized);
+      await TokenService.saveLanguage(ref.read(languageProvider))
+          .timeout(const Duration(seconds: 5));
+      await TokenService.saveRole(selectedRole)
+          .timeout(const Duration(seconds: 5));
+    } catch (error) {
+      debugPrint('[Login] Could not save login state: $error');
+    }
+
+    final result = _isCreateAccount
+        ? await ApiService.register(
+            phoneNumber: normalized,
+            password: password,
+            fullName: fullNameController.text.trim().isEmpty
+                ? "Farmer"
+                : fullNameController.text.trim(),
+            role: selectedRole,
+            preferredLanguage: langCode,
+          )
+        : await ApiService.login(
+            phoneNumber: normalized,
+            password: password,
+          );
+
+    if (!mounted) return;
+    setState(() => _isLoading = false);
+
+    if (result["success"] == true) {
+      final isNewUser = result["is_new_user"] == true || _isCreateAccount;
+      final accessToken = result["access_token"] as String? ?? "";
+      final refreshToken = result["refresh_token"] as String? ?? "";
+      final userData = result["user"] as Map<String, dynamic>? ?? {};
+
+      if (accessToken.isNotEmpty) {
+        await TokenService.saveTokens(
+          accessToken: accessToken,
+          refreshToken: refreshToken,
+        );
+        ref.read(authProvider.notifier).setTokens(
+              accessToken: accessToken,
+              refreshToken: refreshToken,
+            );
+      }
+
+      final userName =
+          (userData["full_name"] as String?) ?? fullNameController.text.trim();
+      final role = (userData["role"] as String?) ?? selectedRole;
+      final rawProfileId = userData["farmer_profile_id"];
+      AppState.farmerProfileId =
+          rawProfileId != null ? int.tryParse(rawProfileId.toString()) : null;
+      if (userName.isNotEmpty) {
+        ref.read(userProvider.notifier).update(userName: userName);
+      }
+      if (role.isNotEmpty) {
+        ref.read(authProvider.notifier).setRole(role);
+      }
+      await TokenService.saveUserDetails(
+        userName: userName,
+        phoneNumber: normalized,
+      );
+
+      if (!mounted) return;
+      if (role == "BUYER") {
+        context.go('/buyer');
+      } else if (isNewUser) {
+        context.go('/location-setup');
+      } else {
+        context.go('/dashboard');
+      }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(result["message"] ?? "Authentication failed"),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    }
   }
 
   Future<void> sendOtp() async {
@@ -330,6 +462,58 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         Row(
                           children: [
                             Expanded(
+                              child: ChoiceChip(
+                                key: const Key('login_mode_password'),
+                                label: Center(
+                                  child: Text(
+                                    L10n.get(
+                                      'Password / PIN',
+                                      'പാസ്‌വേഡ് / പിൻ',
+                                      'पासवर्ड / पिन',
+                                      'கடவுச்சொல் / பின்',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                selected: _usePasswordAuth,
+                                selectedColor: const Color(0xFFE8F5E9),
+                                onSelected: (_) =>
+                                    setState(() => _usePasswordAuth = true),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ChoiceChip(
+                                key: const Key('login_mode_otp'),
+                                label: Center(
+                                  child: Text(
+                                    L10n.get(
+                                      'Mobile OTP',
+                                      'മൊബൈൽ OTP',
+                                      'मोबाइल OTP',
+                                      'மொபைல் OTP',
+                                    ),
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                selected: !_usePasswordAuth,
+                                selectedColor: const Color(0xFFE8F5E9),
+                                onSelected: (_) =>
+                                    setState(() => _usePasswordAuth = false),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
                               child: Text(
                                 L10n.get('Mobile number', 'മൊബൈൽ നമ്പർ',
                                     'मोबाइल नंबर', 'மொபைல் எண்'),
@@ -390,11 +574,89 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             ),
                           ),
                         ),
+                        if (_usePasswordAuth) ...[
+                          if (_isCreateAccount) ...[
+                            const SizedBox(height: 12),
+                            TextField(
+                              controller: fullNameController,
+                              textCapitalization: TextCapitalization.words,
+                              decoration: InputDecoration(
+                                prefixIcon: const Icon(Icons.person_outline,
+                                    color: Color(0xFF2E7D32)),
+                                hintText: L10n.get(
+                                  'Your name (optional)',
+                                  'നിങ്ങളുടെ പേര്',
+                                  'आपका नाम',
+                                  'உங்கள் பெயர்',
+                                ),
+                                filled: true,
+                                fillColor: Colors.white,
+                                border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(12)),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide:
+                                      BorderSide(color: Colors.grey.shade300),
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: const BorderSide(
+                                      color: Color(0xFF2E7D32), width: 1.5),
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: 12),
+                          TextField(
+                            key: const Key('login_password_field'),
+                            controller: passwordController,
+                            obscureText: _obscurePassword,
+                            decoration: InputDecoration(
+                              prefixIcon: const Icon(Icons.lock_outline,
+                                  color: Color(0xFF2E7D32)),
+                              hintText: L10n.get(
+                                'Password or 4-digit PIN',
+                                'പാസ്‌വേഡ് അല്ലെങ്കിൽ 4 അക്ക പിൻ',
+                                'पासवर्ड या 4 अंकों का पिन',
+                                'கடவுச்சொல் அல்லது 4 இலக்க பின்',
+                              ),
+                              filled: true,
+                              fillColor: Colors.white,
+                              suffixIcon: IconButton(
+                                icon: Icon(
+                                  _obscurePassword
+                                      ? Icons.visibility_outlined
+                                      : Icons.visibility_off_outlined,
+                                  color: Colors.grey.shade600,
+                                ),
+                                onPressed: () => setState(
+                                    () => _obscurePassword = !_obscurePassword),
+                              ),
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12)),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide:
+                                    BorderSide(color: Colors.grey.shade300),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(
+                                    color: Color(0xFF2E7D32), width: 1.5),
+                              ),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 14),
                         SizedBox(
                           height: 52,
                           child: ElevatedButton(
-                            onPressed: _isLoading ? null : sendOtp,
+                            key: const Key('login_submit_button'),
+                            onPressed: _isLoading
+                                ? null
+                                : (_usePasswordAuth
+                                    ? _submitPasswordAuth
+                                    : sendOtp),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xFF4CAF50),
                               foregroundColor: Colors.white,
@@ -415,12 +677,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                       const SizedBox(width: 8),
                                       Expanded(
                                         child: Text(
-                                          L10n.get(
-                                            'Continue with mobile number',
-                                            'മൊബൈൽ നമ്പർ ഉപയോഗിച്ച് തുടരുക',
-                                            'मोबाइल नंबर से आगे बढ़ें',
-                                            'மொபைல் எண் மூலம் தொடரவும்',
-                                          ),
+                                          _usePasswordAuth
+                                              ? (_isCreateAccount
+                                                  ? L10n.get(
+                                                      'Create free account',
+                                                      'സൗജന്യ അക്കൗണ്ട് തുടങ്ങുക',
+                                                      'मुफ्त खाता बनाएं',
+                                                      'இலவச கணக்கை உருவாக்கவும்',
+                                                    )
+                                                  : L10n.get(
+                                                      'Sign in',
+                                                      'ലോഗിൻ ചെയ്യുക',
+                                                      'लॉग इन करें',
+                                                      'உள்நுழையவும்',
+                                                    ))
+                                              : L10n.get(
+                                                  'Send OTP to mobile',
+                                                  'മൊബൈലിലേക്ക് OTP അയയ്ക്കുക',
+                                                  'मोबाइल पर OTP भेजें',
+                                                  'மொபைலுக்கு OTP அனுப்பவும்',
+                                                ),
                                           textAlign: TextAlign.center,
                                           maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
@@ -433,7 +709,34 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                   ),
                           ),
                         ),
-                        const SizedBox(height: 14),
+                        if (_usePasswordAuth) ...[
+                          const SizedBox(height: 8),
+                          TextButton(
+                            key: const Key('toggle_create_account_button'),
+                            onPressed: () => setState(
+                                () => _isCreateAccount = !_isCreateAccount),
+                            child: Text(
+                              _isCreateAccount
+                                  ? L10n.get(
+                                      'Already registered? Sign in',
+                                      'നേരത്തെ അക്കൗണ്ട് ഉണ്ടോ? ലോഗിൻ ചെയ്യുക',
+                                      'पहले से खाता है? लॉग इन करें',
+                                      'ஏற்கனவே கணக்கு உள்ளதா? உள்நுழையவும்',
+                                    )
+                                  : L10n.get(
+                                      'New farmer? Create free account',
+                                      'പുതിയ കർഷകനാണോ? സൗജന്യ അക്കൗണ്ട് തുടങ്ങുക',
+                                      'नए किसान हैं? मुफ्त खाता बनाएं',
+                                      'புதிய விவசாயியா? இலவச கணக்கை உருவாக்கவும்',
+                                    ),
+                              style: const TextStyle(
+                                color: Color(0xFF1B5E20),
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
                         Row(
                           children: [
                             const Icon(Icons.verified_user_outlined,
@@ -441,10 +744,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                L10n.get(
-                                  'OTP verification is secure. WebOTP SMS ready.',
-                                  'OTP സുരക്ഷിതമാണ്. WebOTP SMS തയ്യാറാണ്.',
-                                ),
+                                _usePasswordAuth
+                                    ? L10n.get(
+                                        'Free instant login — no SMS needed.',
+                                        'സൗജന്യ ലോഗിൻ — SMS ആവശ്യമില്ല.',
+                                        'मुफ्त तुरंत लॉगिन — SMS की आवश्यकता नहीं।',
+                                        'இலவச உடனடி உள்நுழைவு — SMS தேவையில்லை.',
+                                      )
+                                    : L10n.get(
+                                        'OTP verification requires active SMS gateway or staging test number.',
+                                        'OTP ലോഗിന് SMS സേവനം അല്ലെങ്കിൽ ടെസ്റ്റ് നമ്പർ ആവശ്യമാണ്.',
+                                      ),
                                 style: const TextStyle(
                                     fontSize: 11, color: Colors.black54),
                               ),

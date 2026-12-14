@@ -24,6 +24,7 @@ class _PlotFormEntry {
   final TextEditingController soilTypeController;
   final TextEditingController waterSourceController;
   final TextEditingController cropController;
+  bool? cropSowed;
   Map<String, dynamic>? boundaryGeoJson;
   String? measurementMethod;
   String? measurementSource;
@@ -42,6 +43,7 @@ class _PlotFormEntry {
     String soilType = '',
     String waterSource = '',
     String crop = '',
+    this.cropSowed,
     this.boundaryGeoJson,
     this.measurementMethod,
     this.measurementSource,
@@ -316,6 +318,7 @@ class _FarmerOnboardingScreenState
               soilType: p.soilType ?? '',
               waterSource: p.waterSource ?? '',
               crop: p.cropsCurrentlyGrown.join(', '),
+              cropSowed: p.cropSowed ?? (p.cropsCurrentlyGrown.isNotEmpty ? true : null),
               boundaryGeoJson: p.boundaryGeoJson,
               measurementMethod: p.measurementMethod,
               measurementSource: p.measurementSource,
@@ -514,11 +517,21 @@ class _FarmerOnboardingScreenState
         return;
       }
 
-      final crops = cropText
-          .split(',')
-          .map((c) => c.trim())
-          .where((c) => c.isNotEmpty)
-          .toList();
+      final crops = entry.cropSowed == false
+          ? <String>[]
+          : cropText
+              .split(',')
+              .map((c) => c.trim())
+              .where((c) => c.isNotEmpty)
+              .toList();
+
+      if (entry.cropSowed == true && crops.isEmpty) {
+        setState(() {
+          _submitError =
+              'Plot "$plotName": Specify the crop already grown on this plot, or switch to Not grown yet.';
+        });
+        return;
+      }
 
       validatedPlots.add(
         Plot(
@@ -528,6 +541,8 @@ class _FarmerOnboardingScreenState
           soilType: soilType,
           waterSource: waterSource,
           cropsCurrentlyGrown: crops,
+          cropSowed: entry.cropSowed,
+          currentCrop: entry.cropSowed == true && crops.isNotEmpty ? crops.first : null,
           latitude: entry.latitude,
           longitude: entry.longitude,
           boundaryGeoJson: entry.boundaryGeoJson,
@@ -1220,13 +1235,42 @@ class _FarmerOnboardingScreenState
                               ),
                             ),
                             const SizedBox(height: 12),
-                            TextField(
-                              controller: _plotEntries[i].cropController,
-                              decoration: const InputDecoration(
-                                labelText: "Crops Currently Grown (Optional, comma-separated)",
-                                border: OutlineInputBorder(),
-                              ),
+                            const Text(
+                              "Have you already grown a crop on this plot?",
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                             ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                ChoiceChip(
+                                  label: const Text("No — Suggest alternate crops"),
+                                  selected: _plotEntries[i].cropSowed == false,
+                                  onSelected: (_) => setState(() {
+                                    _plotEntries[i].cropSowed = false;
+                                    _plotEntries[i].cropController.clear();
+                                  }),
+                                ),
+                                ChoiceChip(
+                                  label: const Text("Yes — Already grown / sowed"),
+                                  selected: _plotEntries[i].cropSowed == true,
+                                  onSelected: (_) => setState(() {
+                                    _plotEntries[i].cropSowed = true;
+                                  }),
+                                ),
+                              ],
+                            ),
+                            if (_plotEntries[i].cropSowed == true) ...[
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _plotEntries[i].cropController,
+                                decoration: const InputDecoration(
+                                  labelText: "Crop Currently Grown *",
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),

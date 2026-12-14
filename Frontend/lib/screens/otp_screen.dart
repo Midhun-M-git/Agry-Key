@@ -22,6 +22,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
   bool _isResending = false;
   int _cooldownSeconds = 60;
   Timer? _cooldownTimer;
+  String _lastAutoSubmittedCode = '';
 
   @override
   void initState() {
@@ -36,8 +37,15 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
     });
 
     _otpController.addListener(() {
+      if (!mounted) return;
+      final code = _otpController.text.trim();
       setState(() {});
-      if (_otpController.text.length == 6 && !_isVerifying) {
+      if (code.length < 6) {
+        _lastAutoSubmittedCode = '';
+      } else if (code.length == 6 &&
+          !_isVerifying &&
+          _lastAutoSubmittedCode != code) {
+        _lastAutoSubmittedCode = code;
         _verifyOtp();
       }
     });
@@ -99,19 +107,24 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
     });
 
     if (result["success"] == true) {
+      _lastAutoSubmittedCode = '';
+      _otpController.clear();
       _startCooldownTimer();
+      final developmentOtp = result["development_otp"] as String?;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            L10n.get(
-              "New verification code sent to your phone",
-              "പുതിയ പരിശോധന കോഡ് അയച്ചു",
-              "नया सत्यापन कोड भेजा गया",
-              "புதிய சரிபார்ப்பு குறியீடு அனுப்பப்பட்டது",
-            ),
+            developmentOtp != null && developmentOtp.isNotEmpty
+                ? "Staging test OTP: $developmentOtp"
+                : L10n.get(
+                    "New verification code sent to your phone",
+                    "പുതിയ പരിശോധന കോഡ് അയച്ചു",
+                    "नया सत्यापन कोड भेजा गया",
+                    "புதிய சரிபார்ப்பு குறியீடு அனுப்பப்பட்டது",
+                  ),
           ),
           backgroundColor: Colors.green.shade700,
-          duration: const Duration(seconds: 5),
+          duration: const Duration(seconds: 6),
         ),
       );
     } else {

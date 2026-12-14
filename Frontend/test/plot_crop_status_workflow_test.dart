@@ -1,0 +1,372 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:visibility_detector/visibility_detector.dart';
+
+import 'package:agrikey/core/app_state.dart';
+import 'package:agrikey/l10n/app_localizations.dart';
+import 'package:agrikey/models/decision_plan.dart';
+import 'package:agrikey/models/farm.dart';
+import 'package:agrikey/screens/dashboard_screen.dart';
+import 'package:agrikey/screens/login_screen.dart';
+import 'package:agrikey/screens/plot_auto_analysis_screen.dart';
+import 'package:agrikey/services/api_service.dart';
+import 'package:agrikey/services/decision_service.dart';
+import 'package:agrikey/widgets/front_page_income_card.dart';
+
+class _FakeWorkflowDecisionService extends DecisionService {
+  bool? storedCropSowed;
+  String? storedCurrentCrop;
+  int cropStatusUpdateCalls = 0;
+
+  _FakeWorkflowDecisionService({
+    this.storedCropSowed,
+  });
+
+  @override
+  Future<SavedFarmProfile> getSavedFarmProfile() async {
+    return SavedFarmProfile(
+      farmerProfileId: 77,
+      state: 'Kerala',
+      district: 'Thrissur',
+      latitude: 10.5276,
+      longitude: 76.2144,
+      plots: [
+        Plot(
+          id: 11,
+          plotName: 'Home Plot',
+          acreage: 0.34,
+          areaHa: 0.1376,
+          soilType: 'LATERITE',
+          waterSource: 'Open Well',
+          latitude: 10.5276,
+          longitude: 76.2144,
+          farmerConfirmed: true,
+          cropSowed: storedCropSowed,
+          currentCrop: storedCurrentCrop,
+          cropsCurrentlyGrown: storedCropSowed == true && storedCurrentCrop != null
+              ? [storedCurrentCrop!]
+              : const [],
+        ),
+      ],
+      totalAcreage: 0.34,
+      totalAreaHa: 0.1376,
+      farmAreaComplete: true,
+    );
+  }
+
+  @override
+  Future<Plot> updatePlotCropStatus(
+    int plotId, {
+    required bool cropSowed,
+    String? currentCrop,
+  }) async {
+    cropStatusUpdateCalls++;
+    storedCropSowed = cropSowed;
+    storedCurrentCrop = cropSowed ? currentCrop : null;
+    return Plot(
+      id: plotId,
+      plotName: 'Home Plot',
+      acreage: 0.34,
+      areaHa: 0.1376,
+      soilType: 'LATERITE',
+      waterSource: 'Open Well',
+      latitude: 10.5276,
+      longitude: 76.2144,
+      farmerConfirmed: true,
+      cropSowed: storedCropSowed,
+      currentCrop: storedCurrentCrop,
+      cropsCurrentlyGrown: storedCropSowed == true && storedCurrentCrop != null
+          ? [storedCurrentCrop!]
+          : const [],
+    );
+  }
+
+  @override
+  Future<Map<String, dynamic>> autoRecommendCrops({
+    int? plotId,
+    double? latitude,
+    double? longitude,
+    String? village,
+    String? subDistrict,
+    String? district,
+    String? state,
+    String? geoType,
+    String locationSource = 'GPS',
+    String? originalCrop,
+    String? season,
+    double? farmArea,
+    String areaUnit = 'acres',
+    bool? irrigationAvailable,
+  }) async {
+    // Realistic non-ML cached mandi + cost response (forecast_verified=false)
+    return {
+      'location_context': {'state': 'Kerala', 'district': 'Thrissur'},
+      'geo_resolution_status': 'RESOLVED',
+      'data_collection_status': {
+        'weather': {'status': 'AVAILABLE', 'data_quality': 'HISTORICAL'},
+        'soil': {'status': 'AVAILABLE', 'provenance': 'FARMER_LABORATORY'},
+        'market': {'status': 'AVAILABLE', 'data_quality': 'HISTORICAL'},
+        'fuel': {'status': 'UNAVAILABLE'},
+      },
+      'recommended_alternatives': [
+        {
+          'crop_id': 'banana',
+          'crop_name': 'Banana',
+          'suitability_status': 'FEASIBLE',
+          'recommendation_tier': 'EVIDENCE_BACKED_ESTIMATE',
+          'forecast_verified': false,
+          'price_source_type': 'CACHED_MANDI',
+          'price_observation_date': '2026-12-11',
+          'cost_coverage_status': 'COMPLETE_COSTS',
+          'expected_yield_t_ha': 28.0,
+          'expected_price_inr_per_tonne': 42000.0,
+          'total_cultivation_cost_inr': 22000.0,
+          'expected_net_profit_inr': 38000.0,
+          'confidence_level': 'MEDIUM',
+          'data_quality': 'HISTORICAL',
+          'market_availability': '2 mandis',
+          'main_risks': <String>[],
+          'explanation': 'Strong return from Thrissur mandi cache.',
+        },
+        {
+          'crop_id': 'paddy',
+          'crop_name': 'Paddy',
+          'suitability_status': 'FEASIBLE',
+          'recommendation_tier': 'EVIDENCE_BACKED_ESTIMATE',
+          'forecast_verified': false,
+          'price_source_type': 'CACHED_MANDI',
+          'price_observation_date': '2026-12-11',
+          'cost_coverage_status': 'COMPLETE_COSTS',
+          'expected_yield_t_ha': 4.2,
+          'expected_price_inr_per_tonne': 28500.0,
+          'total_cultivation_cost_inr': 9500.0,
+          'expected_net_profit_inr': 14200.0,
+          'confidence_level': 'MEDIUM',
+          'data_quality': 'HISTORICAL',
+          'market_availability': '2 mandis',
+          'main_risks': <String>[],
+          'explanation': 'Reliable season match.',
+        },
+      ],
+      'stale_warnings': <String>[],
+    };
+  }
+
+  @override
+  Future<DecisionPlanResponse> createDecisionPlan(DecisionPlanRequest request) {
+    throw UnimplementedError();
+  }
+}
+
+Widget _wrapApp(Widget home, DecisionService service) {
+  return ProviderScope(
+    overrides: [decisionServiceProvider.overrideWithValue(service)],
+    child: MaterialApp(
+      locale: const Locale('en'),
+      supportedLocales: AppLocalizations.supportedLocales,
+      localizationsDelegates: const [
+        AppLocalizations.delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      home: home,
+    ),
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    VisibilityDetectorController.instance.updateInterval = Duration.zero;
+    SharedPreferences.setMockInitialValues({
+      'location_confirmed_by_user': true,
+      'state': 'Kerala',
+      'district': 'Thrissur',
+      'user_location': 'Thrissur, Kerala',
+    });
+    AppState.farmerProfileId = 77;
+    AppState.state = 'Kerala';
+    AppState.district = 'Thrissur';
+    AppState.userLocation = 'Thrissur, Kerala';
+    AppState.farmPayload = {'farmer_profile_id': 77};
+  });
+
+  tearDown(() {
+    VisibilityDetectorController.instance.updateInterval =
+        const Duration(milliseconds: 500);
+  });
+
+  testWidgets(
+      'Dashboard prompts grown vs not grown and shows alternate crop suggestions (no Choose a crop fallback)',
+      (tester) async {
+    final service = _FakeWorkflowDecisionService(storedCropSowed: null);
+
+    await tester.pumpWidget(_wrapApp(const DashboardScreen(), service));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    // 1. Renders FrontPageIncomeCard with cached mandi data instead of "Choose a crop"
+    expect(find.byType(FrontPageIncomeCard), findsOneWidget);
+    expect(find.text('Choose a crop'), findsNothing);
+    expect(find.byKey(const Key('plot_crop_status_prompt_card')), findsOneWidget);
+
+    // 2. Selecting "No — Suggest alternate crops" saves crop_sowed=false and shows alternate crops
+    await tester.tap(find.byKey(const Key('plot_not_grown_btn')));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(service.cropStatusUpdateCalls, 1);
+    expect(service.storedCropSowed, isFalse);
+    expect(find.byKey(const Key('plot_crop_status_prompt_card')), findsNothing);
+    expect(find.text('Crop ideas for your farm'), findsOneWidget);
+    expect(find.text('Paddy'), findsWidgets);
+  });
+
+  testWidgets(
+      'Selecting Already grown locks active crop workflow and hides alternate crop ideas',
+      (tester) async {
+    final service = _FakeWorkflowDecisionService(storedCropSowed: null);
+
+    await tester.pumpWidget(_wrapApp(const DashboardScreen(), service));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    await tester.tap(find.byKey(const Key('plot_already_grown_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Which crop did you grow?'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Paddy'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    expect(service.storedCropSowed, isTrue);
+    expect(service.storedCurrentCrop, 'Paddy');
+    expect(find.text('Crop ideas for your farm'), findsNothing);
+  });
+
+  testWidgets(
+      'PlotAutoAnalysisScreen asks grown vs not grown and validates crop selection when sowed',
+      (tester) async {
+    final service = _FakeWorkflowDecisionService();
+
+    await tester.pumpWidget(
+      _wrapApp(
+        const PlotAutoAnalysisScreen(
+          plotId: 11,
+          centroidLat: 10.5276,
+          centroidLon: 76.2144,
+          areaAcres: 0.34,
+          areaCents: 34.0,
+          areaHa: 0.1376,
+          vertices: [
+            LatLng(10.527, 76.214),
+            LatLng(10.528, 76.214),
+            LatLng(10.528, 76.215),
+          ],
+          measurementMethod: 'MANUAL_MAP',
+          measurementSource: 'MAP_MARKED',
+        ),
+        service,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+        find.byKey(const Key('plot_analysis_crop_status_card')), findsOneWidget);
+
+    // Selecting "Yes — Already grown" without picking a crop shows validation
+    await tester.tap(find.byKey(const Key('analysis_already_grown_chip')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm_save_plot_analysis')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Please choose which crop is currently grown on this plot.'),
+      findsOneWidget,
+    );
+    expect(service.cropStatusUpdateCalls, 0);
+
+    // Switching to "No — Suggest alternate crops" saves crop_sowed=false on confirm
+    await tester.tap(find.byKey(const Key('analysis_not_grown_chip')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm_save_plot_analysis')));
+    await tester.pumpAndSettle();
+    expect(service.cropStatusUpdateCalls, 1);
+    expect(service.storedCropSowed, isFalse);
+  });
+
+  testWidgets(
+      'LoginScreen exposes free Password/PIN sign-in & registration alongside Mobile OTP',
+      (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          locale: const Locale('en'),
+          supportedLocales: const [Locale('en'), Locale('ml')],
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: const LoginScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('login_mode_password')), findsOneWidget);
+    expect(find.byKey(const Key('login_mode_otp')), findsOneWidget);
+    expect(find.byKey(const Key('login_password_field')), findsOneWidget);
+    expect(find.text('Sign in'), findsOneWidget);
+
+    final toggleCreateBtn = find.byKey(const Key('toggle_create_account_button'));
+    await tester.ensureVisible(toggleCreateBtn);
+    await tester.tap(toggleCreateBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Create free account'), findsOneWidget);
+
+    final otpModeChip = find.byKey(const Key('login_mode_otp'));
+    await tester.ensureVisible(otpModeChip);
+    await tester.tap(otpModeChip);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('login_password_field')), findsNothing);
+    expect(find.text('Send OTP to mobile'), findsOneWidget);
+  });
+
+  test('ApiService.requestJson preserves HTTP PATCH method and JSON body',
+      () async {
+    String? sentMethod;
+    String? sentBody;
+    ApiService.clientOverride = MockClient((request) async {
+      sentMethod = request.method;
+      sentBody = request.body;
+      return http.Response('{"id": 2, "crop_sowed": true}', 200);
+    });
+    try {
+      final res = await ApiService.requestJson(
+        method: 'PATCH',
+        endpoint: '/api/v1/onboarding/plots/2/crop-status',
+        body: {'crop_sowed': true, 'current_crop': 'Paddy'},
+      );
+      expect(sentMethod, 'PATCH');
+      expect(sentBody, contains('Paddy'));
+      expect(res['crop_sowed'], isTrue);
+    } finally {
+      ApiService.clientOverride = null;
+    }
+  });
+}

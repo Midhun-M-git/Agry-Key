@@ -241,6 +241,10 @@ class ApiService {
           return await client
               .put(uri, headers: headers, body: encodedBody)
               .timeout(timeout);
+        case 'PATCH':
+          return await client
+              .patch(uri, headers: headers, body: encodedBody)
+              .timeout(timeout);
         case 'DELETE':
           return await client
               .delete(uri, headers: headers, body: encodedBody)
@@ -390,31 +394,37 @@ class ApiService {
     required String password,
   }) async {
     try {
-      final response = await http.post(
-        Uri.parse(
-          '${ApiConfig.baseUrl}/api/v1/auth/login',
-        ),
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({
-          "phone_number": phoneNumber,
-          "password": password,
-        }),
-      );
+      final response = await http
+          .post(
+            Uri.parse('${ApiConfig.baseUrl}/api/v1/auth/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              "phone_number": phoneNumber,
+              "password": password,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
 
+      final data = jsonDecode(response.body);
       if (response.statusCode == 200 || response.statusCode == 201) {
-        return jsonDecode(response.body);
+        return {
+          "success": true,
+          "access_token": data["access_token"],
+          "refresh_token": data["refresh_token"],
+          "user": data["user"],
+          "is_new_user": data["is_new_user"] ?? false,
+        };
       }
 
       return {
         "success": false,
-        "message": "Login failed",
+        "message": data["detail"] ?? data["message"] ?? "Login failed",
       };
     } catch (e) {
       return {
         "success": false,
-        "message": e.toString(),
+        "message":
+            "Unable to connect to Agry-Key server. Please check your internet connection.",
       };
     }
   }
@@ -428,34 +438,40 @@ class ApiService {
     required String preferredLanguage,
   }) async {
     try {
-      final response = await http.post(
-        Uri.parse(
-          '${ApiConfig.baseUrl}/api/v1/auth/register',
-        ),
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({
-          "phone_number": phoneNumber,
-          "password": password,
-          "full_name": fullName,
-          "role": role,
-          "preferred_language": preferredLanguage,
-        }),
-      );
+      final response = await http
+          .post(
+            Uri.parse('${ApiConfig.baseUrl}/api/v1/auth/register'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              "phone_number": phoneNumber,
+              "password": password,
+              "full_name": fullName,
+              "role": role,
+              "preferred_language": preferredLanguage,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
 
+      final data = jsonDecode(response.body);
       if (response.statusCode == 200 || response.statusCode == 201) {
-        return jsonDecode(response.body);
+        return {
+          "success": true,
+          "access_token": data["access_token"],
+          "refresh_token": data["refresh_token"],
+          "user": data,
+          "is_new_user": true,
+        };
       }
 
       return {
         "success": false,
-        "message": "Registration failed",
+        "message": data["detail"] ?? data["message"] ?? "Registration failed",
       };
     } catch (e) {
       return {
         "success": false,
-        "message": e.toString(),
+        "message":
+            "Unable to connect to Agry-Key server. Please check your internet connection.",
       };
     }
   }

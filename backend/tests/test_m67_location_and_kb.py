@@ -150,7 +150,8 @@ def test_location_hierarchy_district_isolation_and_stale_cache(db_session):
     assert idk_ctx["market"]["is_stale"] is True
     assert any("stale" in w.lower() for w in idk_ctx["stale_warnings"])
     assert idk_ctx["market"]["geographic_resolution"] == "DISTRICT"
-    assert ktm_ctx["market"]["geographic_resolution"] == "STATE"
+    assert ktm_ctx["market"]["status"] == "UNAVAILABLE"
+    assert ktm_ctx["market"]["geographic_resolution"] == "DISTRICT"
 
 
 def test_data_quality_status_endpoint_and_auto_recommend_workflow(db_session):
