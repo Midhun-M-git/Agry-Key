@@ -26,6 +26,7 @@ from app.schemas.decision import (
     WaterPlanInput,
 )
 from app.services.agricultural_data_service import agricultural_data_service
+from app.services.crop_advice_availability import crop_advice_availability
 from app.services.decision_orchestration_service import (
     _dedupe_preserve_order,
     apply_authoritative_farm_profile,
@@ -37,6 +38,14 @@ from app.services.location_intelligence_service import resolve_location_agricult
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/decision", tags=["Decision Planning"])
+
+
+def _crop_advice_disclosures(db: Session, *, state, district, requested=None):
+    names = list(dict.fromkeys([*(requested or []), "Cotton", "Maize", "Pulses", "Wheat"]))
+    return [
+        crop_advice_availability(name, db=db, state=state, district=district)
+        for name in names
+    ]
 
 
 @router.post("/plan", response_model=DecisionPlanResponse)
@@ -79,6 +88,16 @@ async def plan_farm_decisions_endpoint(
         response = response.model_copy(
             update={"warnings": _dedupe_preserve_order(list(response.warnings) + profile_notes)}
         )
+    response = response.model_copy(
+        update={
+            "crop_advice_availability": _crop_advice_disclosures(
+                db,
+                state=effective_request.state,
+                district=effective_request.district,
+                requested=effective_request.crops,
+            )
+        }
+    )
     return response
 
 
@@ -131,6 +150,10 @@ async def auto_recommend_crops_endpoint(
             decision_plan=None,
             stale_warnings=[ambiguity_msg],
             last_updated_at=datetime.now(timezone.utc).isoformat(),
+            crop_advice_availability=_crop_advice_disclosures(
+                db, state=request.state or profile.state, district=request.district or profile.district,
+                requested=[request.original_crop] if request.original_crop else None,
+            ),
         )
 
     eff_state = resolved_loc.get("state") or profile.state
@@ -165,6 +188,10 @@ async def auto_recommend_crops_endpoint(
             stale_warnings=list(loc_ctx.get("stale_warnings", [])) + [
                 "Income prediction withheld. Missing evidence includes " + ", ".join(s.replace("_", " ") for s in missing) + "."
             ], last_updated_at=datetime.now(timezone.utc).isoformat(),
+            crop_advice_availability=_crop_advice_disclosures(
+                db, state=eff_state, district=eff_district,
+                requested=[request.original_crop] if request.original_crop else None,
+            ),
         )
 
     soil_ctx = loc_ctx["soil"]
@@ -416,4 +443,8 @@ async def auto_recommend_crops_endpoint(
         decision_plan=None,
         stale_warnings=extra_warnings,
         last_updated_at=last_updated,
+        crop_advice_availability=_crop_advice_disclosures(
+            db, state=eff_state, district=eff_district,
+            requested=[request.original_crop] if request.original_crop else None,
+        ),
     )

@@ -135,10 +135,15 @@ class CropFeasibilityEngine:
             district=farm.district,
         )
         if crop is None:
+            region_label = f"{farm.district}, {farm.state}".strip(", ") or farm.state
             return CropFeasibilityResult(
                 crop_id=crop_name.strip().lower().replace(" ", "_"),
                 crop_name=crop_name,
                 status=FeasibilityStatus.INSUFFICIENT_DATA,
+                region_verification=(
+                    "VERIFIED" if self.catalog_adapter.is_region_verified(farm.state) else "UNVERIFIED"
+                ),
+                region=region_label,
                 feasible_max_area_ha=None,
                 missing_inputs=["documented_crop_profile"],
                 reasons=[f"No verified agronomic profile exists for '{crop_name}' in the crop catalog."],
@@ -283,6 +288,50 @@ class CropFeasibilityEngine:
         )
         # Re-resolve climate after DB weather context lookup if needed
         seasonal_climate, snapshot_climate = self._resolve_climate_sources(farm, context)
+
+        # 1. Regional applicability — fail closed before any Kerala catalog parameter evaluation
+        db_bench = self.data_service.get_db_yield_and_suitability_benchmarks(
+            db, crop.crop_name, context["state"], context["district"]
+        )
+        region_verified = self.catalog_adapter.is_region_verified(context["state"]) or bool(
+            db_bench.get("suitability_rows")
+        )
+        region_label = f"{context['district']}, {context['state']}".strip(", ") or context["state"]
+        if not region_verified:
+            state_name = context["state"]
+            reason = (
+                f"No verified agronomic profile exists for '{state_name}'. "
+                "Advice is only available for regions with a verified crop catalog."
+            )
+            ev = ConstraintEvaluation(
+                constraint_name="regional_applicability",
+                category=ConstraintCategory.MISSING_EVIDENCE,
+                outcome="UNKNOWN",
+                reason=reason,
+                observed_value=region_label,
+                threshold="Kerala or DB regional CropSuitability",
+                source="CropCatalogAdapter",
+            )
+            return CropFeasibilityResult(
+                crop_id=crop.crop_id,
+                crop_name=crop.crop_name,
+                status=FeasibilityStatus.INSUFFICIENT_DATA,
+                region_verification="UNVERIFIED",
+                region=region_label,
+                feasible_max_area_ha=None,
+                unknown_constraints=[ev],
+                missing_inputs=["regional_crop_validation"],
+                reasons=[reason],
+                suitability_score=None,
+                suitability_grade=None,
+                evidence_confidence="INSUFFICIENT",
+                data_provenance={
+                    "environmental_context_provenance": context.get("provenance", {}),
+                    "crop_catalog_citations": list(crop.agronomic_requirements.source_citations),
+                },
+                engine_version=self.ENGINE_VERSION,
+            )
+
         suit_res = self.suitability_service.evaluate_crop(crop.crop_name, context=context, db=db)
 
         req = crop.agronomic_requirements
@@ -319,36 +368,14 @@ class CropFeasibilityEngine:
                 source=source,
             ))
 
-        # 1. Regional applicability
-        db_bench = self.data_service.get_db_yield_and_suitability_benchmarks(
-            db, crop.crop_name, context["state"], context["district"]
-        )
-        region_verified = self.catalog_adapter.is_region_verified(context["state"]) or bool(
-            db_bench.get("suitability_rows")
-        )
-        if not region_verified:
-            missing_inputs.append("regional_crop_validation")
-            record(ConstraintEvaluation(
-                constraint_name="regional_applicability",
-                category=ConstraintCategory.SOFT_PREFERENCE,
-                outcome="CONDITIONAL",
-                reason=(
-                    f"Agronomic catalog thresholds are verified for Kerala; '{context['state']}' "
-                    "lacks verified local suitability records in database."
-                ),
-                observed_value=f"{context['district']}, {context['state']}",
-                threshold="Kerala or DB regional CropSuitability",
-                source="CropCatalogAdapter",
-            ))
-        else:
-            record(ConstraintEvaluation(
-                constraint_name="regional_applicability",
-                category=ConstraintCategory.HARD_CONSTRAINT,
-                outcome="PASS",
-                reason=f"Verified regional agronomic data applies to {context['state']}.",
-                observed_value=context["state"],
-                source="KAU / DES Kerala",
-            ))
+        record(ConstraintEvaluation(
+            constraint_name="regional_applicability",
+            category=ConstraintCategory.HARD_CONSTRAINT,
+            outcome="PASS",
+            reason=f"Verified regional agronomic data applies to {context['state']}.",
+            observed_value=context["state"],
+            source="KAU / DES Kerala" if self.catalog_adapter.is_region_verified(context["state"]) else "Verified DB CropSuitability",
+        ))
 
         # 2. Growing season & planting window
         season = context.get("season")
@@ -1439,6 +1466,8 @@ class CropFeasibilityEngine:
             crop_id=crop.crop_id,
             crop_name=crop.crop_name,
             status=status,
+            region_verification="VERIFIED",
+            region=region_label,
             feasible_max_area_ha=round(feasible_max_area, 4) if feasible_max_area is not None else None,
             water_balance=water_balance,
             hard_failures=hard_failures,

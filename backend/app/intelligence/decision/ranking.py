@@ -1091,7 +1091,10 @@ class MCDACropRankingEngine:
                 db=db,
             )
 
-            if feas.status in (FeasibilityStatus.INFEASIBLE, FeasibilityStatus.INSUFFICIENT_DATA):
+            if (
+                feas.status in (FeasibilityStatus.INFEASIBLE, FeasibilityStatus.INSUFFICIENT_DATA)
+                or feas.region_verification == "UNVERIFIED"
+            ):
                 excluded.append(ExcludedCropReport(
                     crop_id=feas.crop_id,
                     crop_name=feas.crop_name,
@@ -1257,6 +1260,8 @@ class MCDACropRankingEngine:
                 expected_price_inr_per_tonne=price_inr_t,
                 forecast_status=fc_status,
                 cost_coverage_status=fin_res.get("cost_coverage_status"),
+                cost_basis=fin_res.get("cost_basis", "A2"),
+                completeness_status=fin_res.get("completeness_status"),
                 yield_model_status=yield_res.get("yield_model_status"),
                 forecast_model_version=price_info.get("model_version"),
                 forecast_limitations=fc_limitations,

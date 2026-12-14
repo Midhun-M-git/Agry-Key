@@ -13,7 +13,7 @@ Supports exact Decimal conversions across INR/acre, INR/hectare, and total farm 
 
 from decimal import Decimal, ROUND_HALF_UP
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -30,7 +30,7 @@ ACRES_PER_HECTARE = Decimal("2.4710538")
 HECTARES_PER_ACRE = Decimal("0.40468564")
 TWO_PLACES = Decimal("0.01")
 
-# 13 Standardized Cultivation Cost Categories (Phase 4 specification)
+# 13 Standardized Paid-out Cultivation Cost Categories (CACP Cost A2 convention)
 COST_CATEGORIES: Tuple[str, ...] = (
     "land_preparation",
     "seeds_and_seedlings",
@@ -46,6 +46,18 @@ COST_CATEGORIES: Tuple[str, ...] = (
     "transportation",
     "miscellaneous",
 )
+A2_COST_CATEGORIES: Tuple[str, ...] = COST_CATEGORIES
+FAMILY_LABOUR_CATEGORIES: Tuple[str, ...] = ("family_labour_imputed",)
+C2_FIXED_CATEGORIES: Tuple[str, ...] = ("land_rent_opportunity", "interest_on_working_capital")
+OPTIONAL_COST_CATEGORIES: Tuple[str, ...] = (
+    "family_labour_imputed",
+    "land_rent_opportunity",
+    "interest_on_working_capital",
+    "crop_insurance",
+)
+ALL_COST_CATEGORIES: Tuple[str, ...] = A2_COST_CATEGORIES + OPTIONAL_COST_CATEGORIES
+CostBasisType = Literal["A2", "A2+FL", "C2"]
+VALID_COST_BASES: Tuple[str, ...] = ("A2", "A2+FL", "C2")
 
 COST_CATEGORY_LABELS: Dict[str, str] = {
     "land_preparation": "Land preparation",
@@ -61,6 +73,10 @@ COST_CATEGORY_LABELS: Dict[str, str] = {
     "packaging": "Packaging",
     "transportation": "Transportation",
     "miscellaneous": "Miscellaneous expenses",
+    "family_labour_imputed": "Imputed family labour",
+    "land_rent_opportunity": "Land rent / opportunity cost",
+    "interest_on_working_capital": "Interest on working / fixed capital",
+    "crop_insurance": "Crop insurance premium",
 }
 
 # Aliases mapping DB/legacy category names cleanly into the 13 standard categories
@@ -113,6 +129,21 @@ COST_CATEGORY_ALIASES: Dict[str, str] = {
     "misc": "miscellaneous",
     "miscellaneous": "miscellaneous",
     "miscellaneous_expenses": "miscellaneous",
+    "family_labour": "family_labour_imputed",
+    "family_labour_imputed": "family_labour_imputed",
+    "imputed_family_labour": "family_labour_imputed",
+    "own_labour": "family_labour_imputed",
+    "land_rent": "land_rent_opportunity",
+    "land_rent_opportunity": "land_rent_opportunity",
+    "rental_value_of_land": "land_rent_opportunity",
+    "opportunity_cost": "land_rent_opportunity",
+    "interest": "interest_on_working_capital",
+    "interest_on_working_capital": "interest_on_working_capital",
+    "interest_on_fixed_capital": "interest_on_working_capital",
+    "working_capital_interest": "interest_on_working_capital",
+    "insurance": "crop_insurance",
+    "crop_insurance": "crop_insurance",
+    "pmfby": "crop_insurance",
 }
 
 
@@ -284,6 +315,32 @@ def normalize_cost_category(raw_category: Optional[str]) -> Optional[str]:
         return None
     key = raw_category.strip().lower().replace(" ", "_").replace("-", "_")
     return COST_CATEGORY_ALIASES.get(key)
+
+
+def normalize_cost_basis(raw_basis: Optional[str]) -> CostBasisType:
+    """Normalizes requested CACP cost basis ('A2', 'A2+FL', 'C2'), defaulting to 'A2'."""
+    if raw_basis is None:
+        return "A2"
+    cleaned = str(raw_basis).strip().upper().replace(" ", "")
+    if cleaned in ("A2", "A2+FL", "C2"):
+        return cleaned  # type: ignore[return-value]
+    raise ValueError(f"Unsupported cost_basis '{raw_basis}'. Expected one of: {', '.join(VALID_COST_BASES)}.")
+
+
+def build_default_optional_cost_observations() -> Dict[str, Any]:
+    """Returns empty NOT_PROVIDED ProvenanceObservation entries for extended CACP cost categories."""
+    from app.intelligence.decision.models import MissingDataStatus, ProvenanceObservation
+
+    return {
+        cat: ProvenanceObservation(
+            value=None,
+            unit="INR/ha",
+            source="Not provided (human-owned CACP extended category)",
+            source_id="CACP_OPTIONAL_COST_NOT_PROVIDED",
+            missing_status=MissingDataStatus.NOT_PROVIDED,
+        )
+        for cat in OPTIONAL_COST_CATEGORIES
+    }
 
 
 def convert_to_per_acre_and_ha(
@@ -503,6 +560,7 @@ class CultivationCostService:
         season: Optional[str] = None,
         allow_scale_of_finance_estimates: bool = False,
         scale_variant_multiplier: float = 1.0,
+        cost_basis: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """
@@ -566,8 +624,16 @@ class CultivationCostService:
         if invalid_farmer_entries:
             raise ValueError(
                 f"Unknown cultivation cost category/categories: {', '.join(invalid_farmer_entries)}. "
-                f"Supported categories: {', '.join(COST_CATEGORIES)}"
+                f"Supported categories: {', '.join(ALL_COST_CATEGORIES)}"
             )
+
+        resolved_basis = normalize_cost_basis(cost_basis)
+        if resolved_basis == "A2":
+            active_categories: Tuple[str, ...] = A2_COST_CATEGORIES
+        elif resolved_basis == "A2+FL":
+            active_categories = A2_COST_CATEGORIES + FAMILY_LABOUR_CATEGORIES
+        else:
+            active_categories = A2_COST_CATEGORIES + FAMILY_LABOUR_CATEGORIES + C2_FIXED_CATEGORIES
 
         db_benchmarks = self._load_db_category_benchmarks(db, lookup_names, norm_state, norm_district, season=season)
 
@@ -684,7 +750,27 @@ class CultivationCostService:
         missing_categories: List[str] = []
         expense_breakdown: List[Dict[str, Any]] = []
 
-        for cat in COST_CATEGORIES:
+        from app.intelligence.decision.models import MissingDataStatus, ProvenanceObservation
+
+        optional_cost_obs = build_default_optional_cost_observations()
+        for opt_cat in OPTIONAL_COST_CATEGORIES:
+            opt_src = farmer_map.get(opt_cat) or db_benchmarks.get(opt_cat)
+            if opt_src is not None:
+                opt_meta = opt_src.get("metadata") or {}
+                optional_cost_obs[opt_cat] = ProvenanceObservation(
+                    value=float(opt_src["per_hectare_inr"]),
+                    unit="INR/ha",
+                    source=str(opt_meta.get("source") or "Supplied optional cost"),
+                    source_id="FARMER_PROVIDED" if opt_src.get("provenance_type") == "FARMER_PROVIDED" else "OFFICIAL_BENCHMARK",
+                    data_quality=(
+                        DataQuality.FARMER_PROVIDED
+                        if opt_src.get("provenance_type") == "FARMER_PROVIDED"
+                        else DataQuality.HISTORICAL
+                    ),
+                    missing_status=MissingDataStatus.AVAILABLE,
+                )
+
+        for cat in active_categories:
             chosen: Optional[Dict[str, Any]] = None
             if cat in farmer_not_applicable:
                 expense_breakdown.append({
@@ -774,12 +860,70 @@ class CultivationCostService:
             (Decimal(str(x["cost_per_hectare_inr"])) for x in expense_breakdown if x["cost_per_hectare_inr"] is not None),
             Decimal("0.00"),
         )
+        if resolved_basis == "C2" and "crop_insurance" in (set(farmer_map) | set(db_benchmarks)) and "crop_insurance" not in active_categories:
+            ins_src = farmer_map.get("crop_insurance") or db_benchmarks.get("crop_insurance")
+            if ins_src is not None:
+                total_per_acre_dec += ins_src["per_acre_inr"]
+                total_per_ha_dec += ins_src["per_hectare_inr"]
+
+        # Precompute consistent A2 / A2+FL / C2 comparison totals (always A2 <= A2+FL <= C2)
+        def _cat_money(cat_name: str, key: str) -> Decimal:
+            for x in expense_breakdown:
+                if x["category"] == cat_name and x.get(key) is not None:
+                    return Decimal(str(x[key]))
+            src = farmer_map.get(cat_name) or db_benchmarks.get(cat_name)
+            if src is not None:
+                return src["per_acre_inr"] if key == "cost_per_acre_inr" else src["per_hectare_inr"]
+            return Decimal("0.00")
+
+        a2_ac = sum((_cat_money(c, "cost_per_acre_inr") for c in A2_COST_CATEGORIES), Decimal("0.00"))
+        a2_ha = sum((_cat_money(c, "cost_per_hectare_inr") for c in A2_COST_CATEGORIES), Decimal("0.00"))
+        fl_ac = sum((_cat_money(c, "cost_per_acre_inr") for c in FAMILY_LABOUR_CATEGORIES), Decimal("0.00"))
+        fl_ha = sum((_cat_money(c, "cost_per_hectare_inr") for c in FAMILY_LABOUR_CATEGORIES), Decimal("0.00"))
+        c2_extra_ac = sum((_cat_money(c, "cost_per_acre_inr") for c in C2_FIXED_CATEGORIES + ("crop_insurance",)), Decimal("0.00"))
+        c2_extra_ha = sum((_cat_money(c, "cost_per_hectare_inr") for c in C2_FIXED_CATEGORIES + ("crop_insurance",)), Decimal("0.00"))
+
+        a2fl_ac = a2_ac + fl_ac
+        a2fl_ha = a2_ha + fl_ha
+        c2_ac = a2fl_ac + c2_extra_ac
+        c2_ha = a2fl_ha + c2_extra_ha
+
         if area_unit_orig == "hectares" and ha_dec is not None:
             total_inv_dec = _round_money(total_per_ha_dec * ha_dec)
         elif ac_dec is not None:
             total_inv_dec = _round_money(total_per_acre_dec * ac_dec)
         else:
             total_inv_dec = None
+
+        def _inv_for(ac_v: Decimal, ha_v: Decimal) -> Optional[float]:
+            if area_unit_orig == "hectares" and ha_dec is not None:
+                return float(_round_money(ha_v * ha_dec))
+            if ac_dec is not None:
+                return float(_round_money(ac_v * ac_dec))
+            return None
+
+        cost_basis_totals = {
+            "A2": {
+                "total_cost_per_acre_inr": float(_round_money(a2_ac)),
+                "total_cost_per_hectare_inr": float(_round_money(a2_ha)),
+                "total_investment_inr": _inv_for(a2_ac, a2_ha),
+                "complete": all(c not in missing_categories for c in A2_COST_CATEGORIES) if resolved_basis == "A2" else None,
+            },
+            "A2+FL": {
+                "total_cost_per_acre_inr": float(_round_money(a2fl_ac)),
+                "total_cost_per_hectare_inr": float(_round_money(a2fl_ha)),
+                "total_investment_inr": _inv_for(a2fl_ac, a2fl_ha),
+                "family_labour_recorded": "family_labour_imputed" in (set(farmer_map) | set(db_benchmarks)),
+            },
+            "C2": {
+                "total_cost_per_acre_inr": float(_round_money(c2_ac)),
+                "total_cost_per_hectare_inr": float(_round_money(c2_ha)),
+                "total_investment_inr": _inv_for(c2_ac, c2_ha),
+                "fixed_capital_and_rent_recorded": all(
+                    c in (set(farmer_map) | set(db_benchmarks)) for c in C2_FIXED_CATEGORIES
+                ),
+            },
+        }
 
         # Confidence & status classification
         verified_count = len(farmer_provided_costs) + len(official_benchmark_costs)
@@ -829,20 +973,29 @@ class CultivationCostService:
                 "reference_period": sof_ref["reference_period"],
             }
 
+        if total_covered == 0 and sof_ref is None:
+            completeness_status = "unavailable"
+        elif total_covered > 0 and not missing_categories:
+            completeness_status = "complete"
+        else:
+            completeness_status = "partial" if total_covered > 0 else "unavailable"
+
         provenance_summary = {
+            "cost_basis": resolved_basis,
+            "completeness_status": completeness_status,
             "farmer_provided_categories": len(farmer_provided_costs),
             "official_benchmark_categories": len(official_benchmark_costs),
             "estimated_categories": len(estimated_costs),
             "missing_categories": len(missing_categories),
-            "total_categories": len(COST_CATEGORIES),
+            "total_categories": len(active_categories),
             "scale_of_finance_estimates_enabled": allow_scale_of_finance_estimates,
             "sources": self.COST_DATA_SOURCES,
         }
 
         explanation = (
-            f"Cultivation cost assessment for {resolved_crop_name} in {norm_district}, {norm_state}: "
+            f"Cultivation cost assessment ({resolved_basis} basis) for {resolved_crop_name} in {norm_district}, {norm_state}: "
             f"{len(farmer_provided_costs)} farmer-provided, {len(official_benchmark_costs)} official DB benchmark, "
-            f"{len(estimated_costs)} estimated, and {len(missing_categories)} missing categories out of {len(COST_CATEGORIES)}. "
+            f"{len(estimated_costs)} estimated, and {len(missing_categories)} missing categories out of {len(active_categories)}. "
             f"Sum of itemized costs: ₹{float(_round_money(total_per_acre_dec)):,.2f}/acre "
             f"(₹{float(_round_money(total_per_ha_dec)):,.2f}/ha). Confidence: {confidence}."
         )
@@ -890,6 +1043,12 @@ class CultivationCostService:
             "crop_id": crop_id,
             "state": norm_state,
             "district": norm_district,
+            "cost_basis": resolved_basis,
+            "completeness_status": completeness_status,
+            "cost_basis_totals": cost_basis_totals,
+            "optional_cost_observations": {
+                k: obs.model_dump(mode="json") for k, obs in optional_cost_obs.items()
+            },
             "status": status,
             "cultivation_area": {
                 "acres": float(ac_dec.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)) if ac_dec is not None else None,

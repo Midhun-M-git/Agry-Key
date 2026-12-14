@@ -10,6 +10,7 @@ from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.processing.normalizer import compute_market_data_quality, parse_observation_date
 from app.models.economics import MarketPriceTrend
 from app.services.agmarknet_fetcher import agmarknet_fetcher
+from app.services.crop_advice_availability import crop_advice_availability
 from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.intelligence.processing.validator import validate_market_record
 from sqlalchemy import func
@@ -97,6 +98,9 @@ def _format_price_entry(record: Dict[str, Any]) -> Dict[str, Any]:
         dq = DataQuality.STALE.value
         is_fresh = False
 
+    advice = crop_advice_availability(
+        commodity, state=state, district=district, price_available=True
+    )
     return {
         "crop": commodity,
         "commodity_name": commodity,
@@ -123,6 +127,12 @@ def _format_price_entry(record: Dict[str, Any]) -> Dict[str, Any]:
         "data_quality": dq,
         "validation_status": record.get("validation_status", ValidationStatus.VALID.value),
         "data_type": "reference_market_price",
+        "price_available": True,
+        "advice_available": advice.advice_available,
+        "advice_unavailable_reason": advice.advice_unavailable_reason,
+        "agronomic_advice_available": advice.advice_available,
+        "advisory_status": "SUPPORTED" if advice.advice_available else "PRICE_ONLY_NO_AGRONOMIC_ADVICE",
+        "advisory_note": advice.advice_unavailable_reason,
     }
 
 
@@ -267,10 +277,17 @@ def get_price_history(
         MarketPriceTrend.observation_date.asc(),
         MarketPriceTrend.fetched_at.asc(),
     ).all()
+    advice = crop_advice_availability(crop, db=db, district=district, price_available=bool(records))
     if not records:
         return {
             "status": "unavailable",
             "data_quality": DataQuality.UNAVAILABLE.value,
+            "crop": crop,
+            "price_available": False,
+            "advice_available": advice.advice_available,
+            "advice_unavailable_reason": advice.advice_unavailable_reason,
+            "agronomic_advice_available": advice.advice_available,
+            "advisory_status": "SUPPORTED" if advice.advice_available else "PRICE_ONLY_NO_AGRONOMIC_ADVICE",
             "message": f"Historical price observations for '{crop}' are unavailable for this region.",
             "history": [],
         }
@@ -302,6 +319,12 @@ def get_price_history(
     return {
         "status": "available",
         "crop": crop,
+        "price_available": True,
+        "advice_available": advice.advice_available,
+        "advice_unavailable_reason": advice.advice_unavailable_reason,
+        "agronomic_advice_available": advice.advice_available,
+        "advisory_status": "SUPPORTED" if advice.advice_available else "PRICE_ONLY_NO_AGRONOMIC_ADVICE",
+        "advisory_note": advice.advice_unavailable_reason,
         "count": len(history),
         "history": history,
     }
@@ -322,7 +345,7 @@ def get_market_forecast(
     """
     from app.intelligence.forecasting.price_forecaster import price_forecaster_service
 
-    return price_forecaster_service.forecast_harvest_price(
+    forecast = price_forecaster_service.forecast_harvest_price(
         db=db,
         commodity=crop,
         district=district,
@@ -332,3 +355,20 @@ def get_market_forecast(
         allow_validated_candidate=False,
         persist_history=True,
     )
+    advice = crop_advice_availability(
+        crop,
+        db=db,
+        state=forecast.get("state"),
+        district=district,
+        price_available=forecast.get("status") == "available",
+    )
+    forecast.update(
+        {
+            "crop": crop,
+            "price_available": forecast.get("status") == "available",
+            "advice_available": advice.advice_available,
+            "advice_unavailable_reason": advice.advice_unavailable_reason,
+            "advisory_status": "SUPPORTED" if advice.advice_available else "PRICE_ONLY_NO_AGRONOMIC_ADVICE",
+        }
+    )
+    return forecast

@@ -509,6 +509,7 @@ class FinancialDecisionService:
         marketable_yield_pct: Optional[float] = None,
         additional_selling_cost_inr: float = 0.0,
         allow_validated_forecast: bool = False,
+        cost_basis: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """Evaluates full financial outlook for a single crop by composing Phase 3, Phase 4, and Market/Forecast data."""
@@ -520,6 +521,8 @@ class FinancialDecisionService:
             return {
                 "crop_name": crop_name,
                 "crop_id": crop_name.strip().lower().replace(" ", "_"),
+                "cost_basis": (cost_basis or "A2").strip().upper(),
+                "completeness_status": "unavailable",
                 "status": "unsupported_crop",
                 "suitability_score": 0.0,
                 "suitability_grade": "UNSUPPORTED",
@@ -643,6 +646,7 @@ class FinancialDecisionService:
             expected_yield_t_ha=expected_t_ha,
             allow_scale_of_finance_estimates=allow_scale_of_finance_estimates,
             season=season,
+            cost_basis=cost_basis,
             db=db,
         )
 
@@ -866,6 +870,12 @@ class FinancialDecisionService:
         else:
             overall_status = "complete"
 
+        completeness_status = (
+            "unavailable"
+            if overall_status != "complete" or cost_coverage_status == "INSUFFICIENT_COSTS"
+            else ("partial" if cost_coverage_status == "PARTIAL_COSTS" else "complete")
+        )
+
         expected_rev: Optional[Decimal] = None
         net_profit: Optional[Decimal] = None
         profit_per_acre: Optional[Decimal] = None
@@ -1011,6 +1021,10 @@ class FinancialDecisionService:
             ),
             "cost_coverage_status": cost_coverage_status,
             "cost_coverage": cost_coverage_detail,
+            "cost_basis": cost_res.get("cost_basis", "A2"),
+            "completeness_status": completeness_status,
+            "cost_basis_totals": cost_res.get("cost_basis_totals"),
+            "optional_cost_observations": cost_res.get("optional_cost_observations"),
             "environmental_input_provenance": suit_res.get("input_provenance"),
             "break_even_price_per_unit": float(break_even_price) if break_even_price is not None else None,
             "scenarios_status": scenarios_status,
@@ -1076,6 +1090,7 @@ class FinancialDecisionService:
         additional_selling_cost_inr: float = 0.0,
         additional_selling_costs_by_crop: Optional[Dict[str, float]] = None,
         allow_validated_forecast: bool = False,
+        cost_basis: Optional[str] = None,
         db: Optional[Session] = None,
     ) -> Dict[str, Any]:
         """
@@ -1145,6 +1160,7 @@ class FinancialDecisionService:
                     if selling_map else additional_selling_cost_inr
                 ),
                 allow_validated_forecast=allow_validated_forecast,
+                cost_basis=cost_basis,
                 db=db,
             )
             if res["status"] == "complete":
@@ -1210,6 +1226,7 @@ class FinancialDecisionService:
         return {
             "state": normalize_state_name(state) if state else "Kerala",
             "district": normalize_district_name(district) if district else "Palakkad",
+            "cost_basis": (cost_basis or "A2").strip().upper(),
             "farm_area": {"acres": resolved_ac, "hectares": resolved_ha},
             "season": season,
             "preferred_market": preferred_market,

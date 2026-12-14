@@ -88,6 +88,15 @@ class CropAllocationItem(BaseModel):
     applied_min_area_ha: float = Field(default=0.0, ge=0.0)
     applied_max_area_ha: float = Field(ge=0.0)
     min_area_basis: Optional[str] = None
+    recommended_min_area_display_ha: Optional[float] = Field(default=None, ge=0.0)
+    recommended_min_area_display_note: Optional[str] = None
+
+    cropping_intensity: float = Field(default=1.0, ge=0.0)
+    cropping_intensity_basis: Optional[str] = None
+    duration_days: Optional[float] = Field(default=None, gt=0.0)
+    is_perennial: bool = False
+    active_seasons: List[str] = Field(default_factory=list)
+    expected_net_return_per_cycle_per_ha_inr: Optional[float] = None
 
     expected_net_return_per_ha_inr: float
     expected_total_net_return_inr: float
@@ -129,6 +138,9 @@ class ExcludedAllocationCrop(BaseModel):
         "MISSING_FINANCIAL_RETURN",
         "MISSING_COST",
         "MISSING_VERIFIED_WATER",
+        "MISSING_DURATION",
+        "MISSING_MIN_VIABLE_AREA",
+        "NON_POSITIVE_MARGIN",
         "INCOMPATIBLE_UNIT",
     ]
     reasons: List[str] = Field(default_factory=list)
@@ -251,11 +263,14 @@ class FarmAllocationResponse(BaseModel):
     is_conditional_scenario: bool = False
     uses_portfolio_blending: bool = False
 
+    objective_basis: Literal["INR_per_ha_per_year", "INR_per_ha_per_cycle"] = "INR_per_ha_per_year"
     objective_definition: str = (
-        "Maximize sum_i (x_i * expected_net_return_per_ha_inr_i) subject to verified land, budget, water, "
-        "and area bounds (model optimum only — does not guarantee real-world profit)."
+        "Maximize sum_i (x_i * expected_net_return_per_ha_inr_i) [INR/ha/year via cropping_intensity] "
+        "subject to verified season-indexed land, budget, water, and area bounds "
+        "(model optimum only — does not guarantee real-world profit)."
     )
     objective_value_inr: Optional[float] = None
+    season_land_usage_ha: Dict[str, float] = Field(default_factory=dict)
 
     farm_area_ha: float = Field(ge=0.0)
     farm_area_unit: str = "ha"

@@ -21,12 +21,14 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.intelligence.decision.units import UnitConversionError, price_to_inr_per_tonne
 from app.models.farm import AgriculturalPlot
 from app.models.profit import (
     FarmerCropOutcome,
     ProfitPrediction,
     RegionalCropIntention,
 )
+from app.schemas.profit_intelligence import CropOutcomeActuals
 from app.services.agricultural_data_service import agricultural_data_service
 from app.services.financial_decision_service import (
     financial_decision_service,
@@ -375,6 +377,8 @@ class ProfitIntelligenceService:
                 "expected_net_profit_inr": item.get("expected_net_profit_inr"),
                 "roi_percentage": item.get("roi_percentage"),
                 "confidence_level": item.get("confidence_level"),
+                "cost_basis": item.get("cost_basis", "A2"),
+                "completeness_status": item.get("completeness_status"),
                 "cost_coverage_status": item.get("cost_coverage_status"),
                 "budget_feasibility": item.get("budget_feasibility"),
             }
@@ -597,8 +601,13 @@ class ProfitIntelligenceService:
         crop_name: str,
         plot_id: Optional[int],
         actuals: Dict[str, Any],
+        typed_actuals: Optional[CropOutcomeActuals] = None,
     ) -> FarmerCropOutcome:
-        """Persist a farmer-reported outcome with basic plausibility screening."""
+        """Persist a farmer-reported outcome with canonical typed interpretation and plausibility checks.
+
+        IMPORTANT: Capture-only telemetry. Does NOT modify MCDA weights or forecast parameters;
+        model calibration is a separate, human-reviewed step.
+        """
         if prediction_id is not None:
             pred = self.get_prediction(
                 db, prediction_id=prediction_id, farmer_profile_id=farmer_profile_id
@@ -608,16 +617,49 @@ class ProfitIntelligenceService:
 
         notes: List[str] = []
         anomalies: List[str] = []
-        for key in ("yield_kg", "marketable_kg", "revenue_inr", "total_cost_inr", "net_profit_inr"):
-            val = actuals.get(key)
-            if val is not None and float(val) < 0:
-                anomalies.append(f"{key} cannot be negative")
-        area_ha = actuals.get("area_ha")
-        yld = actuals.get("yield_kg")
+        raw_actuals = {k: v for k, v in (actuals or {}).items() if k != "_typed_actuals"}
+
+        if typed_actuals is not None:
+            resolved_typed = typed_actuals
+        else:
+            resolved_typed, parse_notes = CropOutcomeActuals.from_raw_actuals(raw_actuals)
+            notes.extend(parse_notes)
+
+        for key in (
+            "yield_kg",
+            "marketable_kg",
+            "revenue_inr",
+            "total_cost_inr",
+            "net_profit_inr",
+            "actual_cost_inr",
+            "actual_yield_t_ha",
+            "actual_realised_price_inr_per_tonne",
+        ):
+            val = raw_actuals.get(key)
+            if val is not None:
+                try:
+                    if float(val) < 0:
+                        anomalies.append(f"{key} cannot be negative")
+                except (TypeError, ValueError):
+                    pass
+
+        area_ha = raw_actuals.get("area_ha")
+        yld = raw_actuals.get("yield_kg")
         if area_ha and yld is not None:
-            per_ha = float(yld) / float(area_ha)
-            if per_ha > 100_000:  # >100 t/ha is agronomically implausible
-                anomalies.append(f"Reported yield {per_ha:,.0f} kg/ha exceeds plausible bounds")
+            try:
+                per_ha = float(yld) / float(area_ha)
+                if per_ha > 100_000:  # >100 t/ha is agronomically implausible
+                    anomalies.append(f"Reported yield {per_ha:,.0f} kg/ha exceeds plausible bounds")
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
+        if (
+            resolved_typed.actual_yield_t_ha.is_available
+            and resolved_typed.actual_yield_t_ha.value is not None
+            and float(resolved_typed.actual_yield_t_ha.value) > 100.0
+        ):
+            anomalies.append(
+                f"Reported actual_yield_t_ha ({resolved_typed.actual_yield_t_ha.value} t/ha) exceeds plausible bounds"
+            )
         if anomalies:
             notes.extend(anomalies)
 
@@ -626,12 +668,16 @@ class ProfitIntelligenceService:
         profile = agricultural_data_service.get_crop_profile(crop_name)
         canonical_crop = profile.crop_name if profile else crop_name.strip()
 
+        stored_payload = {
+            **raw_actuals,
+            "_typed_actuals": resolved_typed.model_dump(mode="json"),
+        }
         outcome = FarmerCropOutcome(
             prediction_id=prediction_id,
             farmer_profile_id=farmer_profile_id,
             crop_name=canonical_crop,
             plot_id=plot_id,
-            actuals_json=json.dumps(actuals, default=str),
+            actuals_json=json.dumps(stored_payload, default=str),
             validation_status="ANOMALY" if anomalies else "SUBMITTED",
             validation_notes="; ".join(notes) if notes else None,
         )
@@ -639,6 +685,218 @@ class ProfitIntelligenceService:
         db.commit()
         db.refresh(outcome)
         return outcome
+
+    def get_outcome(
+        self, db: Session, *, outcome_id: int, farmer_profile_id: int
+    ) -> Optional[FarmerCropOutcome]:
+        return (
+            db.query(FarmerCropOutcome)
+            .filter(
+                FarmerCropOutcome.id == outcome_id,
+                FarmerCropOutcome.farmer_profile_id == farmer_profile_id,
+            )
+            .first()
+        )
+
+    @staticmethod
+    def _extract_outcome_payloads(
+        oc: FarmerCropOutcome,
+    ) -> tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[CropOutcomeActuals]]:
+        try:
+            raw_loaded = json.loads(oc.actuals_json)
+        except (TypeError, ValueError):
+            raw_loaded = {}
+        if not isinstance(raw_loaded, dict):
+            raw_loaded = {}
+        typed_dict = raw_loaded.get("_typed_actuals")
+        clean_actuals = {k: v for k, v in raw_loaded.items() if k != "_typed_actuals"}
+        typed_obj: Optional[CropOutcomeActuals] = None
+        if isinstance(typed_dict, dict):
+            try:
+                typed_obj = CropOutcomeActuals.model_validate(typed_dict)
+            except Exception:
+                typed_obj = None
+        if typed_obj is None:
+            typed_obj, _ = CropOutcomeActuals.from_raw_actuals(clean_actuals)
+            typed_dict = typed_obj.model_dump(mode="json")
+        return clean_actuals, typed_dict, typed_obj
+
+    @staticmethod
+    def _compute_metric_errors(
+        pred: Dict[str, Any],
+        typed_obj: Optional[CropOutcomeActuals],
+        raw_actuals: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Computes numeric predicted-vs-actual errors without fabricating missing values."""
+        # Yield error (t/ha)
+        pred_yield = pred.get("expected_yield_t_ha")
+        act_yield = (
+            typed_obj.actual_yield_t_ha.value
+            if typed_obj is not None and typed_obj.actual_yield_t_ha.is_available
+            else raw_actuals.get("yield_t_ha")
+        )
+        if pred_yield is not None and act_yield is not None:
+            py = float(pred_yield)
+            ay = float(act_yield)
+            yield_err = {
+                "status": "available",
+                "unit": "t/ha",
+                "predicted": round(py, 4),
+                "actual": round(ay, 4),
+                "absolute_error": round(ay - py, 4),
+                "percentage_error_pct": round(((ay - py) / py) * 100.0, 2) if py != 0 else None,
+            }
+        else:
+            yield_err = {
+                "status": "unavailable",
+                "unit": "t/ha",
+                "reason": "Missing predicted expected_yield_t_ha or actual_yield_t_ha.",
+            }
+
+        # Realised price error (INR/tonne)
+        pred_price_inr_t: Optional[float] = None
+        mp = pred.get("market_price")
+        if isinstance(mp, dict) and mp.get("expected_price") is not None:
+            p_unit = mp.get("price_unit") or pred.get("production_unit") or "quintal"
+            try:
+                pred_price_inr_t = price_to_inr_per_tonne(float(mp["expected_price"]), str(p_unit))
+            except (TypeError, ValueError, UnitConversionError):
+                pred_price_inr_t = None
+        act_price = (
+            typed_obj.actual_realised_price_inr_per_tonne.value
+            if typed_obj is not None and typed_obj.actual_realised_price_inr_per_tonne.is_available
+            else None
+        )
+        if pred_price_inr_t is not None and act_price is not None:
+            ap = float(act_price)
+            price_err = {
+                "status": "available",
+                "unit": "INR/t",
+                "predicted": round(pred_price_inr_t, 2),
+                "actual": round(ap, 2),
+                "absolute_error": round(ap - pred_price_inr_t, 2),
+                "percentage_error_pct": round(((ap - pred_price_inr_t) / pred_price_inr_t) * 100.0, 2)
+                if pred_price_inr_t != 0
+                else None,
+            }
+        else:
+            price_err = {
+                "status": "unavailable",
+                "unit": "INR/t",
+                "reason": "Missing predicted market price or actual_realised_price_inr_per_tonne.",
+            }
+
+        # Cost variance (INR)
+        pred_cost = pred.get("total_costs_inr")
+        act_cost = (
+            typed_obj.actual_cost_inr.value
+            if typed_obj is not None and typed_obj.actual_cost_inr.is_available
+            else raw_actuals.get("total_cost_inr")
+        )
+        if pred_cost is not None and act_cost is not None:
+            pc = float(pred_cost)
+            ac = float(act_cost)
+            cost_var = {
+                "status": "available",
+                "unit": "INR",
+                "predicted": round(pc, 2),
+                "actual": round(ac, 2),
+                "variance_inr": round(ac - pc, 2),
+                "percentage_variance_pct": round(((ac - pc) / pc) * 100.0, 2) if pc != 0 else None,
+            }
+        else:
+            cost_var = {
+                "status": "unavailable",
+                "unit": "INR",
+                "reason": "Missing predicted total_costs_inr or actual_cost_inr.",
+            }
+
+        return {
+            "yield_error": yield_err,
+            "price_error": price_err,
+            "cost_variance": cost_var,
+        }
+
+    def compare_outcome_to_prediction(
+        self, db: Session, *, outcome: FarmerCropOutcome
+    ) -> Dict[str, Any]:
+        """Returns predicted-vs-actual numeric errors for a single outcome, or explicit 'unavailable' status."""
+        clean_actuals, typed_dict, typed_obj = self._extract_outcome_payloads(outcome)
+        if outcome.prediction_id is None:
+            return {
+                "status": "unavailable",
+                "outcome_id": outcome.id,
+                "prediction_id": None,
+                "crop_name": outcome.crop_name,
+                "reason": "Outcome is unlinked (prediction_id is None); predicted-vs-actual comparison is unavailable.",
+                "yield_error": None,
+                "price_error": None,
+                "cost_variance": None,
+                "typed_actuals": typed_dict,
+                "calibration_policy_note": "Capture-only telemetry; calibration is a separate human-reviewed step.",
+            }
+
+        prediction = self.get_prediction(
+            db, prediction_id=outcome.prediction_id, farmer_profile_id=outcome.farmer_profile_id
+        )
+        if prediction is None:
+            return {
+                "status": "unavailable",
+                "outcome_id": outcome.id,
+                "prediction_id": outcome.prediction_id,
+                "crop_name": outcome.crop_name,
+                "reason": "Linked prediction snapshot could not be resolved.",
+                "yield_error": None,
+                "price_error": None,
+                "cost_variance": None,
+                "typed_actuals": typed_dict,
+            }
+
+        try:
+            results = json.loads(prediction.results_json)
+        except (TypeError, ValueError):
+            results = {}
+
+        predicted_by_crop: Dict[str, Dict[str, Any]] = {}
+        for c in (results.get("comparison", {}).get("ranked_crops") or []) + (
+            results.get("comparison", {}).get("incomplete_or_excluded_crops") or []
+        ):
+            for key in {
+                (c.get("crop_name") or "").strip().lower(),
+                (c.get("crop_id") or "").strip().lower(),
+            }:
+                if key:
+                    predicted_by_crop[key] = c
+
+        pred = predicted_by_crop.get(outcome.crop_name.strip().lower(), {})
+        if not pred:
+            oc_profile = agricultural_data_service.get_crop_profile(outcome.crop_name)
+            if oc_profile is not None:
+                pred = predicted_by_crop.get(oc_profile.crop_id.strip().lower(), {})
+
+        if not pred:
+            return {
+                "status": "unavailable",
+                "outcome_id": outcome.id,
+                "prediction_id": outcome.prediction_id,
+                "crop_name": outcome.crop_name,
+                "reason": f"Crop '{outcome.crop_name}' was not found inside linked prediction #{prediction.id}.",
+                "yield_error": None,
+                "price_error": None,
+                "cost_variance": None,
+                "typed_actuals": typed_dict,
+            }
+
+        errors = self._compute_metric_errors(pred, typed_obj, clean_actuals)
+        return {
+            "status": "available",
+            "outcome_id": outcome.id,
+            "prediction_id": outcome.prediction_id,
+            "crop_name": outcome.crop_name,
+            **errors,
+            "typed_actuals": typed_dict,
+            "calibration_policy_note": "Capture-only telemetry; calibration is a separate human-reviewed step.",
+        }
 
     def get_actual_outcome(
         self, db: Session, *, prediction: ProfitPrediction
@@ -670,10 +928,7 @@ class ProfitIntelligenceService:
 
         comparisons = []
         for oc in outcomes:
-            try:
-                actuals = json.loads(oc.actuals_json)
-            except (TypeError, ValueError):
-                actuals = {}
+            actuals, typed_dict, typed_obj = self._extract_outcome_payloads(oc)
             pred = predicted_by_crop.get(oc.crop_name.strip().lower(), {})
             if not pred:
                 oc_profile = agricultural_data_service.get_crop_profile(oc.crop_name)
@@ -697,14 +952,20 @@ class ProfitIntelligenceService:
                     }
             # Yield comparison needs unit harmonisation (t/ha vs kg) — only
             # compare when the farmer reported yield in tonnes/ha.
-            if pred.get("expected_yield_t_ha") is not None and actuals.get("yield_t_ha") is not None:
+            eff_yield = (
+                typed_obj.actual_yield_t_ha.value
+                if typed_obj is not None and typed_obj.actual_yield_t_ha.is_available
+                else actuals.get("yield_t_ha")
+            )
+            if pred.get("expected_yield_t_ha") is not None and eff_yield is not None:
                 p_val = _r2(pred.get("expected_yield_t_ha"))
-                a_val = _r2(actuals.get("yield_t_ha"))
+                a_val = _r2(eff_yield)
                 deltas["expected_yield_t_ha"] = {
                     "predicted": p_val,
                     "actual": a_val,
                     "delta": round(a_val - p_val, 4),
                 }
+            metric_errors = self._compute_metric_errors(pred, typed_obj, actuals) if pred else None
             comparisons.append(
                 {
                     "outcome_id": oc.id,
@@ -712,6 +973,8 @@ class ProfitIntelligenceService:
                     "validation_status": oc.validation_status,
                     "created_at": oc.created_at.isoformat() if oc.created_at else None,
                     "actuals": actuals,
+                    "typed_actuals": typed_dict,
+                    "metric_errors": metric_errors,
                     "prediction_deltas": deltas,
                 }
             )

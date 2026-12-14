@@ -533,6 +533,8 @@ class CropFeasibilityResult(BaseModel):
     crop_id: str
     crop_name: str
     status: FeasibilityStatus
+    region_verification: Literal["VERIFIED", "UNVERIFIED"] = "VERIFIED"
+    region: str = ""
     feasible_max_area_ha: Optional[float] = None
     water_balance: Optional[WaterBalanceBreakdown] = None
     hard_failures: List[ConstraintEvaluation] = Field(default_factory=list)

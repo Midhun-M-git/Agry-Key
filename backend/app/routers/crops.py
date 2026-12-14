@@ -28,6 +28,7 @@ from app.schemas.crops import (
     YieldEstimationResponse,
 )
 from app.services.agricultural_data_service import agricultural_data_service
+from app.services.crop_advice_availability import crop_advice_availability, price_only_crop_options
 from app.services.crop_suitability_service import crop_suitability_service
 from app.services.cultivation_cost_service import cultivation_cost_service
 from app.services.yield_estimation_service import yield_estimation_service
@@ -491,7 +492,7 @@ def _resolve_authenticated_geography(
 
 
 @router.get("/catalog", response_model=CropCatalogResponse)
-def get_crop_catalog():
+def get_crop_catalog(db: Session = Depends(get_db)):
     """Returns supported Kerala / Palakkad crops with official agronomic envelopes and data sources."""
     profiles = agricultural_data_service.list_supported_crops()
     return CropCatalogResponse(
@@ -516,6 +517,7 @@ def get_crop_catalog():
             for p in profiles
         ],
         data_sources=agricultural_data_service.get_official_sources(),
+        price_only_crops=price_only_crop_options(db=db, state="Kerala", district="Palakkad"),
     )
 
 
@@ -585,7 +587,7 @@ def assess_crop_suitability(
         longitude=longitude,
         plot_id=plot_id,
     )
-    return crop_suitability_service.assess_all(
+    result = crop_suitability_service.assess_all(
         crop=crop,
         state=eff_state,
         district=eff_district,
@@ -618,6 +620,26 @@ def assess_crop_suitability(
         coordinate_source=eff_coord_source,
         db=db,
     )
+    for assessment in result.get("assessments", []):
+        advice = crop_advice_availability(
+            assessment["crop_name"],
+            db=db,
+            state=eff_state,
+            district=eff_district,
+        )
+        assessment.update(
+            {
+                "price_available": advice.price_available,
+                "advice_available": advice.advice_available,
+                "advice_unavailable_reason": advice.advice_unavailable_reason,
+            }
+        )
+    result["price_only_crops"] = price_only_crop_options(
+        db=db,
+        state=eff_state or "Kerala",
+        district=eff_district or "Palakkad",
+    )
+    return result
 
 
 @router.post("/estimate-yield", response_model=YieldEstimationResponse)
@@ -658,7 +680,7 @@ def estimate_crop_yield(
         longitude=req.longitude,
         plot_id=req.plot_id,
     )
-    return yield_estimation_service.estimate_crop_yield(
+    result = yield_estimation_service.estimate_crop_yield(
         crop_name=req.crop_name,
         db=db,
         state=eff_state,
@@ -691,6 +713,26 @@ def estimate_crop_yield(
         allow_remote_soilgrids=req.allow_remote_soilgrids,
         coordinate_source=eff_coord_source,
     )
+    advice = crop_advice_availability(
+        req.crop_name,
+        db=db,
+        state=eff_state,
+        district=eff_district,
+    )
+    if hasattr(result, "model_copy"):
+        return result.model_copy(
+            update={
+                "price_available": advice.price_available,
+                "advice_available": advice.advice_available,
+                "advice_unavailable_reason": advice.advice_unavailable_reason,
+            }
+        )
+    return {
+        **result,
+        "price_available": advice.price_available,
+        "advice_available": advice.advice_available,
+        "advice_unavailable_reason": advice.advice_unavailable_reason,
+    }
 
 
 @router.post("/estimate-cost", response_model=CultivationCostResponse)
@@ -705,7 +747,7 @@ def estimate_cultivation_cost(
             if req.farmer_costs is not None
             else None
         )
-        return cultivation_cost_service.estimate_cost(
+        result = cultivation_cost_service.estimate_cost(
             crop_name=req.crop_name,
             state=req.state,
             district=req.district,
@@ -718,6 +760,26 @@ def estimate_cultivation_cost(
             scale_variant_multiplier=req.scale_variant_multiplier,
             db=db,
         )
+        advice = crop_advice_availability(
+            req.crop_name,
+            db=db,
+            state=req.state,
+            district=req.district,
+        )
+        if hasattr(result, "model_copy"):
+            return result.model_copy(
+                update={
+                    "price_available": advice.price_available,
+                    "advice_available": advice.advice_available,
+                    "advice_unavailable_reason": advice.advice_unavailable_reason,
+                }
+            )
+        return {
+            **result,
+            "price_available": advice.price_available,
+            "advice_available": advice.advice_available,
+            "advice_unavailable_reason": advice.advice_unavailable_reason,
+        }
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 

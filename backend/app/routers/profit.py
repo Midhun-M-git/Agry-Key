@@ -204,12 +204,16 @@ def record_outcome(
             crop_name=req.crop_name,
             plot_id=plot.id if plot is not None else req.plot_id,
             actuals=req.actuals,
+            typed_actuals=req.typed_actuals,
         )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         )
+    comparison = profit_intelligence_service.compare_outcome_to_prediction(
+        db, outcome=outcome
+    )
     return {
         "id": outcome.id,
         "prediction_id": outcome.prediction_id,
@@ -217,7 +221,65 @@ def record_outcome(
         "validation_status": outcome.validation_status,
         "validation_notes": outcome.validation_notes,
         "created_at": outcome.created_at.isoformat() if outcome.created_at else None,
+        "typed_actuals": comparison.get("typed_actuals"),
+        "comparison": comparison,
     }
+
+
+@router.post("/outcomes/compare")
+def record_and_compare_outcome(
+    req: FarmerCropOutcomeRequest,
+    current_user: Optional[User] = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    """Record an outcome and return predicted-vs-actual error comparison (or explicit unavailable status)."""
+    profile_id = _require_farmer_profile(db, current_user)
+    plot = _resolve_authorized_plot(req.plot_id, profile_id, db)
+    try:
+        outcome = profit_intelligence_service.record_outcome(
+            db,
+            farmer_profile_id=profile_id,
+            prediction_id=req.prediction_id,
+            crop_name=req.crop_name,
+            plot_id=plot.id if plot is not None else req.plot_id,
+            actuals=req.actuals,
+            typed_actuals=req.typed_actuals,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        )
+    comparison = profit_intelligence_service.compare_outcome_to_prediction(
+        db, outcome=outcome
+    )
+    return {
+        "id": outcome.id,
+        "validation_status": outcome.validation_status,
+        "validation_notes": outcome.validation_notes,
+        **comparison,
+    }
+
+
+@router.get("/outcomes/{outcome_id}/comparison")
+def get_outcome_comparison(
+    outcome_id: int,
+    current_user: Optional[User] = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+):
+    """Fetch predicted-vs-actual numeric errors for a stored outcome, or unavailable when unlinked."""
+    profile_id = _require_farmer_profile(db, current_user)
+    outcome = profit_intelligence_service.get_outcome(
+        db, outcome_id=outcome_id, farmer_profile_id=profile_id
+    )
+    if outcome is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Outcome not found.",
+        )
+    return profit_intelligence_service.compare_outcome_to_prediction(
+        db, outcome=outcome
+    )
 
 
 @router.get("/regional-supply")
