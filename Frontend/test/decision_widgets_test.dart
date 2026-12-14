@@ -526,8 +526,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     await tester
-        .ensureVisible(find.text('Auto-Detect Location & Recommend Crops'));
-    await tester.tap(find.text('Auto-Detect Location & Recommend Crops'));
+        .ensureVisible(find.text('Recommend crops for this farm'));
+    await tester.tap(find.text('Recommend crops for this farm'));
     await tester.runAsync(() async {
       await Future.delayed(const Duration(milliseconds: 50));
     });
@@ -572,8 +572,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     await tester
-        .ensureVisible(find.text('Auto-Detect Location & Recommend Crops'));
-    await tester.tap(find.text('Auto-Detect Location & Recommend Crops'));
+        .ensureVisible(find.text('Recommend crops for this farm'));
+    await tester.tap(find.text('Recommend crops for this farm'));
     await tester.runAsync(() async {
       await Future.delayed(const Duration(milliseconds: 50));
     });
