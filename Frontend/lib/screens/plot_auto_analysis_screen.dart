@@ -4,6 +4,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../services/decision_service.dart';
 import '../core/app_state.dart';
+import '../utils/localization.dart';
 
 class PlotAutoAnalysisScreen extends ConsumerStatefulWidget {
   final double centroidLat;
@@ -45,7 +46,8 @@ class _PlotAutoAnalysisScreenState
   }
 
   Future<void> _runAnalysis() async {
-    final district = AppState.district.isNotEmpty ? AppState.district : 'Unknown';
+    final district =
+        AppState.district.isNotEmpty ? AppState.district : 'Unknown';
     final state = AppState.state.isNotEmpty ? AppState.state : 'Unknown';
     try {
       final result = await const DecisionService().autoAnalysePlot(
@@ -69,34 +71,63 @@ class _PlotAutoAnalysisScreenState
     }
   }
 
-  String _friendlyField(String field) {
-    switch (field) {
-      case 'soil_type':
-        return 'Soil type';
-      case 'water_source':
-        return 'Water source';
-      case 'top_crops':
-        return 'Crop suitability';
-      case 'weather_zone':
-        return 'Weather zone';
-      case 'market_prices':
-        return 'Market prices';
-      default:
-        return field.replaceAll('_', ' ');
-    }
+  void _confirmAndContinue() {
+    // This page was opened with Navigator.push. Pop it with a result so the
+    // map and then the onboarding caller can unwind their own pushed routes.
+    Navigator.of(context).pop(true);
   }
 
   @override
   Widget build(BuildContext context) {
-    final district = AppState.district.isNotEmpty ? AppState.district : 'this region';
     return Scaffold(
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         backgroundColor: Colors.green.shade800,
         foregroundColor: Colors.white,
-        title: const Text(
-          'Plot Analysis',
+        title: Text(
+          L10n.get('Plot Analysis', 'സ്ഥലത്തിന്റെ വിവരം'),
           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF5FAF5),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.08),
+                blurRadius: 10,
+                offset: const Offset(0, -3),
+              ),
+            ],
+          ),
+          child: SizedBox(
+            width: double.infinity,
+            height: 56,
+            child: ElevatedButton.icon(
+              key: const Key('confirm_save_plot_analysis'),
+              // The boundary is already saved before analysis starts. Let the
+              // farmer continue even if an upstream data service is slow.
+              onPressed: _confirmAndContinue,
+              icon: const Icon(Icons.check_circle_outline),
+              label: Text(
+                _loading
+                    ? L10n.get('Continue and save plot',
+                        'തുടർന്ന് പ്ലോട്ട് സേവ് ചെയ്യുക')
+                    : L10n.get('Confirm & Save Plot', 'ശരി, സേവ് ചെയ്യൂ'),
+                style: const TextStyle(fontSize: 16),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.green,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
       body: SingleChildScrollView(
@@ -114,14 +145,14 @@ class _PlotAutoAnalysisScreenState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('Plot Area',
+                    Text(L10n.get('Plot Area', 'സ്ഥലത്തിന്റെ അളവ്'),
                         style: TextStyle(
                             fontSize: 14,
                             color: Colors.grey,
                             fontWeight: FontWeight.w500)),
                     const SizedBox(height: 8),
                     Text(
-                      '${widget.areaAcres.toStringAsFixed(3)} acres',
+                      '${widget.areaAcres.toStringAsFixed(3)} ${L10n.get('acres', 'ഏക്കർ')}',
                       style: const TextStyle(
                           fontSize: 32,
                           fontWeight: FontWeight.bold,
@@ -136,16 +167,18 @@ class _PlotAutoAnalysisScreenState
                 ),
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 24),
             // --- Analysis section ---
             if (_loading)
-              const Center(
+              Center(
                 child: Column(
                   children: [
                     SizedBox(height: 20),
                     CircularProgressIndicator(color: Colors.green),
                     SizedBox(height: 16),
-                    Text('Analysing your plot...',
+                    Text(
+                        L10n.get('Analysing your plot...',
+                            'നിങ്ങളുടെ സ്ഥലം പരിശോധിക്കുന്നു...'),
                         style: TextStyle(fontSize: 16, color: Colors.grey)),
                   ],
                 ),
@@ -158,16 +191,19 @@ class _PlotAutoAnalysisScreenState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Row(children: [
+                      Row(children: [
                         Icon(Icons.warning_amber, color: Colors.orange),
                         SizedBox(width: 8),
-                        Text('Auto-analysis unavailable',
+                        Text(
+                            L10n.get('Auto-analysis unavailable',
+                                'സ്ഥലം പരിശോധിക്കാൻ കഴിഞ്ഞില്ല'),
                             style: TextStyle(
                                 fontWeight: FontWeight.bold, fontSize: 15)),
                       ]),
                       const SizedBox(height: 8),
-                      const Text(
-                          'Auto-analysis could not be completed. You can still save the plot.'),
+                      Text(L10n.get(
+                          'Auto-analysis could not be completed. You can still save the plot.',
+                          'സ്ഥലം പരിശോധിക്കാൻ കഴിഞ്ഞില്ല. എന്നാലും സ്ഥലം സേവ് ചെയ്യാം.')),
                     ],
                   ),
                 ),
@@ -183,26 +219,66 @@ class _PlotAutoAnalysisScreenState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Auto-detected Farm Data',
+                      Text(
+                          L10n.get('Auto-detected Farm Data',
+                              'താനേ കിട്ടിയ കൃഷി വിവരം'),
                           style: TextStyle(
                               fontSize: 15, fontWeight: FontWeight.bold)),
                       const Divider(),
                       _DataRow(
                           icon: Icons.terrain,
-                          label: 'Soil Type',
+                          label: L10n.get('Soil Type', 'മണ്ണ്'),
                           value: _result!.soilType ?? 'Not detected'),
                       _DataRow(
                           icon: Icons.water_drop,
-                          label: 'Water Source',
+                          label: L10n.get('Water Source', 'വെള്ളം'),
                           value: _result!.waterSource ?? 'Not detected'),
+                      if (_result!.waterSourceIsInferred)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 30, top: 2, bottom: 6),
+                          child: Text(
+                              'Geographic/rainfall inference. Confirm the actual source on your farm.',
+                              style: TextStyle(
+                                  fontSize: 12, color: Colors.deepOrange)),
+                        ),
                       _DataRow(
                           icon: Icons.cloud,
-                          label: 'Weather Zone',
+                          label: L10n.get('Weather Zone', 'കാലാവസ്ഥ'),
                           value: _result!.weatherZone ?? 'Not detected'),
+                      if (_result!.annualRainfallMm != null)
+                        _DataRow(
+                            icon: Icons.water_drop,
+                            label: L10n.get('Annual rain', 'വർഷമഴ'),
+                            value:
+                                '${_result!.annualRainfallMm!.toStringAsFixed(0)} mm/year · NASA POWER'),
+                      if (_result!.meanAnnualTemperatureC != null)
+                        _DataRow(
+                            icon: Icons.thermostat,
+                            label: L10n.get('Mean temperature', 'ശരാശരി ചൂട്'),
+                            value:
+                                '${_result!.meanAnnualTemperatureC!.toStringAsFixed(1)} °C/year'),
+                      if (_result!.meanWinterTemperatureC != null)
+                        _DataRow(
+                            icon: Icons.ac_unit,
+                            label: L10n.get('Winter mean', 'ശൈത്യകാല ചൂട്'),
+                            value:
+                                '${_result!.meanWinterTemperatureC!.toStringAsFixed(1)} °C'),
+                      if (_result!.solarRadiationMjM2Day != null)
+                        _DataRow(
+                            icon: Icons.wb_sunny,
+                            label: L10n.get('Solar radiation', 'സൂര്യപ്രകാശം'),
+                            value:
+                                '${_result!.solarRadiationMjM2Day!.toStringAsFixed(1)} MJ/m²/day'),
+                      if (_result!.elevationM != null)
+                        _DataRow(
+                            icon: Icons.landscape,
+                            label: L10n.get('Elevation', 'ഉയരം'),
+                            value:
+                                '${_result!.elevationM!.toStringAsFixed(0)} m · Open-Meteo'),
                       if (_result!.topCrops.isNotEmpty)
                         _DataRow(
                             icon: Icons.grass,
-                            label: 'Suitable Crops',
+                            label: L10n.get('Suitable Crops', 'ചേരുന്ന വിളകൾ'),
                             value: _result!.topCrops.join(', ')),
                     ],
                   ),
@@ -211,7 +287,7 @@ class _PlotAutoAnalysisScreenState
               // Data gaps
               if (_result!.dataGaps.isNotEmpty) ...[
                 const SizedBox(height: 20),
-                const Text('Data Gaps',
+                Text(L10n.get('Data Gaps', 'കിട്ടാത്ത വിവരം'),
                     style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
@@ -230,7 +306,7 @@ class _PlotAutoAnalysisScreenState
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                '${_friendlyField(gap.field)} data for $district is not yet available. We will update you when it is added.',
+                                gap.reason,
                                 style: const TextStyle(fontSize: 13),
                               ),
                             ),
@@ -240,25 +316,7 @@ class _PlotAutoAnalysisScreenState
                     )),
               ],
             ],
-            const SizedBox(height: 32),
-            // --- Confirm button ---
-            SizedBox(
-              width: double.infinity,
-              height: 56,
-              child: ElevatedButton.icon(
-                onPressed: _loading ? null : () => Navigator.pop(context, true),
-                icon: const Icon(Icons.check_circle_outline),
-                label: const Text('Confirm & Save Plot',
-                    style: TextStyle(fontSize: 16)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.green,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 24),
           ],
         ),
       ),

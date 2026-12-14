@@ -3,6 +3,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 import 'package:agrikey/core/app_state.dart';
 import 'package:agrikey/l10n/app_localizations.dart';
@@ -65,17 +66,20 @@ void main() {
     level: 'CENTRAL',
     category: 'FINANCIAL-SUPPORT-LONG',
     sector: 'CROP',
-    description: 'കർഷകർക്ക് വർഷത്തിൽ മൂന്ന് തുല്യ ഗഡുക്കളായി ആറായിരം രൂപ നേരിട്ട് ബാങ്ക് അക്കൗണ്ടിലേക്ക് നൽകുന്ന കേന്ദ്ര പദ്ധതി.',
+    description:
+        'കർഷകർക്ക് വർഷത്തിൽ മൂന്ന് തുല്യ ഗഡുക്കളായി ആറായിരം രൂപ നേരിട്ട് ബാങ്ക് അക്കൗണ്ടിലേക്ക് നൽകുന്ന കേന്ദ്ര പദ്ധതി.',
     benefits: ['പ്രതിവർഷം 6000 രൂപ അക്കൗണ്ടിലേക്ക് നേരിട്ട് ലഭിക്കുന്നു'],
     translations: {
       'ml': {
         'name': 'പ്രധാൻ മന്ത്രി കിസാൻ സമ്മാൻ നിധി യോജന ദീർഘകാല പദ്ധതി',
-        'description': 'കർഷകർക്ക് വർഷത്തിൽ മൂന്ന് തുല്യ ഗഡുക്കളായി ആറായിരം രൂപ നേരിട്ട് ബാങ്ക് അക്കൗണ്ടിലേക്ക് നൽകുന്ന കേന്ദ്ര പദ്ധതി.',
+        'description':
+            'കർഷകർക്ക് വർഷത്തിൽ മൂന്ന് തുല്യ ഗഡുക്കളായി ആറായിരം രൂപ നേരിട്ട് ബാങ്ക് അക്കൗണ്ടിലേക്ക് നൽകുന്ന കേന്ദ്ര പദ്ധതി.',
       }
     },
   );
 
   setUp(() {
+    VisibilityDetectorController.instance.updateInterval = Duration.zero;
     SharedPreferences.setMockInitialValues({
       'is_location_confirmed': true,
       'farmer_district': 'Palakkad',
@@ -88,10 +92,19 @@ void main() {
     AppState.selectedRole = 'FARMER';
   });
 
-  group('Responsive Layout & No-Overflow Verification across Viewports & TextScales', () {
+  tearDown(() {
+    VisibilityDetectorController.instance.updateInterval =
+        const Duration(milliseconds: 500);
+  });
+
+  group(
+      'Responsive Layout & No-Overflow Verification across Viewports & TextScales',
+      () {
     for (final size in testViewports) {
       for (final scale in textScales) {
-        testWidgets('SchemeCard in ListView renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+        testWidgets(
+            'SchemeCard in ListView renders without overflow at ${size.width}x${size.height} @ scale $scale',
+            (tester) async {
           tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
           tester.view.devicePixelRatio = 2.0;
           addTearDown(tester.view.resetPhysicalSize);
@@ -114,7 +127,9 @@ void main() {
           expect(tester.takeException(), isNull);
         });
 
-        testWidgets('VoiceCompanionBar renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+        testWidgets(
+            'VoiceCompanionBar renders without overflow at ${size.width}x${size.height} @ scale $scale',
+            (tester) async {
           tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
           tester.view.devicePixelRatio = 2.0;
           addTearDown(tester.view.resetPhysicalSize);
@@ -137,7 +152,9 @@ void main() {
           expect(tester.takeException(), isNull);
         });
 
-        testWidgets('SchemesScreen empty/filter state renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+        testWidgets(
+            'SchemesScreen empty/filter state renders without overflow at ${size.width}x${size.height} @ scale $scale',
+            (tester) async {
           tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
           tester.view.devicePixelRatio = 2.0;
           addTearDown(tester.view.resetPhysicalSize);
@@ -154,7 +171,9 @@ void main() {
           expect(tester.takeException(), isNull);
         });
 
-        testWidgets('AlertsScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+        testWidgets(
+            'AlertsScreen renders without overflow at ${size.width}x${size.height} @ scale $scale',
+            (tester) async {
           tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
           tester.view.devicePixelRatio = 2.0;
           addTearDown(tester.view.resetPhysicalSize);
@@ -171,7 +190,9 @@ void main() {
           expect(tester.takeException(), isNull);
         });
 
-        testWidgets('DashboardScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+        testWidgets(
+            'DashboardScreen renders without overflow at ${size.width}x${size.height} @ scale $scale',
+            (tester) async {
           tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
           tester.view.devicePixelRatio = 2.0;
           addTearDown(tester.view.resetPhysicalSize);
@@ -188,7 +209,9 @@ void main() {
           expect(tester.takeException(), isNull);
         });
 
-        testWidgets('MarketScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+        testWidgets(
+            'MarketScreen renders without overflow at ${size.width}x${size.height} @ scale $scale',
+            (tester) async {
           tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
           tester.view.devicePixelRatio = 2.0;
           addTearDown(tester.view.resetPhysicalSize);
@@ -205,7 +228,9 @@ void main() {
           expect(tester.takeException(), isNull);
         });
 
-        testWidgets('CommunityScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+        testWidgets(
+            'CommunityScreen renders without overflow at ${size.width}x${size.height} @ scale $scale',
+            (tester) async {
           tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
           tester.view.devicePixelRatio = 2.0;
           addTearDown(tester.view.resetPhysicalSize);
@@ -222,7 +247,9 @@ void main() {
           expect(tester.takeException(), isNull);
         });
 
-        testWidgets('WeatherScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+        testWidgets(
+            'WeatherScreen renders without overflow at ${size.width}x${size.height} @ scale $scale',
+            (tester) async {
           tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
           tester.view.devicePixelRatio = 2.0;
           addTearDown(tester.view.resetPhysicalSize);
@@ -239,7 +266,9 @@ void main() {
           expect(tester.takeException(), isNull);
         });
 
-        testWidgets('CropAdvisoryScreen renders without overflow at ${size.width}x${size.height} @ scale $scale', (tester) async {
+        testWidgets(
+            'CropAdvisoryScreen renders without overflow at ${size.width}x${size.height} @ scale $scale',
+            (tester) async {
           tester.view.physicalSize = Size(size.width * 2.0, size.height * 2.0);
           tester.view.devicePixelRatio = 2.0;
           addTearDown(tester.view.resetPhysicalSize);

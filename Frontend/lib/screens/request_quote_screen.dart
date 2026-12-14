@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../widgets/voice_text_field.dart';
 
+/// Builds a quote message for the buyer to review and send using the device SMS app.
+/// Quotes are not saved by Agry-Key until a server endpoint exists.
 class RequestQuoteScreen extends StatefulWidget {
   final String? productName;
   final String? farmerName;
+  final String? farmerPhone;
   final double? currentPrice;
   final String? unit;
 
@@ -11,6 +15,7 @@ class RequestQuoteScreen extends StatefulWidget {
     super.key,
     this.productName,
     this.farmerName,
+    this.farmerPhone,
     this.currentPrice,
     this.unit,
   });
@@ -20,89 +25,78 @@ class RequestQuoteScreen extends StatefulWidget {
 }
 
 class _RequestQuoteScreenState extends State<RequestQuoteScreen> {
-  final TextEditingController quantityController = TextEditingController();
-  final TextEditingController offerPriceController = TextEditingController();
-  final TextEditingController notesController = TextEditingController();
+  final TextEditingController _quantityController = TextEditingController();
+  final TextEditingController _offerController = TextEditingController();
+  final TextEditingController _notesController = TextEditingController();
 
-  late String _productName;
-  late String _farmerName;
-  late double _currentPrice;
-  late String _unit;
-
-  @override
-  void initState() {
-    super.initState();
-    _productName = widget.productName ?? "Agricultural Produce";
-    _farmerName = widget.farmerName ?? "Verified Farmer";
-    _currentPrice = widget.currentPrice ?? 42.0;
-    _unit = widget.unit ?? "kg";
-    offerPriceController.text = (_currentPrice * 0.95).round().toString();
-  }
+  String get _productName => widget.productName?.trim().isNotEmpty == true
+      ? widget.productName!.trim()
+      : 'Produce listing';
+  String get _farmerName => widget.farmerName?.trim().isNotEmpty == true
+      ? widget.farmerName!.trim()
+      : 'Seller';
+  String get _unit =>
+      widget.unit?.trim().isNotEmpty == true ? widget.unit!.trim() : 'unit';
+  String get _phone => widget.farmerPhone?.trim() ?? '';
 
   @override
   void dispose() {
-    quantityController.dispose();
-    offerPriceController.dispose();
-    notesController.dispose();
+    _quantityController.dispose();
+    _offerController.dispose();
+    _notesController.dispose();
     super.dispose();
   }
 
-  void submitQuote() {
-    final qty = double.tryParse(quantityController.text.trim());
-    if (qty == null || qty <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Please enter a valid quantity")),
-      );
-      return;
+  Future<void> _submitQuote() async {
+    final phone = _phone.replaceAll(RegExp(r'[^0-9+]'), '');
+    final quantity = double.tryParse(_quantityController.text.trim());
+    final offer = double.tryParse(_offerController.text.trim());
+    if (phone.isEmpty) {
+      return _showMessage('This listing has no seller phone number.');
+    }
+    if (quantity == null || !quantity.isFinite || quantity <= 0) {
+      return _showMessage('Enter a valid quantity.');
+    }
+    if (offer == null || !offer.isFinite || offer <= 0) {
+      return _showMessage('Enter your offer price per $_unit.');
     }
 
-    final offer = double.tryParse(offerPriceController.text.trim());
-    if (offer == null || offer <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Please enter your offer price")),
-      );
-      return;
-    }
-
-    final totalValue = (qty * offer).toStringAsFixed(0);
-
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.check_circle, color: Colors.green),
-              SizedBox(width: 8),
-              Text("Quote Dispatched"),
-            ],
-          ),
-          content: Text(
-            "Your bulk purchase offer for $qty $_unit of $_productName at ₹$offer/$_unit (Total: ₹$totalValue) has been sent to $_farmerName.\n\nThe farmer will receive an immediate SMS/app alert to accept or counter-offer.",
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(context);
-                Navigator.pop(context);
-              },
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-              child: const Text("Done", style: TextStyle(color: Colors.white)),
-            ),
-          ],
-        );
-      },
+    final message = StringBuffer(
+      'Hello $_farmerName, I would like to request a quote for '
+      '${quantity.toString()} $_unit of $_productName at INR ${offer.toStringAsFixed(2)}/$_unit.',
     );
+    final notes = _notesController.text.trim();
+    if (notes.isNotEmpty) message.write(' Terms: $notes');
+    final uri = Uri(
+        scheme: 'sms',
+        path: phone,
+        queryParameters: {'body': message.toString()});
+    try {
+      if (await canLaunchUrl(uri)) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+        return;
+      }
+    } catch (_) {}
+    _showMessage(
+        'No SMS app is available on this device. Your quote was not sent.');
+  }
+
+  void _showMessage(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final price = widget.currentPrice;
     return Scaffold(
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         backgroundColor: Colors.green,
         foregroundColor: Colors.white,
-        title: const Text("Request Bulk Quote"),
+        title: const Text('Request a quote'),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
@@ -110,105 +104,52 @@ class _RequestQuoteScreenState extends State<RequestQuoteScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Card(
-              elevation: 2,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      "Target Produce & Producer",
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: CircleAvatar(
-                        backgroundColor: Colors.green.shade100,
-                        child: const Icon(Icons.grass, color: Colors.green),
-                      ),
-                      title: Text(
-                        _productName,
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      subtitle: Text("Producer: $_farmerName • Listed: ₹$_currentPrice/$_unit"),
-                    ),
-                  ],
+              child: ListTile(
+                leading: const Icon(Icons.grass, color: Colors.green),
+                title: Text(_productName),
+                subtitle: Text(
+                  '$_farmerName • Listed price: ${price == null ? 'not provided' : 'INR ${price.toStringAsFixed(2)}/$_unit'}',
                 ),
               ),
             ),
-
             const SizedBox(height: 20),
-
-            const Text(
-              "Required Quantity",
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
             TextField(
-              controller: quantityController,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                hintText: "e.g. 500",
-                suffixText: _unit,
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              ),
+              controller: _quantityController,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration:
+                  InputDecoration(labelText: 'Quantity', suffixText: _unit),
             ),
-
-            const SizedBox(height: 16),
-
-            const Text(
-              "Your Target Offer Price (per unit)",
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             TextField(
-              controller: offerPriceController,
-              keyboardType: TextInputType.number,
+              controller: _offerController,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
-                prefixText: "₹ ",
-                suffixText: "/ $_unit",
-                filled: true,
-                fillColor: Colors.white,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              ),
+                  labelText: 'Your offer price',
+                  prefixText: '₹ ',
+                  suffixText: '/ $_unit'),
             ),
-
-            const SizedBox(height: 16),
-
-            const Text(
-              "Logistics / Quality Terms (Optional)",
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             VoiceTextField(
-              controller: notesController,
-              hintText: "e.g. Required by Monday, farmgate inspection requested...",
+              controller: _notesController,
+              hintText: 'Add delivery, quality, or timing terms (optional)',
             ),
-
-            const SizedBox(height: 30),
-
+            const SizedBox(height: 16),
+            Text(
+              _phone.isEmpty
+                  ? 'The seller has not shared a phone number. A quote cannot be sent for this listing.'
+                  : 'Review and send the quote in your SMS app. Agry-Key does not record that it was sent.',
+              style: TextStyle(
+                  color: _phone.isEmpty ? Colors.deepOrange : Colors.black54),
+            ),
+            const SizedBox(height: 24),
             SizedBox(
               width: double.infinity,
-              height: 50,
               child: ElevatedButton.icon(
-                onPressed: submitQuote,
-                icon: const Icon(Icons.send),
-                label: const Text(
-                  "Submit Quote to Farmer",
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.green,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
+                onPressed: _phone.isEmpty ? null : _submitQuote,
+                icon: const Icon(Icons.sms_outlined),
+                label: const Text('Review quote in SMS'),
               ),
             ),
           ],

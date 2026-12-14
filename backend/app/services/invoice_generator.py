@@ -23,7 +23,7 @@ class InvoiceGenerator:
         farmer: Optional[User] = None,
         merkle_seal: Optional[str] = None,
     ) -> bytes:
-        """Generates a complete, styled PDF invoice and returns the raw bytes."""
+        """Generates a styled order receipt PDF from the stored order record."""
         buffer = BytesIO()
         doc = SimpleDocTemplate(
             buffer,
@@ -79,9 +79,7 @@ class InvoiceGenerator:
 
         # Header Title
         elements.append(Paragraph("AGRY-KEY PRODUCE EXCHANGE", title_style))
-        elements.append(
-            Paragraph("Official Tax Invoice & Provenance Receipt", subtitle_style)
-        )
+        elements.append(Paragraph("Order Receipt", subtitle_style))
         elements.append(Spacer(1, 8))
         elements.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#2e7d32"), spaceAfter=12))
 
@@ -168,7 +166,7 @@ class InvoiceGenerator:
                 Paragraph("<b>Total Amount (INR)</b>", bold_style),
             ],
             [
-                Paragraph(f"<b>{order.product_name}</b><br/>Direct Farm Fresh Produce", body_style),
+                Paragraph(f"<b>{order.product_name}</b>", body_style),
                 Paragraph(f"{order.quantity} {order.unit}", body_style),
                 Paragraph(f"₹{unit_price:.2f}", body_style),
                 Paragraph(f"₹{total:.2f}", bold_style),
@@ -178,12 +176,6 @@ class InvoiceGenerator:
                 "",
                 "",
                 Paragraph(f"₹{total:.2f}", body_style),
-            ],
-            [
-                Paragraph("<b>GST / Agricultural Cess (Exempt)</b>", body_style),
-                "",
-                "",
-                Paragraph("₹0.00", body_style),
             ],
             [
                 Paragraph("<b>Grand Total</b>", bold_style),
@@ -204,8 +196,7 @@ class InvoiceGenerator:
                     ("LINEABOVE", (0, 2), (-1, 2), 0.5, colors.HexColor("#bdbdbd")),
                     ("SPAN", (0, 2), (2, 2)),
                     ("SPAN", (0, 3), (2, 3)),
-                    ("SPAN", (0, 4), (2, 4)),
-                    ("BACKGROUND", (0, 4), (-1, 4), colors.HexColor("#f1f8e9")),
+                    ("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#f1f8e9")),
                     ("TOPPADDING", (0, 2), (-1, -1), 4),
                     ("BOTTOMPADDING", (0, 2), (-1, -1), 4),
                 ]
@@ -213,34 +204,6 @@ class InvoiceGenerator:
         )
         elements.append(items_table)
         elements.append(Spacer(1, 14))
-
-        # Ledger & Tamper Evidence Section
-        hash_text = merkle_seal or f"SHA256-{order.id:08x}-LEDGER-VERIFIED"
-        ledger_info = [
-            [
-                Paragraph("<b>CRYPTOGRAPHIC PROVENANCE & LEDGER SEAL</b>", section_heading_style),
-            ],
-            [
-                Paragraph(
-                    f"<b>Merkle Ledger Root:</b> {hash_text}<br/>"
-                    "This invoice is verified and cryptographically recorded on the Agry-Key blockchain. "
-                    "All agricultural transactions are protected against illegal dealer hoarding and price tampering.",
-                    ParagraphStyle("LegalSmall", parent=body_style, fontSize=8, leading=11, textColor=colors.HexColor("#616161")),
-                ),
-            ],
-        ]
-        ledger_table = Table(ledger_info, colWidths=[540])
-        ledger_table.setStyle(
-            TableStyle(
-                [
-                    ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#bdbdbd")),
-                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fafafa")),
-                    ("TOPPADDING", (0, 0), (-1, -1), 6),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                ]
-            )
-        )
-        elements.append(ledger_table)
 
         doc.build(elements)
         buffer.seek(0)

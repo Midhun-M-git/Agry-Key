@@ -87,6 +87,48 @@ class OrdersService {
     return [];
   }
 
+  static Future<OrderModel> createOrder({
+    required int productId,
+    required double quantity,
+    required String deliveryAddress,
+    String? notes,
+  }) async {
+    final headers = await _headers();
+    final res = await http
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}/api/v1/orders'),
+          headers: headers,
+          body: jsonEncode({
+            'product_id': productId,
+            'quantity': quantity,
+            'delivery_address': deliveryAddress,
+            if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+
+    if (res.statusCode != 201) {
+      var message = 'Order could not be placed (${res.statusCode}).';
+      try {
+        final body = jsonDecode(res.body);
+        if (body is Map && body['detail'] is String) {
+          message = body['detail'] as String;
+        }
+      } catch (_) {}
+      throw Exception(message);
+    }
+
+    final decoded = jsonDecode(res.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw Exception('The server returned an invalid order response.');
+    }
+    final order = OrderModel.fromJson(decoded);
+    if (order.id <= 0 || order.totalAmount <= 0) {
+      throw Exception('The server did not confirm a valid order.');
+    }
+    return order;
+  }
+
   static Future<OrderModel?> getOrder(int orderId) async {
     try {
       final headers = await _headers();

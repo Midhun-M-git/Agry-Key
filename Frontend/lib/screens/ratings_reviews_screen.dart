@@ -11,10 +11,11 @@ class RatingsReviewsScreen extends StatefulWidget {
 }
 
 class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
-  double _trustScore = 4.8;
+  double? _trustScore;
   int _completedOrders = 0;
   List<Map<String, dynamic>> _reviews = [];
   bool _isLoading = true;
+  String? _errorMessage;
 
   @override
   void initState() {
@@ -32,12 +33,14 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
         if (!mounted) return;
         setState(() {
-          _trustScore = (data['farmer_trust_score'] as num?)?.toDouble() ?? 4.8;
-          _completedOrders = (data['completed_orders_count'] as num?)?.toInt() ?? 0;
+          _trustScore = (data['farmer_trust_score'] as num?)?.toDouble();
+          _completedOrders =
+              (data['completed_orders_count'] as num?)?.toInt() ?? 0;
           _reviews = (data['reviews'] as List<dynamic>? ?? [])
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
           _isLoading = false;
+          _errorMessage = null;
         });
         return;
       }
@@ -46,17 +49,17 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
     if (mounted) {
       setState(() {
         _isLoading = false;
-        _trustScore = 4.8;
-        _completedOrders = 128;
+        _errorMessage =
+            'Reviews could not be loaded. Check your connection and try again.';
       });
     }
   }
 
   Widget reviewCard(Map<String, dynamic> r) {
-    final name = r["name"] ?? "Verified Buyer";
+    final name = r["name"] ?? 'Buyer';
     final review = r["review"] ?? "";
-    final rating = (r["rating"] as num?)?.toDouble() ?? 5.0;
-    final verified = r["verified"] as bool? ?? true;
+    final rating = (r["rating"] as num?)?.toDouble() ?? 0.0;
+    final verified = r["verified"] as bool? ?? false;
     final date = r["date"] ?? "";
 
     return Card(
@@ -80,9 +83,13 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                      Text(name,
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 15)),
                       if (date.isNotEmpty)
-                        Text(date, style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+                        Text(date,
+                            style: TextStyle(
+                                color: Colors.grey.shade500, fontSize: 12)),
                     ],
                   ),
                 ),
@@ -91,7 +98,9 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
                     children: [
                       const Icon(Icons.verified, color: Colors.blue, size: 16),
                       const SizedBox(width: 4),
-                      Text("Verified Sale", style: TextStyle(color: Colors.blue.shade700, fontSize: 11)),
+                      Text("Verified Sale",
+                          style: TextStyle(
+                              color: Colors.blue.shade700, fontSize: 11)),
                     ],
                   ),
               ],
@@ -108,7 +117,8 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
               ),
             ),
             const SizedBox(height: 8),
-            Text(review, style: TextStyle(color: Colors.grey.shade800, height: 1.3)),
+            Text(review,
+                style: TextStyle(color: Colors.grey.shade800, height: 1.3)),
           ],
         ),
       ),
@@ -139,21 +149,23 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
                 children: [
                   Card(
                     color: Colors.green.shade50,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16)),
                     child: Padding(
                       padding: const EdgeInsets.all(18),
                       child: Column(
                         children: [
                           const Text(
                             "Platform Trust & Reliability",
-                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            style: TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(height: 10),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Text(
-                                _trustScore.toStringAsFixed(1),
+                                _trustScore?.toStringAsFixed(1) ?? '—',
                                 style: const TextStyle(
                                   fontSize: 34,
                                   color: Colors.green,
@@ -161,13 +173,15 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
                                 ),
                               ),
                               const SizedBox(width: 6),
-                              const Icon(Icons.star, color: Colors.amber, size: 30),
+                              const Icon(Icons.star,
+                                  color: Colors.amber, size: 30),
                             ],
                           ),
                           const SizedBox(height: 4),
                           Text(
                             "$_completedOrders Completed Direct-Trade Deliveries",
-                            style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+                            style: TextStyle(
+                                color: Colors.grey.shade700, fontSize: 13),
                           ),
                         ],
                       ),
@@ -175,11 +189,27 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
                   ),
                   const SizedBox(height: 18),
                   const Text(
-                    "Verified Buyer Reviews",
+                    "Buyer reviews",
                     style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 10),
-                  ..._reviews.map((r) => reviewCard(r)),
+                  if (_errorMessage != null)
+                    Card(
+                      child: ListTile(
+                        leading:
+                            const Icon(Icons.wifi_off, color: Colors.orange),
+                        title: Text(_errorMessage!),
+                        trailing: IconButton(
+                            icon: const Icon(Icons.refresh),
+                            onPressed: _fetchReviews),
+                      ),
+                    )
+                  else if (_reviews.isEmpty)
+                    const Card(
+                        child: ListTile(
+                            title: Text('No buyer reviews are available yet.')))
+                  else
+                    ..._reviews.map((r) => reviewCard(r)),
                 ],
               ),
             ),

@@ -9,7 +9,7 @@ class ApiConfig {
   /// App Version injected at build time, e.g. v1.0.9
   static const String appVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: 'v1.0.0',
+    defaultValue: 'v2.0.0',
   );
 
   /// Distribution channel: 'github' (default, standalone APK with in-app updater)

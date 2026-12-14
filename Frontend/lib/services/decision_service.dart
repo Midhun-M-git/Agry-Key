@@ -3,6 +3,7 @@ import '../core/app_state.dart';
 import '../models/decision_plan.dart';
 import '../models/farm.dart';
 import 'api_service.dart';
+import 'farm_location.dart';
 import 'token_service.dart';
 
 class DataGapItem {
@@ -18,6 +19,12 @@ class PlotAutoAnalyseResult {
   final String? waterSource;
   final List<String> topCrops;
   final String? weatherZone;
+  final double? annualRainfallMm;
+  final double? meanAnnualTemperatureC;
+  final double? meanWinterTemperatureC;
+  final double? solarRadiationMjM2Day;
+  final double? elevationM;
+  final bool waterSourceIsInferred;
   final List<DataGapItem> dataGaps;
 
   const PlotAutoAnalyseResult({
@@ -25,6 +32,12 @@ class PlotAutoAnalyseResult {
     this.waterSource,
     this.topCrops = const [],
     this.weatherZone,
+    this.annualRainfallMm,
+    this.meanAnnualTemperatureC,
+    this.meanWinterTemperatureC,
+    this.solarRadiationMjM2Day,
+    this.elevationM,
+    this.waterSourceIsInferred = false,
     this.dataGaps = const [],
   });
 
@@ -34,6 +47,15 @@ class PlotAutoAnalyseResult {
         waterSource: j['water_source'] as String?,
         topCrops: (j['top_crops'] as List<dynamic>? ?? []).cast<String>(),
         weatherZone: j['weather_zone'] as String?,
+        annualRainfallMm: (j['annual_rainfall_mm'] as num?)?.toDouble(),
+        meanAnnualTemperatureC:
+            (j['mean_annual_temperature_c'] as num?)?.toDouble(),
+        meanWinterTemperatureC:
+            (j['mean_winter_temperature_c'] as num?)?.toDouble(),
+        solarRadiationMjM2Day:
+            (j['solar_radiation_mj_m2_day'] as num?)?.toDouble(),
+        elevationM: (j['elevation_m'] as num?)?.toDouble(),
+        waterSourceIsInferred: j['water_source_is_inferred'] as bool? ?? false,
         dataGaps: (j['data_gaps'] as List<dynamic>? ?? [])
             .map((e) => DataGapItem.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -50,11 +72,12 @@ class DecisionService {
       endpoint: '/api/v1/onboarding/farm',
       timeout: ApiService.defaultTimeout,
     );
-    return SavedFarmProfile.fromJson(json);
+    return resolveFarmProfile(json);
   }
 
   /// Creates or updates the authenticated farmer's farm portfolio.
-  Future<FarmOnboardingResult> saveFarmProfile(FarmOnboardingRequestDto request) async {
+  Future<FarmOnboardingResult> saveFarmProfile(
+      FarmOnboardingRequestDto request) async {
     final json = await ApiService.requestJson(
       method: 'POST',
       endpoint: '/api/v1/onboarding/farm',
@@ -96,12 +119,15 @@ class DecisionService {
     final body = <String, dynamic>{
       if (plotId != null) 'plot_id': plotId,
       'plot_name': plotName,
-      if (soilType != null && soilType.trim().isNotEmpty) 'soil_type': soilType.trim(),
-      if (waterSource != null && waterSource.trim().isNotEmpty) 'water_source': waterSource.trim(),
+      if (soilType != null && soilType.trim().isNotEmpty)
+        'soil_type': soilType.trim(),
+      if (waterSource != null && waterSource.trim().isNotEmpty)
+        'water_source': waterSource.trim(),
       'vertices': vertices,
       'measurement_method': measurementMethod,
       if (measurementSource != null) 'measurement_source': measurementSource,
-      if (gpsAccuracyMetadata != null) 'gps_accuracy_metadata': gpsAccuracyMetadata,
+      if (gpsAccuracyMetadata != null)
+        'gps_accuracy_metadata': gpsAccuracyMetadata,
       'farmer_confirmed': farmerConfirmed,
     };
     final json = await ApiService.requestJson(
@@ -150,7 +176,8 @@ class DecisionService {
   }
 
   /// Recalculates area/perimeter from the saved boundary geometry on the backend.
-  Future<Plot> recalculatePlotBoundary(int plotId, {bool persist = true}) async {
+  Future<Plot> recalculatePlotBoundary(int plotId,
+      {bool persist = true}) async {
     final json = await ApiService.requestJson(
       method: 'POST',
       endpoint: '/api/v1/onboarding/plots/$plotId/recalculate',
@@ -162,7 +189,8 @@ class DecisionService {
 
   /// Submits a validated decision-planning request using the 30-second solver timeout.
   /// HTTP 200 domain outcomes (`INFEASIBLE`, `INSUFFICIENT_DATA`, `SOLVER_ERROR`) are returned normally.
-  Future<DecisionPlanResponse> createDecisionPlan(DecisionPlanRequest request) async {
+  Future<DecisionPlanResponse> createDecisionPlan(
+      DecisionPlanRequest request) async {
     final json = await ApiService.requestJson(
       method: 'POST',
       endpoint: '/api/v1/decision/plan',
@@ -174,6 +202,7 @@ class DecisionService {
 
   /// Runs location-driven automatic agricultural data lookup and profit-ranked crop recommendation.
   Future<Map<String, dynamic>> autoRecommendCrops({
+    int? plotId,
     double? latitude,
     double? longitude,
     String? village,
@@ -189,19 +218,23 @@ class DecisionService {
     bool? irrigationAvailable,
   }) async {
     final body = <String, dynamic>{
+      if (plotId != null) 'plot_id': plotId,
       'location_source': locationSource,
       'area_unit': areaUnit,
       if (latitude != null) 'latitude': latitude,
       if (longitude != null) 'longitude': longitude,
       if (village != null && village.isNotEmpty) 'village': village,
-      if (subDistrict != null && subDistrict.isNotEmpty) 'sub_district': subDistrict,
+      if (subDistrict != null && subDistrict.isNotEmpty)
+        'sub_district': subDistrict,
       if (district != null && district.isNotEmpty) 'district': district,
       if (state != null && state.isNotEmpty) 'state': state,
       if (geoType != null && geoType.isNotEmpty) 'geo_type': geoType,
-      if (originalCrop != null && originalCrop.isNotEmpty) 'original_crop': originalCrop,
+      if (originalCrop != null && originalCrop.isNotEmpty)
+        'original_crop': originalCrop,
       if (season != null && season.isNotEmpty) 'season': season,
       if (farmArea != null && farmArea > 0) 'farm_area': farmArea,
-      if (irrigationAvailable != null) 'irrigation_available': irrigationAvailable,
+      if (irrigationAvailable != null)
+        'irrigation_available': irrigationAvailable,
     };
     return ApiService.requestJson(
       method: 'POST',
@@ -235,7 +268,8 @@ final decisionServiceProvider = Provider<DecisionService>((ref) {
   return const DecisionService();
 });
 
-class SavedFarmProfileNotifier extends StateNotifier<AsyncValue<SavedFarmProfile?>> {
+class SavedFarmProfileNotifier
+    extends StateNotifier<AsyncValue<SavedFarmProfile?>> {
   final Ref _ref;
   final DecisionService _service;
 
@@ -272,12 +306,14 @@ class SavedFarmProfileNotifier extends StateNotifier<AsyncValue<SavedFarmProfile
   }
 
   void _syncAuthoritativeState(SavedFarmProfile profile) {
+    AppState.useFarm(profile);
     AppState.farmerProfileId = profile.farmerProfileId;
     final stateName = (profile.state ?? '').trim();
     final districtName = (profile.district ?? '').trim();
     if (stateName.isNotEmpty || districtName.isNotEmpty) {
       _ref.read(locationProvider.notifier).update(
-            userLocation: [districtName, stateName].where((s) => s.isNotEmpty).join(', '),
+            userLocation:
+                [districtName, stateName].where((s) => s.isNotEmpty).join(', '),
             latitude: profile.latitude,
             longitude: profile.longitude,
             regionState: stateName.isNotEmpty ? stateName : null,
@@ -288,10 +324,13 @@ class SavedFarmProfileNotifier extends StateNotifier<AsyncValue<SavedFarmProfile
       'farmer_profile_id': profile.farmerProfileId,
       'state': profile.state,
       'district': profile.district,
+      'latitude': profile.latitude,
+      'longitude': profile.longitude,
       'plots': profile.plots.map((p) => p.toJson()).toList(),
     };
     _ref.read(userProvider.notifier).update(
-          farmName: profile.plots.isNotEmpty ? profile.plots.first.plotName : null,
+          farmName:
+              profile.plots.isNotEmpty ? profile.plots.first.plotName : null,
           farmPayload: payloadMap,
         );
     TokenService.saveUserDetails(
@@ -304,7 +343,7 @@ class SavedFarmProfileNotifier extends StateNotifier<AsyncValue<SavedFarmProfile
   }
 }
 
-final savedFarmProfileProvider =
-    StateNotifierProvider<SavedFarmProfileNotifier, AsyncValue<SavedFarmProfile?>>((ref) {
+final savedFarmProfileProvider = StateNotifierProvider<SavedFarmProfileNotifier,
+    AsyncValue<SavedFarmProfile?>>((ref) {
   return SavedFarmProfileNotifier(ref, ref.watch(decisionServiceProvider));
 });

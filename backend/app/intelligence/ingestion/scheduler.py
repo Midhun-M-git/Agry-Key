@@ -46,7 +46,7 @@ class DataIngestionScheduler:
         results = []
         try:
             for district in self._priority_districts():
-                run = market_ingestor.ingest_district(db, district=district, allow_archive_fallback=False)
+                run = market_ingestor.ingest_paginated_from_data_gov(db, district=district, resume=False)
                 results.append({"district": district, "status": run.status, "inserted": run.records_inserted})
         finally:
             db.close()
@@ -63,10 +63,33 @@ class DataIngestionScheduler:
             db.close()
         return results
 
+    def run_history_job(self) -> Dict[str, Any]:
+        path = getattr(settings, "MARKET_HISTORY_CSV_PATH", None)
+        if not path:
+            return {"status": "SKIPPED", "reason": "No historical market export configured"}
+        with SessionLocal() as db:
+            run = market_ingestor.ingest_historical_csv(db, path)
+            return {"status": run.status, "inserted": run.records_inserted, "rejected": run.records_rejected}
+
+    def run_learning_job(self) -> Dict[str, Any]:
+        from app.intelligence.forecasting.learning import refresh_price_candidates
+
+        with SessionLocal() as db:
+            from app.services.adaptive_agro_engine import learn_live_prices
+            count = learn_live_prices(db, self._priority_districts())
+            return {"live_price_updates": count, **refresh_price_candidates(db, self._priority_districts())}
+
+    @staticmethod
+    def _matured() -> Dict[str, Any]:
+        from app.services.forecast_evaluation import evaluate_matured
+
+        with SessionLocal() as db:
+            return evaluate_matured(db)
+
     def run_cost_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
         db = SessionLocal()
         try:
-            run = cost_ingestor.ingest_from_csv(db, csv_path=csv_path)
+            run = cost_ingestor.ingest_from_csv(db, csv_path=csv_path or settings.CULTIVATION_COST_CSV_PATH)
             return {"status": run.status, "inserted": run.records_inserted}
         finally:
             db.close()
@@ -92,7 +115,7 @@ class DataIngestionScheduler:
             db.close()
 
     def run_production_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
-        resolved_path = csv_path or os.getenv("CROP_PRODUCTION_CSV_PATH")
+        resolved_path = csv_path or settings.CROP_PRODUCTION_CSV_PATH
         if not resolved_path or not os.path.exists(resolved_path):
             return {"status": "SKIPPED", "reason": "No DES/UPAg production CSV path configured"}
         db = SessionLocal()
@@ -213,6 +236,7 @@ class DataIngestionScheduler:
             return {"status": "SKIPPED", "reason": "Ingestion cycle already running"}
         try:
             now_ist = datetime.now(IST_TZ)
+            history_res = self._run_isolated_step("historical_market", self.run_history_job)
             market_res = self._run_isolated_step("market", self.run_market_job)
             weather_res = self._run_isolated_step("weather", self.run_weather_job)
             forecast_weather_res = self._run_isolated_step("forecast_weather", self.run_forecast_weather_job)
@@ -223,12 +247,17 @@ class DataIngestionScheduler:
             )
             cost_res = self._run_isolated_step("cost", lambda: self.run_cost_job(csv_path=cost_csv_path))
             proc_res = self._run_isolated_step("processing", self.run_data_processing_job)
+            learning_res = self._run_isolated_step("learning", self.run_learning_job)
+            maturity_res = self._run_isolated_step("matured_forecasts", self._matured)
             freshness_res = self._run_isolated_step("freshness_and_drift", self.check_freshness_and_drift)
             return {
                 "status": "COMPLETED",
                 "operational_timezone": "Asia/Kolkata",
                 "operational_date_ist": now_ist.date().isoformat(),
+                "historical_market": history_res,
                 "market": market_res,
+                "learning": learning_res,
+                "matured_forecasts": maturity_res,
                 "weather": weather_res,
                 "forecast_weather": forecast_weather_res,
                 "soil_spatial": soil_res,

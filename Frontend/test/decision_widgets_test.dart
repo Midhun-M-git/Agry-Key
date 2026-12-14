@@ -5,6 +5,7 @@ import 'package:agrikey/models/decision_plan.dart';
 import 'package:agrikey/models/farm.dart';
 import 'package:agrikey/screens/crop_advisory_screen.dart';
 import 'package:agrikey/screens/farmer_onboarding_screen.dart';
+import 'package:agrikey/screens/login_screen.dart';
 import 'package:agrikey/services/api_service.dart';
 import 'package:agrikey/services/decision_service.dart';
 import 'package:agrikey/services/token_service.dart';
@@ -16,8 +17,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeDecisionService extends DecisionService {
   final Future<SavedFarmProfile> Function() onGetFarm;
-  final Future<FarmOnboardingResult> Function(FarmOnboardingRequestDto)? onSaveFarm;
-  final Future<DecisionPlanResponse> Function(DecisionPlanRequest)? onCreatePlan;
+  final Future<FarmOnboardingResult> Function(FarmOnboardingRequestDto)?
+      onSaveFarm;
+  final Future<DecisionPlanResponse> Function(DecisionPlanRequest)?
+      onCreatePlan;
   final Future<Map<String, dynamic>> Function(String? geoType)? onAutoRecommend;
 
   const _FakeDecisionService({
@@ -31,7 +34,8 @@ class _FakeDecisionService extends DecisionService {
   Future<SavedFarmProfile> getSavedFarmProfile() => onGetFarm();
 
   @override
-  Future<FarmOnboardingResult> saveFarmProfile(FarmOnboardingRequestDto request) {
+  Future<FarmOnboardingResult> saveFarmProfile(
+      FarmOnboardingRequestDto request) {
     if (onSaveFarm != null) return onSaveFarm!(request);
     return Future.value(
       const FarmOnboardingResult(
@@ -50,6 +54,7 @@ class _FakeDecisionService extends DecisionService {
 
   @override
   Future<Map<String, dynamic>> autoRecommendCrops({
+    int? plotId,
     double? latitude,
     double? longitude,
     String? village,
@@ -138,7 +143,11 @@ DecisionPlanResponse _samplePlan(String status) {
                   'expected_net_return_per_ha_inr': 42000.0,
                 },
                 'risk_assessment': {},
-                'feasibility': {'crop_id': 'paddy', 'crop_name': 'Paddy', 'status': 'FEASIBLE'},
+                'feasibility': {
+                  'crop_id': 'paddy',
+                  'crop_name': 'Paddy',
+                  'status': 'FEASIBLE'
+                },
               }
             ]
           : [],
@@ -177,7 +186,8 @@ DecisionPlanResponse _samplePlan(String status) {
       'enforced_constraints': [],
       'omitted_constraints': [],
     },
-    'missing_inputs': status == 'INSUFFICIENT_DATA' ? ['seasonal_climate_normal'] : [],
+    'missing_inputs':
+        status == 'INSUFFICIENT_DATA' ? ['seasonal_climate_normal'] : [],
     'warnings': ['Test warning notice'],
     'disclaimers': ['Model optimum only.'],
   });
@@ -207,9 +217,11 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  testWidgets('CropAdvisoryScreen shows onboarding prompt on 404 saved profile', (tester) async {
+  testWidgets('CropAdvisoryScreen shows onboarding prompt on 404 saved profile',
+      (tester) async {
     final service = _FakeDecisionService(
-      onGetFarm: () async => throw const ApiException(statusCode: 404, message: 'Not found'),
+      onGetFarm: () async =>
+          throw const ApiException(statusCode: 404, message: 'Not found'),
     );
     await tester.pumpWidget(_wrapScreen(const CropAdvisoryScreen(), service));
     await tester.pump();
@@ -219,7 +231,9 @@ void main() {
     expect(find.text('Complete Farm Onboarding'), findsOneWidget);
   });
 
-  testWidgets('CropAdvisoryScreen prompts explicit farm area when farmAreaComplete is false', (tester) async {
+  testWidgets(
+      'CropAdvisoryScreen prompts explicit farm area when farmAreaComplete is false',
+      (tester) async {
     final service = _FakeDecisionService(
       onGetFarm: () async => _sampleFarm(areaComplete: false),
     );
@@ -231,8 +245,15 @@ void main() {
     expect(find.text('Farm Area *'), findsOneWidget);
   });
 
-  testWidgets('CropAdvisoryScreen renders loading state and OPTIMAL/INFEASIBLE/INSUFFICIENT_DATA/SOLVER_ERROR', (tester) async {
-    for (final status in ['OPTIMAL', 'INFEASIBLE', 'INSUFFICIENT_DATA', 'SOLVER_ERROR']) {
+  testWidgets(
+      'CropAdvisoryScreen renders loading state and OPTIMAL/INFEASIBLE/INSUFFICIENT_DATA/SOLVER_ERROR',
+      (tester) async {
+    for (final status in [
+      'OPTIMAL',
+      'INFEASIBLE',
+      'INSUFFICIENT_DATA',
+      'SOLVER_ERROR'
+    ]) {
       final completer = Completer<DecisionPlanResponse>();
       final service = _FakeDecisionService(
         onGetFarm: () async => _sampleFarm(areaComplete: true),
@@ -255,12 +276,16 @@ void main() {
     }
   });
 
-  testWidgets('FarmerOnboardingScreen supports multiple plots, validation failure, and 409 conflict', (tester) async {
+  testWidgets(
+      'FarmerOnboardingScreen supports multiple plots, validation failure, and 409 conflict',
+      (tester) async {
     final service = _FakeDecisionService(
       onGetFarm: () async => _sampleFarm(areaComplete: true),
-      onSaveFarm: (_) async => throw const ApiException(statusCode: 409, message: 'CropRecord FK exists'),
+      onSaveFarm: (_) async => throw const ApiException(
+          statusCode: 409, message: 'CropRecord FK exists'),
     );
-    await tester.pumpWidget(_wrapScreen(const FarmerOnboardingScreen(), service));
+    await tester
+        .pumpWidget(_wrapScreen(const FarmerOnboardingScreen(), service));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
@@ -285,21 +310,38 @@ void main() {
     await tester.tap(find.text('Save & Continue'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.textContaining('historical harvest or activity records'), findsOneWidget);
+    expect(find.textContaining('historical harvest or activity records'),
+        findsOneWidget);
   });
 
-  testWidgets('FarmerOnboardingScreen prefills livestock/poultry/aquaculture and preserves them on plot-only edit', (tester) async {
+  testWidgets(
+      'FarmerOnboardingScreen prefills livestock/poultry/aquaculture and preserves them on plot-only edit',
+      (tester) async {
     FarmOnboardingRequestDto? capturedReq;
     final farmWithUnits = SavedFarmProfile(
       farmerProfileId: 12,
       state: 'Kerala',
       district: 'Palakkad',
       plots: [
-        Plot(id: 1, plotName: 'North Field', acreage: 2.5, areaHa: 1.0117, soilType: 'ALLUVIAL', waterSource: 'Canal'),
+        Plot(
+            id: 1,
+            plotName: 'North Field',
+            acreage: 2.5,
+            areaHa: 1.0117,
+            soilType: 'ALLUVIAL',
+            waterSource: 'Canal'),
       ],
-      livestock: [Livestock(id: 10, animalType: 'Cow', breed: 'Vechur', headCount: 3)],
+      livestock: [
+        Livestock(id: 10, animalType: 'Cow', breed: 'Vechur', headCount: 3)
+      ],
       poultry: [Poultry(id: 20, birdType: 'Hen', birdCount: 15)],
-      aquaculture: [Aquaculture(id: 30, pondName: 'Pond 1', pondSizeAcres: 0.5, fishSpecies: 'Karimeen')],
+      aquaculture: [
+        Aquaculture(
+            id: 30,
+            pondName: 'Pond 1',
+            pondSizeAcres: 0.5,
+            fishSpecies: 'Karimeen')
+      ],
       totalAcreage: 2.5,
       totalAreaHa: 1.0117,
       farmAreaComplete: true,
@@ -309,11 +351,13 @@ void main() {
       onGetFarm: () async => farmWithUnits,
       onSaveFarm: (req) async {
         capturedReq = req;
-        return const FarmOnboardingResult(status: 'success', farmerProfileId: 12, summaryMessage: 'Updated');
+        return const FarmOnboardingResult(
+            status: 'success', farmerProfileId: 12, summaryMessage: 'Updated');
       },
     );
 
-    await tester.pumpWidget(_wrapScreen(const FarmerOnboardingScreen(), service));
+    await tester
+        .pumpWidget(_wrapScreen(const FarmerOnboardingScreen(), service));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
@@ -333,7 +377,9 @@ void main() {
     expect(capturedReq!.aquaculture?.length, 1);
   });
 
-  testWidgets('CropAdvisoryScreen renders M4 excluded/conditional crops and M3 weights/sensitivity', (tester) async {
+  testWidgets(
+      'CropAdvisoryScreen renders M4 excluded/conditional crops and M3 weights/sensitivity',
+      (tester) async {
     final fullPlan = DecisionPlanResponse.fromJson({
       'api_schema_version': 'decision-api-v1.0',
       'ranking_engine_version': 'mcda-ranking-v1.0',
@@ -418,14 +464,20 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.text('Excluded from M4 Optimization'), findsOneWidget);
-    expect(find.textContaining('Ginger [MISSING_FINANCIAL_RETURN]'), findsOneWidget);
-    expect(find.text('Conditional Crops Separated from Primary Allocation'), findsOneWidget);
+    expect(find.textContaining('Ginger [MISSING_FINANCIAL_RETURN]'),
+        findsOneWidget);
+    expect(find.text('Conditional Crops Separated from Primary Allocation'),
+        findsOneWidget);
     expect(find.textContaining('MCDA Criterion Weights'), findsOneWidget);
-    expect(find.textContaining('MCDA Weight Sensitivity (HIGH stability)'), findsOneWidget);
+    expect(find.textContaining('MCDA Weight Sensitivity (HIGH stability)'),
+        findsOneWidget);
   });
 
-  testWidgets('AgriKeyApp global onSessionExpired clears farm state and navigates to /login', (tester) async {
-    SharedPreferences.setMockInitialValues({'access_token': 'old-tok', 'refresh_token': 'old-ref'});
+  testWidgets(
+      'AgriKeyApp global onSessionExpired clears farm state and navigates to /login',
+      (tester) async {
+    SharedPreferences.setMockInitialValues(
+        {'access_token': 'old-tok', 'refresh_token': 'old-ref'});
     await tester.pumpWidget(const ProviderScope(child: AgriKeyApp()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
@@ -436,22 +488,36 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.textContaining('Login'), findsWidgets);
+    expect(find.byType(LoginScreen), findsOneWidget);
   });
 
-  testWidgets('CropAdvisoryScreen shows ambiguity prompt and hides no-alternatives message when AMBIGUOUS', (tester) async {
+  testWidgets(
+      'CropAdvisoryScreen shows ambiguity prompt and hides no-alternatives message when AMBIGUOUS',
+      (tester) async {
     SharedPreferences.setMockInitialValues({});
     final service = _FakeDecisionService(
       onGetFarm: () async => _sampleFarm(areaComplete: true),
       onAutoRecommend: (geoType) async => {
         'geo_resolution_status': 'AMBIGUOUS',
         'geo_candidates': [
-          {'geo_id': 'IN-KL-PKD-BLK-6049', 'official_name': 'Chittur Block Panchayat', 'geo_type': 'BLOCK'},
-          {'geo_id': 'IN-KL-PKD-MUN-252178', 'official_name': 'Chittur-Thathamangalam Municipality', 'geo_type': 'MUNICIPALITY'},
+          {
+            'geo_id': 'IN-KL-PKD-BLK-6049',
+            'official_name': 'Chittur Block Panchayat',
+            'geo_type': 'BLOCK'
+          },
+          {
+            'geo_id': 'IN-KL-PKD-MUN-252178',
+            'official_name': 'Chittur-Thathamangalam Municipality',
+            'geo_type': 'MUNICIPALITY'
+          },
         ],
         'recommended_alternatives': [],
         'stale_warnings': ['Multiple entities match Chittur.'],
-        'data_collection_status': {'weather': {'data_quality': 'DEFERRED'}, 'soil': {'provenance': 'DEFERRED'}, 'market': {'data_quality': 'DEFERRED'}},
+        'data_collection_status': {
+          'weather': {'data_quality': 'DEFERRED'},
+          'soil': {'provenance': 'DEFERRED'},
+          'market': {'data_quality': 'DEFERRED'}
+        },
       },
     );
 
@@ -459,7 +525,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    await tester.ensureVisible(find.text('Auto-Detect Location & Recommend Crops'));
+    await tester
+        .ensureVisible(find.text('Auto-Detect Location & Recommend Crops'));
     await tester.tap(find.text('Auto-Detect Location & Recommend Crops'));
     await tester.runAsync(() async {
       await Future.delayed(const Duration(milliseconds: 50));
@@ -467,16 +534,23 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.textContaining('Multiple administrative localities match this name'), findsOneWidget);
-    expect(find.text('Chittur Block Panchayat (BLOCK)'), findsOneWidget);
-    expect(find.text('Chittur-Thathamangalam Municipality (MUNICIPALITY)'), findsOneWidget);
     expect(
-      find.text('No budget-qualified or data-complete crop alternatives matched your current constraints.'),
+        find.textContaining(
+            'Multiple administrative localities match this name'),
+        findsOneWidget);
+    expect(find.text('Chittur Block Panchayat (BLOCK)'), findsOneWidget);
+    expect(find.text('Chittur-Thathamangalam Municipality (MUNICIPALITY)'),
+        findsOneWidget);
+    expect(
+      find.text(
+          'No budget-qualified or data-complete crop alternatives matched your current constraints.'),
       findsNothing,
     );
   });
 
-  testWidgets('CropAdvisoryScreen shows no-alternatives message on non-ambiguous empty result', (tester) async {
+  testWidgets(
+      'CropAdvisoryScreen shows no-alternatives message on non-ambiguous empty result',
+      (tester) async {
     SharedPreferences.setMockInitialValues({});
     final service = _FakeDecisionService(
       onGetFarm: () async => _sampleFarm(areaComplete: true),
@@ -485,7 +559,11 @@ void main() {
         'geo_candidates': [],
         'recommended_alternatives': [],
         'stale_warnings': [],
-        'data_collection_status': {'weather': {'data_quality': 'UNAVAILABLE'}, 'soil': {'provenance': 'UNAVAILABLE'}, 'market': {'data_quality': 'UNAVAILABLE'}},
+        'data_collection_status': {
+          'weather': {'data_quality': 'UNAVAILABLE'},
+          'soil': {'provenance': 'UNAVAILABLE'},
+          'market': {'data_quality': 'UNAVAILABLE'}
+        },
       },
     );
 
@@ -493,7 +571,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    await tester.ensureVisible(find.text('Auto-Detect Location & Recommend Crops'));
+    await tester
+        .ensureVisible(find.text('Auto-Detect Location & Recommend Crops'));
     await tester.tap(find.text('Auto-Detect Location & Recommend Crops'));
     await tester.runAsync(() async {
       await Future.delayed(const Duration(milliseconds: 50));
@@ -502,7 +581,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(
-      find.text('No budget-qualified or data-complete crop alternatives matched your current constraints.'),
+      find.text(
+          'No budget-qualified or data-complete crop alternatives matched your current constraints.'),
       findsOneWidget,
     );
   });

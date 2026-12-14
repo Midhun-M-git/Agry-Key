@@ -4,6 +4,7 @@ import '../core/app_state.dart';
 
 class TTSService {
   static final FlutterTts _tts = FlutterTts();
+  static String? _activeLocale;
   static bool _isInitialized = false;
   static bool isMuted = false;
   static final ValueNotifier<bool> muteNotifier = ValueNotifier<bool>(false);
@@ -31,6 +32,20 @@ class TTSService {
         return 'ta-IN';
       case 'Hindi':
         return 'hi-IN';
+      case 'Kannada':
+        return 'kn-IN';
+      case 'Telugu':
+        return 'te-IN';
+      case 'Marathi':
+        return 'mr-IN';
+      case 'Gujarati':
+        return 'gu-IN';
+      case 'Bengali':
+        return 'bn-IN';
+      case 'Punjabi':
+        return 'pa-IN';
+      case 'Odia':
+        return 'or-IN';
       default:
         return 'en-IN';
     }
@@ -51,9 +66,31 @@ class TTSService {
         case 'hi':
           bcp47 = 'hi-IN';
           break;
+        case 'kn':
+          bcp47 = 'kn-IN';
+          break;
+        case 'te':
+          bcp47 = 'te-IN';
+          break;
+        case 'mr':
+          bcp47 = 'mr-IN';
+          break;
+        case 'gu':
+          bcp47 = 'gu-IN';
+          break;
+        case 'bn':
+          bcp47 = 'bn-IN';
+          break;
+        case 'pa':
+          bcp47 = 'pa-IN';
+          break;
+        case 'or':
+          bcp47 = 'or-IN';
+          break;
         default:
           bcp47 = 'en-IN';
       }
+      _activeLocale = bcp47;
       await _tts.setLanguage(bcp47);
     } catch (_) {}
   }
@@ -65,7 +102,9 @@ class TTSService {
     await _init();
 
     try {
-      final locale = getLocaleForLanguage(language);
+      final locale = language == null && _activeLocale != null
+          ? _activeLocale!
+          : getLocaleForLanguage(language);
       await _tts.setLanguage(locale);
       await _tts.speak(text);
     } catch (e) {

@@ -9,9 +9,43 @@ from app.core.database import get_db
 from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.processing.normalizer import compute_market_data_quality, parse_observation_date
 from app.models.economics import MarketPriceTrend
-from app.services.agmarknet_fetcher import PRIMARY_MANDI_DATASETS, agmarknet_fetcher
+from app.services.agmarknet_fetcher import agmarknet_fetcher
+from app.intelligence.processing.evidence import market_evidence, today_ist
+from app.intelligence.processing.validator import validate_market_record
+from sqlalchemy import func
+from app.services.retail_fuel import regional_rates
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from app.routers.onboarding import get_authorized_farmer_profile
+from app.services.market_routes import road_options
+from fastapi.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/market", tags=["Market Prices"])
+
+
+class TripRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    plot_id: int = Field(gt=0)
+    destination_lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    destination_lon: Optional[float] = Field(default=None, ge=-180, le=180)
+
+
+@router.post("/trips")
+async def market_trips(request: TripRequest, profile=Depends(get_authorized_farmer_profile)):
+    plot = next((p for p in profile.plots if p.id == request.plot_id and p.farmer_confirmed), None)
+    if not plot:
+        raise HTTPException(404, "Confirmed plot not found")
+    if (request.destination_lat is None) != (request.destination_lon is None):
+        raise HTTPException(422, "Both destination coordinates are required")
+    pin = None
+    if request.destination_lat is not None:
+        pin = (round(request.destination_lat, 4), round(request.destination_lon, 4))
+    return await road_options(plot.latitude, plot.longitude, pin)
+
+
+@router.get("/fuel")
+async def fuel_prices(district: str = Query("", max_length=80), state: str = Query("", max_length=80)):
+    return await regional_rates(district, state)
 
 
 def _format_price_entry(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -57,6 +91,11 @@ def _format_price_entry(record: Dict[str, Any]) -> Dict[str, Any]:
         ).value
 
     is_fresh = bool(record.get("is_fresh", dq == DataQuality.LIVE.value))
+    if dq == DataQuality.LIVE.value and (
+        not parsed_obs or parsed_obs != today_ist() or not is_fresh or not is_live
+    ):
+        dq = DataQuality.STALE.value
+        is_fresh = False
 
     return {
         "crop": commodity,
@@ -127,13 +166,12 @@ def get_mandi_prices(
     Excludes REJECTED and demo_seed records, and preserves honest LIVE/HISTORICAL/STALE labels.
     """
     query = db.query(MarketPriceTrend).filter(
-        (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
-        MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+        *market_evidence(),
     )
     if district and district.strip():
-        query = query.filter(MarketPriceTrend.district.ilike(f"%{district.strip()}%"))
+        query = query.filter(func.lower(MarketPriceTrend.district) == district.strip().lower())
     if state and state.strip():
-        query = query.filter(MarketPriceTrend.state.ilike(f"%{state.strip()}%"))
+        query = query.filter(func.lower(MarketPriceTrend.state) == state.strip().lower())
     if crop and crop.strip():
         query = query.filter(MarketPriceTrend.commodity_name.ilike(f"%{crop.strip()}%"))
 
@@ -154,15 +192,24 @@ def get_mandi_prices(
             latest_entries.append(_format_price_entry(_db_row_to_dict(r)))
         return latest_entries
 
-    # Fallback to Agmarknet fetcher (live API if configured, else tagged STALE archive)
-    live_items = agmarknet_fetcher.fetch_live_mandi_prices(district=district, state=state, commodity=crop)
-    if crop and crop.strip():
-        c_low = crop.strip().lower()
-        live_items = [
-            item for item in live_items
-            if c_low in item["commodity_name"].lower() or item["commodity_name"].lower() in c_low
-        ]
-    return [_format_price_entry(item) for item in live_items]
+    # Apply the same checks to uncached API responses. Never substitute static quotes.
+    live_items = agmarknet_fetcher.fetch_live_mandi_prices(
+        district=district, state=state, commodity=crop, allow_archive_fallback=False,
+    )
+    results = []
+    for item in live_items:
+        check = validate_market_record(item, today=today_ist())
+        row = check.normalized
+        if not row or check.status != ValidationStatus.VALID or row["observation_date"] > today_ist():
+            continue
+        if district and district.strip().lower() != row["district"].lower():
+            continue
+        if state and state.strip().lower() != row["state"].lower():
+            continue
+        if crop and crop.strip().lower() not in row["commodity_name"].lower():
+            continue
+        results.append(_format_price_entry(row))
+    return results
 
 
 @router.get("/search")
@@ -177,8 +224,7 @@ def search_crops(
         db.query(MarketPriceTrend)
         .filter(
             MarketPriceTrend.commodity_name.ilike(f"%{q_clean}%"),
-            (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
-            MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+            *market_evidence(),
         )
         .order_by(MarketPriceTrend.observation_date.desc(), MarketPriceTrend.fetched_at.desc())
         .all()
@@ -195,20 +241,7 @@ def search_crops(
             latest.append(_format_price_entry(_db_row_to_dict(r)))
         return latest
 
-    matches = [
-        {
-            **item,
-            "official_source": "Agmarknet APMC Portal / State Marketing Board (Benchmark Archive)",
-            "observation_date": "2026-03-15",
-            "fetched_at": None,
-            "is_live": False,
-            "is_fresh": False,
-            "data_quality": DataQuality.STALE.value,
-        }
-        for item in PRIMARY_MANDI_DATASETS
-        if q_clean in item["commodity_name"].lower() or q_clean in item.get("sector", "").lower()
-    ]
-    return [_format_price_entry(item) for item in matches]
+    return []
 
 
 @router.get("/history")
@@ -225,11 +258,10 @@ def get_price_history(
     c_clean = crop.strip().lower()
     query = db.query(MarketPriceTrend).filter(
         MarketPriceTrend.commodity_name.ilike(f"%{c_clean}%"),
-        (MarketPriceTrend.source_id.is_(None)) | (MarketPriceTrend.source_id != "demo_seed"),
-        MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
+        *market_evidence(),
     )
     if district and district.strip():
-        query = query.filter(MarketPriceTrend.district.ilike(f"%{district.strip()}%"))
+        query = query.filter(func.lower(MarketPriceTrend.district) == district.strip().lower())
 
     records = query.order_by(
         MarketPriceTrend.observation_date.asc(),

@@ -7,7 +7,6 @@ import '../models/decision_plan.dart';
 import '../models/farm.dart';
 import '../services/api_service.dart';
 import '../services/decision_service.dart';
-import '../services/location_service.dart';
 import '../services/token_service.dart';
 import '../services/tts_service.dart';
 import '../widgets/decision_results_section.dart';
@@ -51,7 +50,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
   SavedFarmProfile? _savedFarm;
   DecisionPlanResponse? _decisionPlan;
   Map<String, dynamic>? _autoRecommendResult;
-  LocationResult? _detectedLocation;
+
   bool _isAutoRecommending = false;
   String? _autoRecommendError;
 
@@ -471,36 +470,26 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     });
 
     try {
-      final loc = await LocationService.resolveRealLocation();
-      if (!mounted) return;
       final farm = _savedFarm;
-      final useDistrict = loc?.district.isNotEmpty == true ? loc!.district : farm?.district;
-      final useState = loc?.state.isNotEmpty == true ? loc!.state : farm?.state;
-      final useLat = loc?.latitude ?? farm?.latitude;
-      final useLon = loc?.longitude ?? farm?.longitude;
-
-      if (useDistrict == null || useDistrict.isEmpty) {
+      if (farm == null || !farm.hasLocation) {
         setState(() {
           _isAutoRecommending = false;
-          _autoRecommendError =
-              'Location permission denied or unavailable. Please confirm your farm location manually.';
+          _autoRecommendError = 'Confirm your farm location first.';
         });
         return;
       }
-
-      if (loc != null) {
-        await LocationService.saveConfirmedFarmLocation(loc);
-      }
-
+      final plot = farm.primaryPlot;
+      final valid = SavedFarmProfile.validCoordinates(farm.latitude, farm.longitude);
       final result = await ref.read(decisionServiceProvider).autoRecommendCrops(
-        latitude: useLat,
-        longitude: useLon,
-        village: loc?.village ?? farm?.village,
-        subDistrict: loc?.subDistrict ?? farm?.subDistrict,
-        district: useDistrict,
-        state: useState,
+        plotId: plot?.id,
+        latitude: plot?.latitude ?? (valid ? farm.latitude : null),
+        longitude: plot?.longitude ?? (valid ? farm.longitude : null),
+        village: plot == null ? farm.village : null,
+        subDistrict: plot == null ? farm.subDistrict : null,
+        district: farm.district,
+        state: farm.state,
         geoType: overrideGeoType,
-        locationSource: loc?.source ?? 'SAVED_FARM_PROFILE',
+        locationSource: plot?.measurementSource ?? 'SAVED_FARM_PROFILE',
         originalCrop: AppState.mainCrop.isNotEmpty ? AppState.mainCrop : null,
         season: _selectedSeason,
         farmArea: _parseOptionalDouble(_farmAreaController, 'Farm area'),
@@ -509,7 +498,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       );
       if (!mounted) return;
       setState(() {
-        _detectedLocation = loc;
+
         _autoRecommendResult = result;
         _isAutoRecommending = false;
       });
@@ -599,9 +588,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
   }
 
   Widget _buildAutoLocationCard(SavedFarmProfile farm) {
-    final locText = _detectedLocation != null && _detectedLocation!.district.isNotEmpty
-        ? '${_detectedLocation!.village.isNotEmpty ? "${_detectedLocation!.village}, " : ""}${_detectedLocation!.district}, ${_detectedLocation!.state} (${_detectedLocation!.source})'
-        : '${farm.district ?? "Unknown"}, ${farm.state ?? ""} (Saved Farm Profile)';
+    final locText = [farm.district, farm.state].whereType<String>().join(', ');
     final alts = (_autoRecommendResult?['recommended_alternatives'] as List<dynamic>?) ?? const [];
     final staleWarnings = (_autoRecommendResult?['stale_warnings'] as List<dynamic>?) ?? const [];
     final dataStatus = _autoRecommendResult?['data_collection_status'] as Map<String, dynamic>?;
@@ -637,7 +624,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               child: ElevatedButton.icon(
                 onPressed: _isAutoRecommending ? null : _runAutoLocationRecommend,
                 icon: const Icon(Icons.auto_graph, size: 18),
-                label: Text(_isAutoRecommending ? 'Analyzing Location & Profits...' : 'Auto-Detect Location & Recommend Crops'),
+                label: Text(_isAutoRecommending ? 'Analyzing Location & Profits...' : 'Recommend crops for this farm'),
               ),
             ),
             if (_autoRecommendError != null) ...[

@@ -31,7 +31,8 @@ class DataFetcherService:
         params = {
             "latitude": latitude,
             "longitude": longitude,
-            "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,weather_code",
+            "current": "temperature_2m,apparent_temperature,is_day,relative_humidity_2m,wind_speed_10m,precipitation,weather_code",
+            "hourly": "soil_moisture_0_to_1cm",
             "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max,weather_code,precipitation_probability_max",
             "timezone": "auto",
             "forecast_days": 7,
@@ -116,15 +117,32 @@ class DataFetcherService:
             total_rainfall = float(sum(valid_precip)) if valid_precip else 0.0
 
             current_conditions = {
+                "apparent_temperature": current_raw.get("apparent_temperature"),
+                "is_day": current_raw.get("is_day"),
                 "temperature_c": round(float(curr_temp), 1),
                 "humidity_percent": int(curr_hum),
                 "wind_speed_kmh": round(float(current_raw.get("wind_speed_10m", 0.0)), 1),
                 "precipitation_mm": round(float(current_raw.get("precipitation", 0.0)), 1),
                 "weather_code": int(current_raw.get("weather_code", 1)),
             }
+            hourly_raw = data.get("hourly", {})
+            hourly_times = hourly_raw.get("time", [])
+            hourly_moisture = hourly_raw.get("soil_moisture_0_to_1cm", [])
+            current_time = current_raw.get("time")
+            moisture = None
+            hour = current_time[:13] + ":00" if current_time else None
+            if hour and hour in hourly_times:
+                moisture_index = hourly_times.index(hour)
+                if moisture_index < len(hourly_moisture):
+                    moisture = hourly_moisture[moisture_index]
+            current_conditions["soil_moisture_0_to_1cm_m3_m3"] = (
+                round(float(moisture), 4) if moisture is not None else None
+            )
             
             return {
                 "provider": "Open-Meteo Weather Model",
+                "utc_offset_seconds": data.get("utc_offset_seconds"),
+                "elevation": data.get("elevation"),
                 "data_type": "gridded_numerical_model",
                 "timestamp": current_raw.get("time") or datetime.now(timezone.utc).isoformat(),
                 "avg_max_temperature_c": round(avg_max_temp, 2) if avg_max_temp is not None else None,
@@ -149,6 +167,69 @@ class DataFetcherService:
             "total_precipitation_mm": None,
             "climate_condition": "Unknown",
         }
+
+    def fetch_agro_climate_context(self, latitude: float, longitude: float) -> Dict[str, Any]:
+        """Fetch NASA POWER climatology and Open-Meteo elevation for a point."""
+        result: Dict[str, Any] = {"status": "unavailable", "source": "NASA POWER + Open-Meteo Elevation"}
+        if httpx is None:
+            return result
+        try:
+            response = httpx.get(
+                "https://power.larc.nasa.gov/api/temporal/climatology/point",
+                params={
+                    "parameters": "PRECTOTCORR,T2M,T2M_MIN,ALLSKY_SFC_SW_DWN",
+                    "community": "AG",
+                    "longitude": longitude,
+                    "latitude": latitude,
+                    "format": "JSON",
+                }, timeout=5.0,
+            )
+            response.raise_for_status()
+            body = response.json()
+            payload = body.get("properties", {}).get("parameter", {})
+            rain = payload.get("PRECTOTCORR", {})
+            temp = payload.get("T2M", {})
+            solar = payload.get("ALLSKY_SFC_SW_DWN", {})
+            months = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+            days = (31, 28.25, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+            monthly_rain = [rain.get(m) for m in months]
+            annual_rain = None
+            if all(isinstance(v, (int, float)) and v >= 0 for v in monthly_rain):
+                annual_rain = round(sum(float(v) * days[i] for i, v in enumerate(monthly_rain)), 1)
+            annual_temp = temp.get("ANN")
+            winter_values = [temp.get("DEC"), temp.get("JAN"), temp.get("FEB")]
+            winter_temp = sum(winter_values) / 3 if all(isinstance(v, (int, float)) and v > -90 for v in winter_values) else None
+            solar_ann = solar.get("ANN")
+            units = body.get("parameters", {}).get("ALLSKY_SFC_SW_DWN", {}).get("units", "")
+            factor = {"MJ/m^2/day": 1, "kW-hr/m^2/day": 3.6, "kWh/m^2/day": 3.6}.get(units)
+            solar_mj = round(solar_ann * factor, 2) if (
+                factor and isinstance(solar_ann, (int, float)) and solar_ann >= 0
+            ) else None
+            elevation = None
+            try:
+                elev_resp = httpx.get(
+                    "https://api.open-meteo.com/v1/elevation",
+                    params={"latitude": latitude, "longitude": longitude}, timeout=4.0,
+                )
+                elev_resp.raise_for_status()
+                elevations = elev_resp.json().get("elevation", [])
+                if elevations and elevations[0] is not None:
+                    elevation = float(elevations[0])
+            except Exception as elev_exc:
+                print(f"[DataFetcher] Elevation request failed: {elev_exc}")
+            result.update({
+                "status": "available",
+                "annual_rainfall_mm": annual_rain,
+                "mean_annual_temperature_c": float(annual_temp) if isinstance(annual_temp, (int, float)) and annual_temp > -90 else None,
+                "mean_winter_temperature_c": round(winter_temp, 1) if winter_temp is not None else None,
+                "solar_radiation_mj_m2_day": solar_mj,
+                "elevation_m": round(elevation, 1) if elevation is not None else None,
+            })
+            if annual_rain is None and annual_temp is None and solar_mj is None:
+                result["status"] = "unavailable"
+        except Exception as exc:
+            print(f"[DataFetcher] Agro-climate request failed: {exc}")
+        return result
 
     @staticmethod
     def _build_weather_alerts(forecast: List[Dict[str, Any]]) -> List[Dict[str, str]]:

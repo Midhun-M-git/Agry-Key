@@ -183,6 +183,8 @@ class FinancialSummarySnapshot(BaseModel):
     price_unit: Optional[str] = None
     expected_price_inr_per_tonne: Optional[float] = None
     forecast_status: str
+    cost_coverage_status: Optional[str] = None
+    yield_model_status: Optional[str] = None
     forecast_model_version: Optional[str] = None
     forecast_limitations: List[str] = Field(default_factory=list)
 

@@ -44,7 +44,8 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
         return;
       }
       final district = AppState.district;
-      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/services/equipment?district=${Uri.encodeComponent(district)}');
+      final uri = Uri.parse(
+          '${ApiConfig.baseUrl}/api/v1/services/equipment?district=${Uri.encodeComponent(district)}');
 
       final response = await http.get(uri).timeout(const Duration(seconds: 10));
 
@@ -52,7 +53,8 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
         final decoded = jsonDecode(response.body) as List<dynamic>;
         if (!mounted) return;
         setState(() {
-          _equipmentList = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _equipmentList =
+              decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _isLoading = false;
         });
       } else {
@@ -62,7 +64,8 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = "Could not fetch equipment network. Check your connection.";
+        _errorMessage =
+            "Could not fetch equipment network. Check your connection.";
       });
     }
   }
@@ -76,12 +79,12 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
   }
 
   Widget equipmentCard(Map<String, dynamic> item) {
-    final name = item["name"] ?? "Farm Machinery";
-    final owner = item["owner"] ?? "Custom Hiring Center (CHC)";
-    final location = item["location"] ?? "";
-    final phone = item["phone"] ?? "";
-    final rate = item["rate_per_hour"] ?? 0;
-    final unit = item["rate_unit"] ?? "hr";
+    final name = item["name"] ?? "Equipment listing";
+    final owner = item["owner"] ?? "Provider not named";
+    final location = item["location"] ?? "Location not provided";
+    final phone = item["phone"] as String?;
+    final rate = item["rate_per_hour"] as num?;
+    final unit = item["rate_unit"] ?? "unit";
 
     return Card(
       elevation: 2,
@@ -97,7 +100,8 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
                 CircleAvatar(
                   backgroundColor: Colors.green.shade100,
                   radius: 24,
-                  child: const Icon(Icons.agriculture, color: Colors.green, size: 26),
+                  child: const Icon(Icons.agriculture,
+                      color: Colors.green, size: 26),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -106,16 +110,19 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
                     children: [
                       Text(
                         name,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         owner,
-                        style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+                        style: TextStyle(
+                            color: Colors.grey.shade700, fontSize: 13),
                       ),
                       Text(
                         location,
-                        style: TextStyle(color: Colors.grey.shade500, fontSize: 12),
+                        style: TextStyle(
+                            color: Colors.grey.shade500, fontSize: 12),
                       ),
                     ],
                   ),
@@ -124,7 +131,9 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Text(
-                      "₹$rate",
+                      rate == null
+                          ? "Rate not provided"
+                          : "INR ${rate.toStringAsFixed(2)}",
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
@@ -133,7 +142,8 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
                     ),
                     Text(
                       "per $unit",
-                      style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                      style:
+                          TextStyle(color: Colors.grey.shade600, fontSize: 12),
                     ),
                   ],
                 ),
@@ -142,32 +152,41 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
             const SizedBox(height: 12),
             Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: Colors.blue.shade50,
-                    borderRadius: BorderRadius.circular(6),
+                if (item["is_smam_verified"] == true)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.blue.shade50,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.verified,
+                            size: 12, color: Colors.blue),
+                        const SizedBox(width: 4),
+                        Text(
+                          "SMAM listed",
+                          style: TextStyle(
+                              color: Colors.blue.shade900,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.verified, size: 12, color: Colors.blue),
-                      const SizedBox(width: 4),
-                      Text(
-                        "SMAM Scheme Verified",
-                        style: TextStyle(color: Colors.blue.shade900, fontSize: 11, fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  ),
-                ),
                 const Spacer(),
                 ElevatedButton.icon(
-                  onPressed: () => _callOwner(phone),
+                  onPressed: phone == null || phone.trim().isEmpty
+                      ? null
+                      : () => _callOwner(phone),
                   icon: const Icon(Icons.call, size: 16),
                   label: const Text("Book / Inquire"),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.green,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   ),
                 ),
               ],
@@ -217,12 +236,16 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.info_outline, color: Colors.green, size: 22),
+                        const Icon(Icons.info_outline,
+                            color: Colors.green, size: 22),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            "Sub-Mission on Agricultural Mechanization (SMAM) registered Custom Hiring Centers (CHC) providing subsidized machinery rental.",
-                            style: TextStyle(color: Colors.green.shade900, fontSize: 12, height: 1.3),
+                            "Equipment data is shown only when a verified provider listing is available.",
+                            style: TextStyle(
+                                color: Colors.green.shade900,
+                                fontSize: 12,
+                                height: 1.3),
                           ),
                         ),
                       ],
@@ -233,7 +256,25 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
                     Center(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
-                        child: Text("No equipment rentals currently listed in this area.", style: TextStyle(color: Colors.grey.shade600)),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _errorMessage ??
+                                  "No verified equipment listings are available in this area.",
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.grey.shade600),
+                            ),
+                            if (_errorMessage != null) ...[
+                              const SizedBox(height: 12),
+                              OutlinedButton.icon(
+                                onPressed: _fetchEquipment,
+                                icon: const Icon(Icons.refresh),
+                                label: const Text("Retry"),
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                     )
                   else

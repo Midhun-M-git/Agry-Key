@@ -3,7 +3,7 @@ import '../core/app_state.dart';
 class L10n {
   const L10n._();
 
-  static String _activeLocaleCode = 'en';
+  static String _activeLocaleCode = 'ml'; // Default to Malayalam
 
   static void setActiveLocale(String code) {
     _activeLocaleCode = code.toLowerCase();
@@ -20,6 +20,17 @@ class L10n {
       default:
         AppState.selectedLanguage = 'English';
     }
+  }
+
+  static String detectLanguageFromState(String state) {
+    final lowerState = state.toLowerCase();
+    if (lowerState.contains('kerala') || lowerState.contains('keralam')) {
+      return 'ml';
+    }
+    if (lowerState.contains('tamil nadu') || lowerState.contains('tamilnadu')) {
+      return 'ta';
+    }
+    return 'ml'; // Default to Malayalam for Indian farmers
   }
 
   static String get(

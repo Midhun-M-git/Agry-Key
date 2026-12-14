@@ -68,7 +68,7 @@ class AdvisoryRequest {
   factory AdvisoryRequest.fromJson(Map<String, dynamic> json) {
     return AdvisoryRequest(
       farmerProfileId: json['farmer_profile_id'] as int? ?? 0,
-      district: json['district'] as String? ?? 'Palakkad',
+      district: json['district'] as String? ?? '',
       state: json['state'] as String? ?? 'Kerala',
       queryText: json['query_text'] as String? ?? '',
       preferredLanguage: json['preferred_language'] as String? ?? 'ml',

@@ -844,7 +844,7 @@ def _pick_authoritative_plot_attribute(
     for plot in plots:
         raw = getattr(plot, attr_name, None)
         cleaned = raw.strip() if isinstance(raw, str) else ""
-        if not cleaned:
+        if not cleaned or cleaned.upper() in {"UNKNOWN", "NOT DETECTED", "UNAVAILABLE"}:
             continue
         acreage_val = getattr(plot, "acreage", None)
         weight = (

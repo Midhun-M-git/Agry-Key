@@ -80,8 +80,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen> {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'question': question,
-          'state': AppState.userState.isNotEmpty ? AppState.userState : 'Kerala',
-          'district': AppState.userDistrict.isNotEmpty ? AppState.userDistrict : '',
+          'state': AppState.activeFarm.state,
+          'district': AppState.activeFarm.district,
           'language': AppState.language,
         }),
       ).timeout(const Duration(seconds: 20));
@@ -201,15 +201,15 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen> {
                 children: [
                   _quickChip(
                     L10n.get('Weather', 'കാലാവസ്ഥ', 'मौसम', 'வானிலை'),
-                    'Will it rain tomorrow in ${AppState.userDistrict.isNotEmpty ? AppState.userDistrict : 'my region'}?',
+                    'Will it rain tomorrow in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my region'}?',
                   ),
                   _quickChip(
                     L10n.get('Market', 'വിപണി', 'बाज़ार', 'சந்தை'),
-                    'What is the current mandi price for paddy in ${AppState.userDistrict.isNotEmpty ? AppState.userDistrict : 'Kerala'}?',
+                    'What is the current mandi price for paddy in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my farm area'}?',
                   ),
                   _quickChip(
                     L10n.get('Crop', 'വിള', 'फसल', 'பயிர்'),
-                    'What is the best crop to grow now in ${AppState.userState.isNotEmpty ? AppState.userState : 'Kerala'}?',
+                    'What is the best crop to grow now in ${AppState.activeFarm.state.isNotEmpty ? AppState.activeFarm.state : 'my farm area'}?',
                   ),
                   _quickChip(
                     L10n.get('Soil', 'മണ്ണ്', 'मिट्टी', 'மண்'),

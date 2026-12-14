@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.intelligence.constants import DataQuality
-from app.intelligence.decision.ranking_models import MCDAWeightConfig
+from types import SimpleNamespace
+from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
 from app.models.user import FarmerProfile
 from app.routers.onboarding import get_authorized_farmer_profile
 from app.schemas.decision import (
@@ -30,6 +31,7 @@ from app.services.decision_orchestration_service import (
     apply_authoritative_farm_profile,
     decision_orchestration_service,
 )
+from app.services.farm_telemetry import collect_telemetry
 from app.services.location_intelligence_service import resolve_location_agricultural_context
 
 logger = logging.getLogger(__name__)
@@ -87,14 +89,20 @@ async def auto_recommend_crops_endpoint(
     db: Session = Depends(get_db),
 ):
     """Automatically resolve location agricultural context and rank profit-driven crop alternatives."""
+    selected = None
+    if request.plot_id is not None:
+        selected = next((p for p in profile.plots if p.id == request.plot_id and p.farmer_confirmed), None)
+        if not selected:
+            raise HTTPException(404, "Confirmed plot not found")
+        request = request.model_copy(update={"latitude": selected.latitude, "longitude": selected.longitude})
     loc_ctx = resolve_location_agricultural_context(
         db,
         latitude=request.latitude if request.latitude is not None else profile.latitude,
         longitude=request.longitude if request.longitude is not None else profile.longitude,
         state=request.state or profile.state,
         district=request.district or profile.district,
-        sub_district=request.sub_district or profile.sub_district,
-        village=request.village or profile.village,
+        sub_district=request.sub_district if selected else request.sub_district or profile.sub_district,
+        village=request.village if selected else request.village or profile.village,
         geo_type=request.geo_type,
         location_source=request.location_source,
         farmer_profile=profile,
@@ -125,12 +133,48 @@ async def auto_recommend_crops_endpoint(
             last_updated_at=datetime.now(timezone.utc).isoformat(),
         )
 
-    eff_state = resolved_loc.get("state") or profile.state or "Kerala"
-    eff_district = resolved_loc.get("district") or profile.district or "Palakkad"
+    eff_state = resolved_loc.get("state") or profile.state
+    eff_district = resolved_loc.get("district") or profile.district
+    plots = [selected] if selected else list(profile.plots or [])
+    eff_area = sum(float(p.acreage or 0) for p in plots) or request.farm_area
+    eff_unit = "acres" if any(p.acreage for p in plots) else request.area_unit
+    evidence = {key: loc_ctx.get(key) for key in (
+        "weather", "market", "soil", "fuel", "production_records_available", "cultivation_cost_records_available"
+    )}
+    telemetry = await collect_telemetry(
+        resolved_loc.get("latitude"), resolved_loc.get("longitude"), eff_state, eff_district,
+        loc_ctx["fuel"] if loc_ctx["fuel"].get("official") else None,
+    )
+    evidence["telemetry"] = telemetry
+    evidence["fuel"] = telemetry["fuel"] or loc_ctx["fuel"]
+    missing = list(telemetry["missing"])
+    if not telemetry["eligible"] and not missing:
+        missing.append("sowing_window")
+    if not eff_state or not eff_district or resolved_loc.get("nearest_reference_district_km") is not None:
+        missing.append("location")
+    if not eff_area or eff_area <= 0:
+        missing.append("area")
+    if len(plots) > 1:
+        missing.append("plot_selection")
+    if missing:
+        evidence["missing_evidence"] = missing
+        return AutoDecisionResponse(
+            location_context=resolved_loc, geo_resolution_status=geo_status,
+            geo_candidates=geo_candidates, data_collection_status=evidence,
+            recommended_alternatives=[], decision_plan=None,
+            stale_warnings=list(loc_ctx.get("stale_warnings", [])) + [
+                "Income prediction withheld. Missing evidence includes " + ", ".join(s.replace("_", " ") for s in missing) + "."
+            ], last_updated_at=datetime.now(timezone.utc).isoformat(),
+        )
 
     soil_ctx = loc_ctx["soil"]
-    soil_input = None
-    if soil_ctx.get("status") == "AVAILABLE":
+    soil_input = SoilObservationInput(
+        soil_ph=telemetry["soilgrids"]["ph_level"],
+        organic_carbon_pct=telemetry["soilgrids"]["organic_carbon_percent"],
+        soil_type=telemetry["soilgrids"].get("soil_texture"), source="ISRIC SoilGrids 0–5 cm",
+        data_quality=DataQuality.ESTIMATED,
+    )
+    if soil_ctx.get("status") == "AVAILABLE" and soil_ctx.get("source_classification") == "FARMER_LABORATORY":
         raw_dq = soil_ctx.get("data_quality")
         try:
             soil_dq = DataQuality(str(raw_dq)) if raw_dq else DataQuality.ESTIMATED
@@ -169,32 +213,11 @@ async def auto_recommend_crops_endpoint(
     climate_input = None
     if weather_ctx.get("status") == "AVAILABLE":
         climate_input = ClimateObservationInput(
-            temperature_c=weather_ctx.get("temperature_c"),
+            temperature_c=telemetry["open_meteo"]["temperature_c"],
             rainfall_mm=weather_ctx.get("rainfall_mm"),
             humidity_pct=weather_ctx.get("humidity_pct"),
             source=weather_ctx.get("source") or "Knowledge Base",
         )
-
-    # Resolve farm area from request or fallback to 1.0 acre if profile has no plots
-    eff_area = request.farm_area
-    eff_unit = request.area_unit
-    if eff_area is None:
-        total_plot_acres = sum(float(p.acreage) for p in (profile.plots or []) if getattr(p, "acreage", None))
-        eff_area = total_plot_acres if total_plot_acres > 0 else 1.0
-        eff_unit = "acres"
-
-    profit_weights = MCDAWeightConfig.normalized_from(
-        {
-            "expected_net_return": 0.45,
-            "agro_climatic_suitability": 0.20,
-            "water_suitability": 0.10,
-            "market_opportunity": 0.10,
-            "cultivation_cost_suitability": 0.05,
-            "production_and_price_risk": 0.05,
-            "market_accessibility": 0.05,
-        },
-        weights_version="mcda-weights-profit-driven-v1.0",
-    )
 
     plan_req = DecisionPlanRequest(
         state=eff_state,
@@ -209,7 +232,7 @@ async def auto_recommend_crops_endpoint(
         geo_match_method=resolved_loc.get("geo_match_method"),
         farm_area=eff_area,
         area_unit=eff_unit,
-        season=request.season,
+        season=telemetry["season"],
         soil_info=soil_input,
         climate=ClimatePlanInput(current_weather=climate_input) if climate_input is not None else None,
         water=WaterPlanInput(irrigation_available=request.irrigation_available),
@@ -224,15 +247,17 @@ async def auto_recommend_crops_endpoint(
         ),
         preferences=DecisionPreferencesInput(
             risk_preference=request.risk_preference,
-            mcda_weights=profit_weights,
-            include_conditional_crops=True,
+            include_conditional_crops=False,
         ),
     )
 
     try:
         effective_req, profile_notes, persisted_provenance = apply_authoritative_farm_profile(
             plan_req,
-            profile=profile,
+            profile=SimpleNamespace(
+                id=profile.id, plots=plots, state=eff_state, district=eff_district,
+                sub_district=resolved_loc.get("sub_district"),
+            ) if selected else profile,
             db=db,
         )
         plan_resp = decision_orchestration_service.plan_farm_decisions(
@@ -263,9 +288,19 @@ async def auto_recommend_crops_endpoint(
         orig_prof = agricultural_data_service.get_crop_profile(request.original_crop)
         orig_id = orig_prof.crop_id if orig_prof else request.original_crop.strip().lower()
 
-    ranked_items = list(plan_resp.ranking.primary_ranked_crops) + list(
-        plan_resp.ranking.conditional_ranked_crops
-    )
+    # Keep the risk-aware ranking. Do not show provisional scores or spot-price
+    # scenarios as an actionable harvest forecast.
+    ranked_items = []
+    for item in plan_resp.ranking.primary_ranked_crops:
+        fin = item.financial_summary
+        if (item.crop_id in telemetry["eligible"] and item.meets_evidence_threshold
+                and fin.cost_coverage_status == "COMPLETE_COSTS"
+                and item.feasibility_status.value == "FEASIBLE" and item.evidence_quality in {"HIGH", "MEDIUM"}
+                and fin.financial_status == "complete" and fin.forecast_status == "VALIDATED_FORECAST"
+                and fin.forecast_model_version and fin.yield_model_status == "ML_VALIDATED"
+                and fin.expected_net_return_inr is not None and fin.expected_net_return_inr > 0
+                and fin.total_costs_inr and fin.total_costs_inr > 0 and fin.conservative_return_inr is not None):
+            ranked_items.append(item)
     orig_net_profit = None
     for item in ranked_items:
         if orig_id and item.crop_id == orig_id:
@@ -275,12 +310,11 @@ async def auto_recommend_crops_endpoint(
     mandis = loc_ctx["market"].get("mandis") or []
     market_avail = f"{len(mandis)} mandis ({', '.join(mandis[:2])})" if mandis else "No local mandi records cached"
 
-    alt_items_with_sort: list[tuple[tuple, AutoAlternativeCropItem]] = []
+    alt_items: list[AutoAlternativeCropItem] = []
     budget_excluded_unknown: list[str] = []
     for item in ranked_items:
         if item.feasibility_status.value == "INFEASIBLE":
             continue
-        crop_prof = agricultural_data_service.get_crop_profile(item.crop_id)
         yield_rng = item.risk_assessment.yield_range_t_ha or {}
         exp_yield = yield_rng.get("expected") or yield_rng.get("mid")
         net_p = item.financial_summary.expected_net_return_inr
@@ -296,7 +330,6 @@ async def auto_recommend_crops_endpoint(
             if (net_p is not None and orig_net_profit is not None)
             else None
         )
-        risk_safety = item.risk_assessment.risk_safety_score or 0.0
         alt_obj = AutoAlternativeCropItem(
             crop_id=item.crop_id,
             crop_name=item.crop_name,
@@ -307,29 +340,17 @@ async def auto_recommend_crops_endpoint(
             expected_net_profit_inr=net_p,
             profit_difference_vs_original_inr=diff,
             investment_requirement_inr=inv_req,
-            crop_duration_days=(
-                getattr(crop_prof, "growing_duration_days", None)
-                or getattr(crop_prof, "duration_days_max", None)
-                or getattr(crop_prof, "max_duration_days", None)
-            ) if crop_prof else None,
+            crop_duration_days=KAU_ICAR_SUPPLEMENTAL_METADATA.get(item.crop_id, {}).get("duration_days_typical"),
+            forecast_verified=True,
+            forecast_model=item.financial_summary.forecast_model_version,
+            conservative_return_inr=item.financial_summary.conservative_return_inr,
             market_availability=market_avail,
             main_risks=list(item.risks)[:3],
             confidence_level=item.evidence_quality,
             data_quality=loc_ctx["market"].get("data_quality") or "UNAVAILABLE",
             explanation=item.rank_explanation,
         )
-        sort_key = (
-            1 if item.recommendation_tier == "PRIMARY_RANKED" else 0,
-            net_p is not None,
-            round(net_p, -1) if net_p is not None else float("-inf"),
-            risk_safety,
-            net_p if net_p is not None else float("-inf"),
-        )
-        alt_items_with_sort.append((sort_key, alt_obj))
-
-    # Sort primarily by expected net profit descending, breaking close ties by risk safety
-    alt_items_with_sort.sort(key=lambda pair: pair[0], reverse=True)
-    alt_items = [pair[1] for pair in alt_items_with_sort]
+        alt_items.append(alt_obj)
 
     last_updated_candidates = [
         loc_ctx["weather"].get("last_updated_at"),
@@ -375,19 +396,24 @@ async def auto_recommend_crops_endpoint(
                 "total_nitrogen_unit": soil_ctx.get("total_nitrogen_unit"),
             },
             "market": {
+                "observation_days": loc_ctx["market"].get("observation_days", 0),
                 "status": loc_ctx["market"]["status"],
                 "data_quality": loc_ctx["market"]["data_quality"],
                 "geographic_resolution": loc_ctx["market"]["geographic_resolution"],
                 "last_updated_at": loc_ctx["market"]["last_updated_at"],
             },
-            "fuel": loc_ctx["fuel"],
+            "telemetry": telemetry,
+            "missing_evidence": telemetry["missing"],
+            "advisory_gaps": evidence.get("advisory_gaps", []),
+            "recommendation_status": "EVIDENCE_INSUFFICIENT" if not alt_items else "VALIDATED_FORECAST",
+            "fuel": evidence["fuel"],
             "production_records_available": loc_ctx["production_records_available"],
             "cultivation_cost_records_available": loc_ctx["cultivation_cost_records_available"],
         },
         original_crop_id=orig_id,
         original_crop_net_profit_inr=orig_net_profit,
         recommended_alternatives=alt_items,
-        decision_plan=plan_resp,
+        decision_plan=None,
         stale_warnings=extra_warnings,
         last_updated_at=last_updated,
     )

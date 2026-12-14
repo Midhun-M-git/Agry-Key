@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 import 'package:agrikey/core/app_state.dart';
 import 'package:agrikey/l10n/app_localizations.dart';
@@ -18,7 +19,8 @@ import 'package:agrikey/services/decision_service.dart';
 
 class _TestDecisionService extends DecisionService {
   final Future<SavedFarmProfile> Function() onGetFarm;
-  final Future<FarmOnboardingResult> Function(FarmOnboardingRequestDto)? onSaveFarm;
+  final Future<FarmOnboardingResult> Function(FarmOnboardingRequestDto)?
+      onSaveFarm;
 
   _TestDecisionService({required this.onGetFarm, this.onSaveFarm});
 
@@ -26,7 +28,8 @@ class _TestDecisionService extends DecisionService {
   Future<SavedFarmProfile> getSavedFarmProfile() => onGetFarm();
 
   @override
-  Future<FarmOnboardingResult> saveFarmProfile(FarmOnboardingRequestDto request) {
+  Future<FarmOnboardingResult> saveFarmProfile(
+      FarmOnboardingRequestDto request) {
     if (onSaveFarm != null) return onSaveFarm!(request);
     return Future.value(
       const FarmOnboardingResult(
@@ -78,7 +81,8 @@ Widget _buildRouterApp({
   );
 }
 
-Widget _buildDirectApp({required Widget home, DecisionService? decisionService}) {
+Widget _buildDirectApp(
+    {required Widget home, DecisionService? decisionService}) {
   return ProviderScope(
     overrides: [
       if (decisionService != null)
@@ -100,15 +104,19 @@ Widget _buildDirectApp({required Widget home, DecisionService? decisionService})
 
 Future<void> _fillRequiredFields(WidgetTester tester) async {
   await tester.enterText(find.widgetWithText(TextField, 'State *'), 'Kerala');
-  await tester.enterText(find.widgetWithText(TextField, 'District *'), 'Palakkad');
-  await tester.enterText(find.widgetWithText(TextField, 'Plot Name *'), 'Green Valley');
-  await tester.enterText(find.widgetWithText(TextField, 'Land Area (Acres) *'), '2.5');
+  await tester.enterText(
+      find.widgetWithText(TextField, 'District *'), 'Palakkad');
+  await tester.enterText(
+      find.widgetWithText(TextField, 'Plot Name *'), 'Green Valley');
+  await tester.enterText(
+      find.widgetWithText(TextField, 'Land Area (Acres) *'), '2.5');
   await tester.enterText(
     find.widgetWithText(TextField, 'Soil Type * (e.g. ALLUVIAL, LATERITE)'),
     'ALLUVIAL',
   );
   await tester.enterText(
-    find.widgetWithText(TextField, 'Water Source * (e.g. Canal, Borewell, Rainfed)'),
+    find.widgetWithText(
+        TextField, 'Water Source * (e.g. Canal, Borewell, Rainfed)'),
     'Canal',
   );
 }
@@ -151,6 +159,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    VisibilityDetectorController.instance.updateInterval = Duration.zero;
     SharedPreferences.setMockInitialValues({});
     ApiService.mockSaveFarmOnboarding = null;
     AppState.farmerProfileId = 1;
@@ -163,10 +172,17 @@ void main() {
   });
 
   tearDown(() {
+    VisibilityDetectorController.instance.updateInterval =
+        const Duration(milliseconds: 500);
+  });
+
+  tearDown(() {
     ApiService.mockSaveFarmOnboarding = null;
   });
 
-  testWidgets('1. Successful farm save navigates to DashboardScreen without black screen', (tester) async {
+  testWidgets(
+      '1. Successful farm save navigates to DashboardScreen without black screen',
+      (tester) async {
     FarmOnboardingRequestDto? capturedRequest;
     var saved = false;
     final svc = _TestDecisionService(
@@ -201,7 +217,8 @@ void main() {
     expect(find.byType(DashboardScreen), findsOneWidget);
   });
 
-  testWidgets('2. API failure shows error, preserves input, and allows retry', (tester) async {
+  testWidgets('2. API failure shows error, preserves input, and allows retry',
+      (tester) async {
     var failFirst = true;
     var saved = false;
     final svc = _TestDecisionService(
@@ -233,7 +250,8 @@ void main() {
 
     expect(find.byType(FarmerOnboardingScreen), findsOneWidget);
     expect(find.text('Database temporarily unavailable'), findsOneWidget);
-    expect(find.widgetWithText(ElevatedButton, 'Save & Continue'), findsOneWidget);
+    expect(
+        find.widgetWithText(ElevatedButton, 'Save & Continue'), findsOneWidget);
     expect(find.text('Palakkad'), findsOneWidget);
 
     failFirst = false;
@@ -244,7 +262,9 @@ void main() {
     expect(AppState.farmerProfileId, 77);
   });
 
-  testWidgets('3. Unavailable internet throws safely and keeps user on screen for retry', (tester) async {
+  testWidgets(
+      '3. Unavailable internet throws safely and keeps user on screen for retry',
+      (tester) async {
     final svc = _TestDecisionService(
       onGetFarm: () async => _emptyNotFoundOrSaved(),
       onSaveFarm: (_) async {
@@ -265,10 +285,13 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(FarmerOnboardingScreen), findsOneWidget);
     expect(find.textContaining('Network error'), findsOneWidget);
-    expect(find.widgetWithText(ElevatedButton, 'Save & Continue'), findsOneWidget);
+    expect(
+        find.widgetWithText(ElevatedButton, 'Save & Continue'), findsOneWidget);
   });
 
-  testWidgets('4. Missing or empty summaryMessage in API response does not crash navigation', (tester) async {
+  testWidgets(
+      '4. Missing or empty summaryMessage in API response does not crash navigation',
+      (tester) async {
     var saved = false;
     final svc = _TestDecisionService(
       onGetFarm: () async =>
@@ -296,7 +319,8 @@ void main() {
     expect(find.byType(DashboardScreen), findsOneWidget);
   });
 
-  testWidgets('5. Repeated Save & Continue taps do not send duplicate requests', (tester) async {
+  testWidgets('5. Repeated Save & Continue taps do not send duplicate requests',
+      (tester) async {
     final completer = Completer<FarmOnboardingResult>();
     var calls = 0;
     var saved = false;
@@ -341,7 +365,9 @@ void main() {
     expect(find.byType(DashboardScreen), findsOneWidget);
   });
 
-  testWidgets('6. Navigating away mid-request avoids setState-after-dispose errors', (tester) async {
+  testWidgets(
+      '6. Navigating away mid-request avoids setState-after-dispose errors',
+      (tester) async {
     final completer = Completer<FarmOnboardingResult>();
     final svc = _TestDecisionService(
       onGetFarm: () async => _emptyNotFoundOrSaved(),
@@ -360,7 +386,8 @@ void main() {
     await _tapSaveAndContinue(tester);
     await tester.pump();
 
-    final BuildContext navContext = tester.element(find.byType(FarmerOnboardingScreen));
+    final BuildContext navContext =
+        tester.element(find.byType(FarmerOnboardingScreen));
     Navigator.pushReplacement(
       navContext,
       MaterialPageRoute(
@@ -384,7 +411,9 @@ void main() {
     expect(find.text('Left Screen'), findsOneWidget);
   });
 
-  testWidgets('7. DashboardScreen renders saved profile data without redirecting to LocationSetupScreen', (tester) async {
+  testWidgets(
+      '7. DashboardScreen renders saved profile data without redirecting to LocationSetupScreen',
+      (tester) async {
     SharedPreferences.setMockInitialValues({
       'location_confirmed_by_user': true,
       'state': 'Kerala',

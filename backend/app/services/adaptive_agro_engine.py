@@ -1,0 +1,87 @@
+"""Online scalar RLS for plot yield and district market price, kept in separate units."""
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import math
+from statistics import median
+
+from sqlalchemy import text
+from app.intelligence.processing.evidence import market_evidence, today_ist
+from app.models.economics import MarketPriceTrend
+from app.models.learning import LearningObservation, OnlineModel
+
+
+class AdaptiveAgroEngine:
+    """Each scope fits a local level (x=1). No invented labels or initial error."""
+    def __init__(self, state=None):
+        self.state = dict(state or {"n": 0, "weight": None, "covariance": [[1.0]],
+                                    "error_sum": 0.0, "errors": 0, "mae": None, "observations": [], "status": "prior_only"})
+
+    def update(self, actual):
+        if not math.isfinite(actual) or actual < 0:
+            raise ValueError("Invalid outcome")
+        state = self.state
+        before = state["weight"]
+        p = state["covariance"][0][0]
+        # Diffuse first observation. Subsequent gains are 1/(n+1).
+        gain = 1.0 if not state["n"] else p / (1.0 + p)
+        if before is not None:
+            state["error_sum"] += abs(actual - before)
+            state["errors"] += 1
+            state["mae"] = state["error_sum"] / state["errors"]
+        state.update(weight=actual if before is None else before + gain * (actual - before),
+                     covariance=[[1.0 if before is None else (1.0 - gain) * p]],
+                     n=state["n"] + 1, status="learning", last_update=datetime.now(timezone.utc).isoformat())
+        return before
+
+
+def observe(db, scope, event_id, actual, payload):
+    # Lock even on the first update, when SELECT FOR UPDATE has no row to lock.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k,0))"), {"k": scope})
+    existing = db.get(LearningObservation, event_id)
+    if existing:
+        if existing.scope != scope or existing.payload != payload:
+            raise ValueError("Observation ID was already used for another outcome")
+        return False
+    row = db.get(OnlineModel, scope, populate_existing=True)
+    engine = AdaptiveAgroEngine(row.state if row else None)
+    before = engine.update(actual)
+    if row is None:
+        db.add(OnlineModel(scope=scope, state=engine.state))
+    else:
+        row.state = engine.state
+    db.add(LearningObservation(event_id=event_id, scope=scope, payload=payload, prediction_before=before))
+    db.flush()
+    return True
+
+
+def harvest_scope(profile_id, plot_id, crop_id):
+    return f"harvest:{profile_id}:{plot_id}:{crop_id}"
+
+
+def learn_live_prices(db, districts):
+    """One robust district median per crop, unit and trading date, never archived fixtures."""
+    rows = db.query(MarketPriceTrend).filter(
+        *market_evidence(), MarketPriceTrend.district.in_(districts),
+        MarketPriceTrend.source_id.like("data_gov_in:%"),
+        MarketPriceTrend.official_source == "Agmarknet Live API (data.gov.in)",
+        MarketPriceTrend.is_live.is_(True), MarketPriceTrend.data_quality == "LIVE",
+        MarketPriceTrend.observation_date == today_ist(),
+        MarketPriceTrend.fetched_at >= datetime.now(timezone.utc) - timedelta(hours=24),
+    ).all()
+    groups = {}
+    for r in rows:
+        scope = f"market:{r.state}:{r.district}:{r.commodity_name}:{r.price_unit}"
+        groups.setdefault(scope, []).append(r)
+    count = 0
+    for scope, quotes in sorted(groups.items()):
+        day = quotes[0].observation_date.isoformat()
+        event_id = sha256(f"{scope}:{day}".encode()).hexdigest()
+        if db.get(LearningObservation, event_id):
+            continue
+        value = median(float(r.modal_price) for r in quotes)
+        count += observe(db, scope, event_id, value, {
+            "day": day, "median": value, "market_price_ids": sorted(r.id for r in quotes)
+        })
+    db.commit()
+    return count

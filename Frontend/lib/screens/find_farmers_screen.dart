@@ -4,7 +4,6 @@ import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../utils/localization.dart';
 import '../widgets/voice_text_field.dart';
-import 'chat_farmer_screen.dart';
 
 class FindFarmersScreen extends StatefulWidget {
   const FindFarmersScreen({super.key});
@@ -44,13 +43,16 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
         uriString += '?crop=${Uri.encodeComponent(q)}';
       }
 
-      final response = await http.get(Uri.parse(uriString)).timeout(const Duration(seconds: 10));
+      final response = await http
+          .get(Uri.parse(uriString))
+          .timeout(const Duration(seconds: 10));
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final decoded = jsonDecode(response.body) as List<dynamic>;
         if (!mounted) return;
         setState(() {
-          _farmers = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+          _farmers =
+              decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _isLoading = false;
         });
       } else {
@@ -60,16 +62,18 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = "Could not fetch farmer directory. Check your connection.";
+        _errorMessage =
+            "Could not fetch farmer directory. Check your connection.";
       });
     }
   }
 
   Widget farmerCard(Map<String, dynamic> f) {
-    final name = f['farmer_name'] ?? 'Registered Producer';
-    final crop = f['crop'] ?? 'Agricultural Produce';
-    final location = "${f['village']?.isNotEmpty == true ? "${f['village']}, " : ""}${f['district'] ?? 'Kerala'}";
-    final phone = f['phone_masked'] ?? 'Verified Contact';
+    final name = f['farmer_name'] ?? 'Farmer';
+    final crop = f['crop'] ?? 'Crop listings not provided';
+    final location =
+        "${f['village']?.isNotEmpty == true ? "${f['village']}, " : ""}${f['district'] ?? 'Location not provided'}";
+    final maskedPhone = f['phone_masked'] ?? 'Contact not provided';
 
     return Card(
       elevation: 2,
@@ -94,14 +98,18 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
                     children: [
                       Text(
                         name,
-                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 2),
                       Row(
                         children: [
-                          const Icon(Icons.verified, size: 14, color: Colors.blue),
+                          const Icon(Icons.person_outline,
+                              size: 14, color: Colors.blue),
                           const SizedBox(width: 4),
-                          Text("Registered Producer", style: TextStyle(color: Colors.green.shade700, fontSize: 12)),
+                          Text("Marketplace account",
+                              style: TextStyle(
+                                  color: Colors.green.shade700, fontSize: 12)),
                         ],
                       ),
                     ],
@@ -122,7 +130,9 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
               children: [
                 const Icon(Icons.location_on, color: Colors.red, size: 18),
                 const SizedBox(width: 6),
-                Expanded(child: Text(location, style: TextStyle(color: Colors.grey.shade700))),
+                Expanded(
+                    child: Text(location,
+                        style: TextStyle(color: Colors.grey.shade700))),
               ],
             ),
             const SizedBox(height: 6),
@@ -130,7 +140,9 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
               children: [
                 const Icon(Icons.phone, color: Colors.grey, size: 16),
                 const SizedBox(width: 6),
-                Text(phone, style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
+                Text(maskedPhone,
+                    style:
+                        TextStyle(color: Colors.grey.shade600, fontSize: 13)),
               ],
             ),
             const SizedBox(height: 12),
@@ -138,19 +150,10 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => ChatFarmerScreen(
-                            farmerName: name,
-                            farmerPhone: phone,
-                          ),
-                        ),
-                      );
-                    },
+                    onPressed: null,
                     icon: const Icon(Icons.chat_bubble_outline, size: 16),
-                    label: const Text("Message Farmer"),
+                    label:
+                        const Text("Messaging unavailable: number is private"),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.green,
                       side: const BorderSide(color: Colors.green),
@@ -206,20 +209,26 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
             const SizedBox(height: 14),
             Expanded(
               child: _isLoading
-                  ? const Center(child: CircularProgressIndicator(color: Colors.green))
+                  ? const Center(
+                      child: CircularProgressIndicator(color: Colors.green))
                   : _errorMessage != null
                       ? Center(
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(Icons.wifi_off, size: 48, color: Colors.grey.shade400),
+                              Icon(Icons.wifi_off,
+                                  size: 48, color: Colors.grey.shade400),
                               const SizedBox(height: 12),
-                              Text(_errorMessage!, style: TextStyle(color: Colors.grey.shade600)),
+                              Text(_errorMessage!,
+                                  style:
+                                      TextStyle(color: Colors.grey.shade600)),
                               const SizedBox(height: 12),
                               ElevatedButton(
                                 onPressed: () => _fetchFarmers(),
-                                style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-                                child: const Text("Retry", style: TextStyle(color: Colors.white)),
+                                style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.green),
+                                child: const Text("Retry",
+                                    style: TextStyle(color: Colors.white)),
                               ),
                             ],
                           ),
@@ -236,7 +245,8 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
                               color: Colors.green,
                               child: ListView.builder(
                                 itemCount: _farmers.length,
-                                itemBuilder: (ctx, i) => farmerCard(_farmers[i]),
+                                itemBuilder: (ctx, i) =>
+                                    farmerCard(_farmers[i]),
                               ),
                             ),
             ),

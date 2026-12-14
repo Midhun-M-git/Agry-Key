@@ -677,8 +677,8 @@ def save_mapped_plot(
             plot_name=clean_name,
             acreage=measurement.area_acres,
             area_ha=measurement.area_ha,
-            soil_type=(req.soil_type or "LOAMY").strip(),
-            water_source=(req.water_source or "RAINFED").strip(),
+            soil_type=(req.soil_type or "").strip() or "UNKNOWN",
+            water_source=(req.water_source or "").strip() or "UNKNOWN",
             official_survey_verified=False,
         )
         db.add(plot)
@@ -817,6 +817,17 @@ async def auto_analyse_plot(
     water_source: Optional[str] = None
     top_crops: list[str] = []
     weather_zone: Optional[str] = None
+    climate: dict = {"status": "unavailable"}
+    water_source_is_inferred = False
+    from app.services.data_fetcher import data_fetcher_service
+    try:
+        climate = data_fetcher_service.fetch_agro_climate_context(
+            request.centroid_lat, request.centroid_lon
+        )
+    except Exception:
+        climate = {"status": "unavailable"}
+    if climate.get("status") != "available":
+        data_gaps.append(DataGapItem(field="climate_baseline", reason="NASA POWER climatology or elevation service did not return usable data."))
 
     # Step 1: Resolve geographic location
     resolved_district: str = request.district
@@ -863,108 +874,52 @@ async def auto_analyse_plot(
         pass
 
     if soil_type is None:
-        # Fallback: infer from geographic zone
-        try:
-            state_lower = resolved_state.lower()
-            if state_lower in ("kerala", "karnataka", "goa"):
-                if request.centroid_lat < 11.5:
-                    soil_type = "LATERITE"
-                else:
-                    soil_type = "LOAMY"
-            else:
-                data_gaps.append(DataGapItem(
-                    field="soil_type",
-                    reason=f"No soil survey data available for {resolved_district} district. Soil intelligence service not available.",
-                ))
-        except Exception:
-            data_gaps.append(DataGapItem(
-                field="soil_type",
-                reason=f"No soil survey data available for {resolved_district} district.",
-            ))
+        data_gaps.append(DataGapItem(
+            field="soil_type",
+            reason=f"No verified soil survey result is available for {resolved_district}. Use a Soil Health Card or nearby KVK laboratory test.",
+        ))
 
-    # Step 3: Crop suitability via CropSuitabilityService.assess_all
-    try:
-        from app.services.crop_suitability_service import crop_suitability_service
-        effective_soil = soil_type or "LOAMY"
-        result = crop_suitability_service.assess_all(
-            state=resolved_state,
-            district=resolved_district,
-            soil_type=effective_soil,
-            db=db,
-        )
-        assessments = result.get("assessments", [])
-        top_crops = [
-            a["crop_name"]
-            for a in assessments
-            if a.get("suitability_score", 0) > 0
-        ][:3]
-    except Exception:
-        pass
-
-    if not top_crops:
-        # Hard fallback for well-known state crops
-        try:
-            state_lower = resolved_state.lower()
-            if state_lower == "kerala":
-                top_crops = ["Rice", "Coconut", "Banana"]
-            elif state_lower == "karnataka":
-                top_crops = ["Rice", "Sugarcane", "Maize"]
-            else:
-                data_gaps.append(DataGapItem(
-                    field="top_crops",
-                    reason=f"Crop suitability data not available for {resolved_district}. CropSuitabilityService returned no results.",
-                ))
-        except Exception:
-            data_gaps.append(DataGapItem(
-                field="top_crops",
-                reason=f"Crop suitability data not available for {resolved_district}.",
-            ))
+    # Plot measurement alone does not establish crop feasibility or likely income.
+    # The decision engine evaluates the saved plot with market, yield and cost evidence.
+    top_crops = []
 
     # Step 4: Weather zone
     try:
-        from app.intelligence.constants import DISTRICT_CENTROIDS
-        district_key = resolved_district.lower()
-        matched_zone = None
-        for d_name, d_data in DISTRICT_CENTROIDS.items():
-            if d_name.lower() == district_key:
-                if isinstance(d_data, dict) and "weather_zone" in d_data:
-                    matched_zone = d_data["weather_zone"]
-                break
-        if matched_zone:
-            weather_zone = matched_zone
-        else:
-            state_lower = resolved_state.lower()
-            if state_lower == "kerala":
-                weather_zone = "Tropical wet"
-            elif state_lower in ("rajasthan", "gujarat"):
-                weather_zone = "Semi-arid"
-            elif state_lower in ("punjab", "haryana"):
-                weather_zone = "Semi-arid subtropical"
-            elif state_lower in ("assam", "meghalaya", "manipur"):
-                weather_zone = "Tropical wet and humid"
+        annual_rain = climate.get("annual_rainfall_mm")
+        annual_temp = climate.get("mean_annual_temperature_c")
+        if annual_rain is not None:
+            if annual_rain >= 2000:
+                weather_zone = "Humid tropical wet (climatology-based)"
+            elif annual_rain >= 1000:
+                weather_zone = "Sub-humid monsoon (climatology-based)"
             else:
-                data_gaps.append(DataGapItem(
-                    field="weather_zone",
-                    reason=f"Weather zone classification not available for {resolved_district}. Climate model not ingested.",
-                ))
+                weather_zone = "Semi-arid (climatology-based)"
+            if annual_temp is None:
+                data_gaps.append(DataGapItem(field="mean_annual_temperature_c", reason="NASA POWER did not return a valid annual mean temperature."))
     except Exception:
-        data_gaps.append(DataGapItem(
-            field="weather_zone",
-            reason=f"Weather zone data not available for {resolved_district}.",
-        ))
+        data_gaps.append(DataGapItem(field="weather_zone", reason="Climate data was insufficient to classify a weather zone."))
 
     # Step 5: Water source — infer from geography
     try:
         lon = request.centroid_lon
         state_lower = resolved_state.lower()
-        if state_lower == "kerala" and lon < 76.5:
-            water_source = "IRRIGATED"
-        elif state_lower == "kerala":
-            water_source = "RAINFED"
+        annual_rain = climate.get("annual_rainfall_mm")
+        if annual_rain is not None and state_lower == "kerala" and lon < 76.5:
+            water_source = "Monsoon rainfed; likely open well / shallow borewell (geographic inference; confirm on farm)"
+            water_source_is_inferred = True
+        elif annual_rain is not None and state_lower == "kerala" and lon >= 76.5:
+            water_source = "Rainfed upland; possible stream / check-dam irrigation (geographic inference; confirm on farm)"
+            water_source_is_inferred = True
+        elif annual_rain is not None and annual_rain >= 1400:
+            water_source = "Monsoon rainfed; likely groundwater well (rainfall-based inference; confirm on farm)"
+            water_source_is_inferred = True
+        elif annual_rain is not None:
+            water_source = "Canal / borewell supplemental irrigation likely (rainfall-based inference; confirm on farm)"
+            water_source_is_inferred = True
         else:
             data_gaps.append(DataGapItem(
                 field="water_source",
-                reason=f"Water source / irrigation data not ingested for {resolved_district}. Mandi irrigation maps pending.",
+                reason="Rainfall baseline is unavailable and farm water infrastructure has not been confirmed.",
             ))
     except Exception:
         data_gaps.append(DataGapItem(
@@ -996,5 +951,12 @@ async def auto_analyse_plot(
         water_source=water_source,
         top_crops=top_crops,
         weather_zone=weather_zone,
+        annual_rainfall_mm=climate.get("annual_rainfall_mm"),
+        mean_annual_temperature_c=climate.get("mean_annual_temperature_c"),
+        mean_winter_temperature_c=climate.get("mean_winter_temperature_c"),
+        solar_radiation_mj_m2_day=climate.get("solar_radiation_mj_m2_day"),
+        elevation_m=climate.get("elevation_m"),
+        climate_source=climate.get("source"),
+        water_source_is_inferred=water_source_is_inferred,
         data_gaps=data_gaps,
     )

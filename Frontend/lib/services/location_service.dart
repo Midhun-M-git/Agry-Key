@@ -31,40 +31,34 @@ class LocationResult {
 }
 
 class LocationService {
-  /// Fetches physical GPS position with fast cache check & 5s timeout.
-  static Future<Position?> getCurrentLocation() async {
+  /// Request a fresh fix. Only reuse a recent fix if the request times out.
+  static Future<Position?> getCurrentLocation({
+    bool requestPermissionIfNeeded = true,
+  }) async {
     try {
-      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) {
-        return await Geolocator.getLastKnownPosition();
-      }
-
-      LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
+      if (!await Geolocator.isLocationServiceEnabled()) return null;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied && requestPermissionIfNeeded) {
         permission = await Geolocator.requestPermission();
       }
-
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        return await Geolocator.getLastKnownPosition();
-      }
-
-      // Check fast last known position first (instant response)
-      final lastKnown = await Geolocator.getLastKnownPosition();
-      if (lastKnown != null) {
-        return lastKnown;
-      }
-
-      // Fetch fresh GPS position with 5-second timeout
-      return await Geolocator.getCurrentPosition(
-        timeLimit: const Duration(seconds: 5),
-      );
-    } catch (_) {
-      try {
-        return await Geolocator.getLastKnownPosition();
-      } catch (_) {
+      if (permission != LocationPermission.whileInUse &&
+          permission != LocationPermission.always) {
         return null;
       }
+      try {
+        return await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 6),
+        );
+      } catch (_) {
+        final cached = await Geolocator.getLastKnownPosition();
+        if (cached == null) return null;
+        final age = DateTime.now().difference(cached.timestamp);
+        if (age.isNegative || age > const Duration(minutes: 2)) return null;
+        return cached;
+      }
+    } catch (_) {
+      return null;
     }
   }
 
@@ -171,7 +165,7 @@ class LocationService {
 
       final accuracy = await Geolocator.getLocationAccuracy();
       final isApprox = accuracy == LocationAccuracyStatus.reduced;
-      final pos = await getCurrentLocation();
+      final pos = await getCurrentLocation(requestPermissionIfNeeded: false);
       if (pos != null) {
         String village = '';
         String subDist = '';
@@ -179,7 +173,8 @@ class LocationService {
         String st = '';
         String country = 'India';
         try {
-          final placemarks = await placemarkFromCoordinates(pos.latitude, pos.longitude);
+          final placemarks = await placemarkFromCoordinates(pos.latitude, pos.longitude)
+              .timeout(const Duration(seconds: 3));
           if (placemarks.isNotEmpty) {
             final p = placemarks.first;
             village = p.locality?.isNotEmpty == true ? p.locality! : (p.subLocality ?? '');
@@ -201,9 +196,6 @@ class LocationService {
         AppState.deviceLocationSource = isApprox ? 'GPS_APPROXIMATE' : 'GPS_PRECISE';
 
         if (dist.isNotEmpty && st.isNotEmpty) {
-          if (!AppState.farmLocationConfirmed) {
-            _syncAppState(pos.latitude, pos.longitude, dist, st);
-          }
           return LocationResult(
             latitude: pos.latitude,
             longitude: pos.longitude,

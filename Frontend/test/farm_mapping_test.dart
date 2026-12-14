@@ -20,6 +20,7 @@ import 'package:agrikey/services/decision_service.dart';
 import 'package:agrikey/services/farm_map_draft_service.dart';
 import 'package:agrikey/services/token_service.dart';
 import 'package:agrikey/utils/farm_geometry.dart';
+import 'package:agrikey/utils/localization.dart';
 
 // Transparent 1x1 PNG bytes so FlutterMap TileLayer never hits the network in tests.
 final Uint8List _kTransparentPng = base64Decode(
@@ -46,7 +47,8 @@ class _FakeGpsGateway implements FarmGpsGateway {
   });
 
   @override
-  Future<FarmLocationPermissionState> ensurePermission() async => permissionState;
+  Future<FarmLocationPermissionState> ensurePermission() async =>
+      permissionState;
 
   @override
   Future<GpsPositionSample?> getCurrentPosition() async => currentPosition;
@@ -76,9 +78,8 @@ class _StubDecisionService extends DecisionService {
     String measurementMethod = 'MANUAL_MAP',
   }) async {
     validateCalls += 1;
-    final pts = vertices
-        .map((v) => LatLng(v['latitude']!, v['longitude']!))
-        .toList();
+    final pts =
+        vertices.map((v) => LatLng(v['latitude']!, v['longitude']!)).toList();
     final local = FarmGeometry.validateAndMeasure(pts);
     return PlotBoundaryMeasurementDto(
       valid: true,
@@ -121,6 +122,7 @@ Widget _wrapScreen(
 
 void main() {
   setUp(() async {
+    L10n.setActiveLocale('en');
     SharedPreferences.setMockInitialValues({
       'access_token': 'token-123',
       'refresh_token': 'refresh-123',
@@ -137,7 +139,9 @@ void main() {
   });
 
   group('FarmGeometry & Unit Conversions', () {
-    test('calculates area and Indian units accurately and builds [lon, lat] GeoJSON', () {
+    test(
+        'calculates area and Indian units accurately and builds [lon, lat] GeoJSON',
+        () {
       // ~100m x ~100m box around Palakkad (10.7867, 76.6547)
       // At 10.7867 N: 1 deg lat ≈ 110,612 m -> 0.00090406 deg ≈ 100 m
       // 1 deg lon ≈ 109,356 m -> 0.00091444 deg ≈ 100 m
@@ -169,7 +173,9 @@ void main() {
       expect(parsedBack.first.latitude, closeTo(10.7867, 1e-6));
     });
 
-    test('rejects invalid coordinates, duplicates, and self-intersecting polygons', () {
+    test(
+        'rejects invalid coordinates, duplicates, and self-intersecting polygons',
+        () {
       expect(
         FarmGeometry.validateAndMeasure(const [
           LatLng(10.78, 76.65),
@@ -198,7 +204,9 @@ void main() {
       expect(bowtie.errorMessage, contains('cross'));
     });
 
-    test('GPS sample evaluator rejects poor accuracy, tiny jitter, and sudden jumps', () {
+    test(
+        'GPS sample evaluator rejects poor accuracy, tiny jitter, and sudden jumps',
+        () {
       final t0 = DateTime.utc(2026, 12, 8, 9, 0, 0);
       const p0 = LatLng(10.7867, 76.6547);
 
@@ -240,7 +248,8 @@ void main() {
   });
 
   group('Offline Draft & API Serialization', () {
-    test('saves and restores boundary drafts without storing secrets', () async {
+    test('saves and restores boundary drafts without storing secrets',
+        () async {
       final key = FarmMapDraftService.buildDraftKey(plotName: 'Paddy East');
       await FarmMapDraftService.saveDraft(
         FarmBoundaryDraft(
@@ -268,7 +277,9 @@ void main() {
       expect(jsonEncode(restored.toJson()), isNot(contains('token-123')));
     });
 
-    test('Plot JSON serialization & DecisionService plot boundary calls work cleanly', () async {
+    test(
+        'Plot JSON serialization & DecisionService plot boundary calls work cleanly',
+        () async {
       final plot = Plot.fromJson({
         'id': 11,
         'plot_name': 'Chittur Plot',
@@ -354,7 +365,8 @@ void main() {
   });
 
   group('FarmMapMeasurementScreen Widget Behavior', () {
-    testWidgets('manual map displays polygon controls, undo, edit, clear confirmation, and unit summary',
+    testWidgets(
+        'manual map displays polygon controls, undo, edit, clear confirmation, and unit summary',
         (tester) async {
       final decisionSvc = _StubDecisionService();
       final gps = _FakeGpsGateway(
@@ -420,7 +432,8 @@ void main() {
       await gps.dispose();
     });
 
-    testWidgets('GPS walk supports start, pause, resume, poor accuracy filter, and permission denied',
+    testWidgets(
+        'GPS walk supports start, pause, resume, poor accuracy filter, and permission denied',
         (tester) async {
       final gps = _FakeGpsGateway(
         permissionState: FarmLocationPermissionState.deniedForever,
@@ -511,7 +524,8 @@ void main() {
       await gps.dispose();
     });
 
-    testWidgets('restores unfinished offline boundary draft when screen opens', (tester) async {
+    testWidgets('restores unfinished offline boundary draft when screen opens',
+        (tester) async {
       final key = FarmMapDraftService.buildDraftKey(plotName: 'Draft Plot');
       await FarmMapDraftService.saveDraft(
         FarmBoundaryDraft(
@@ -529,7 +543,8 @@ void main() {
         ),
       );
 
-      final gps = _FakeGpsGateway(permissionState: FarmLocationPermissionState.denied);
+      final gps =
+          _FakeGpsGateway(permissionState: FarmLocationPermissionState.denied);
       await tester.pumpWidget(
         _wrapScreen(
           FarmMapMeasurementScreen(

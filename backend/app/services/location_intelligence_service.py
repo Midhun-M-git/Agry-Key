@@ -12,6 +12,8 @@ from app.intelligence.ingestion.fuel_ingestor import fuel_ingestor
 from app.intelligence.ingestion.soil_ingestor import is_valid_coordinates, soil_ingestor
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.models.climate import HistoricalClimateData, WeatherObservation
+from sqlalchemy import func
+from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.models.economics import (
     CultivationCostRecord,
     DistrictCropProduction,
@@ -78,32 +80,21 @@ def resolve_weather_for_location(
         .filter(
             WeatherObservation.district.ilike(district),
             WeatherObservation.observation_type == "HISTORICAL_DAILY",
-            WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+            WeatherObservation.observation_date < today_ist(),
+            WeatherObservation.validation_status == ValidationStatus.VALID.value,
         )
         .order_by(WeatherObservation.observation_date.desc())
         .limit(30)
         .all()
     )
-    tier = "DISTRICT" if obs_rows else "STATE"
-    if not obs_rows and state:
-        obs_rows = (
-            db.query(WeatherObservation)
-            .filter(
-                WeatherObservation.state.ilike(state),
-                WeatherObservation.observation_type == "HISTORICAL_DAILY",
-                WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
-            )
-            .order_by(WeatherObservation.observation_date.desc())
-            .limit(30)
-            .all()
-        )
-
+    tier = "DISTRICT"
     forecast_rows = (
         db.query(WeatherObservation)
         .filter(
             WeatherObservation.district.ilike(district),
             WeatherObservation.observation_type == "FORECAST_DAILY",
-            WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+            WeatherObservation.observation_date >= today_ist(),
+            WeatherObservation.validation_status == ValidationStatus.VALID.value,
         )
         .order_by(WeatherObservation.observation_date.asc())
         .limit(7)
@@ -116,7 +107,7 @@ def resolve_weather_for_location(
         humids = [r.relative_humidity_pct for r in obs_rows if r.relative_humidity_pct is not None]
         latest_obs = obs_rows[0]
         fetched_at = _to_utc(latest_obs.fetched_at)
-        is_stale = fetched_at is None or (now - fetched_at) > timedelta(hours=cache_ttl_hours)
+        is_stale = fetched_at is None or (now - fetched_at) > timedelta(hours=cache_ttl_hours) or (today_ist() - latest_obs.observation_date).days > 7
         return {
             "status": "AVAILABLE",
             "geographic_resolution": tier,
@@ -143,7 +134,7 @@ def resolve_weather_for_location(
             "status": "AVAILABLE",
             "geographic_resolution": "DISTRICT",
             "data_quality": DataQuality.HISTORICAL.value,
-            "is_stale": False,
+            "is_stale": True,
             "source": "historical_climate_data",
             "last_updated_at": None,
             "temperature_c": avg_t,
@@ -177,34 +168,16 @@ def resolve_market_for_location(
 ) -> Dict[str, Any]:
     """Resolve nearby mandi prices, historical trends, and arrivals from persisted knowledge base."""
     now = datetime.now(timezone.utc)
-    rows = (
-        db.query(MarketPriceTrend)
-        .filter(
-            MarketPriceTrend.district.ilike(district),
-            MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
-        )
-        .order_by(MarketPriceTrend.observation_date.desc())
-        .limit(100)
-        .all()
-    )
     tier = "DISTRICT"
-    if not rows and state:
-        rows = (
-            db.query(MarketPriceTrend)
-            .filter(
-                MarketPriceTrend.state.ilike(state),
-                MarketPriceTrend.validation_status != ValidationStatus.REJECTED.value,
-            )
-            .order_by(MarketPriceTrend.observation_date.desc())
-            .limit(100)
-            .all()
-        )
-        tier = "STATE" if rows else "REGIONAL_BASELINE"
-    elif not rows:
-        tier = "REGIONAL_BASELINE"
-
+    scope = db.query(MarketPriceTrend).filter(
+        func.lower(MarketPriceTrend.district) == district.strip().lower(),
+        func.lower(MarketPriceTrend.state) == state.strip().lower(),
+        *market_evidence(),
+    )
+    rows = scope.order_by(MarketPriceTrend.observation_date.desc()).limit(100).all() if district and state else []
     if not rows:
         return {
+            "observation_days": 0,
             "status": "UNAVAILABLE",
             "geographic_resolution": tier,
             "data_quality": DataQuality.UNAVAILABLE.value,
@@ -215,7 +188,8 @@ def resolve_market_for_location(
         }
 
     latest_fetch = max((_to_utc(r.fetched_at) for r in rows if r.fetched_at is not None), default=None)
-    is_stale = latest_fetch is None or (now - latest_fetch) > timedelta(hours=cache_ttl_hours)
+    is_stale = (rows[0].observation_date < today_ist() or latest_fetch is None
+                or (now - latest_fetch) > timedelta(hours=cache_ttl_hours))
     mandis = sorted({r.mandi_name for r in rows if r.mandi_name})
     commodities = sorted({r.commodity_name for r in rows if r.commodity_name})
     return {
@@ -225,6 +199,8 @@ def resolve_market_for_location(
         "is_stale": is_stale,
         "source": rows[0].source_id or "market_price_trends",
         "last_updated_at": latest_fetch.isoformat() if latest_fetch else None,
+        "observation_days": scope.with_entities(func.count(func.distinct(MarketPriceTrend.observation_date))).scalar(),
+        "last_observation": rows[0].observation_date.isoformat(),
         "mandis": mandis[:10],
         "commodities_covered": len(commodities),
         "record_count": len(rows),
@@ -337,18 +313,28 @@ def resolve_location_agricultural_context(
     )
 
     fuel_row = fuel_ingestor.get_latest_diesel_rate(
-        db, state=resolved_state or "Kerala", district=resolved_district or None
-    )
+        db, state=resolved_state, district=resolved_district
+    ) if resolved_state and resolved_district else None
+    if fuel_row and (fuel_row.district.casefold() != resolved_district.casefold()
+                     or fuel_row.state.casefold() != resolved_state.casefold()
+                     or fuel_row.effective_date != today_ist()):
+        fuel_row = None
     prod_count = (
         db.query(DistrictCropProduction)
-        .filter(DistrictCropProduction.district.ilike(resolved_district))
+        .filter(DistrictCropProduction.district.ilike(resolved_district),
+                DistrictCropProduction.state.ilike(resolved_state),
+                DistrictCropProduction.validation_status == ValidationStatus.VALID.value,
+                DistrictCropProduction.publication_date <= today_ist())
         .count()
         if resolved_district
         else 0
     )
     cost_count = (
         db.query(CultivationCostRecord)
-        .filter(CultivationCostRecord.district.ilike(resolved_district))
+        .filter(CultivationCostRecord.district.ilike(resolved_district),
+                CultivationCostRecord.state.ilike(resolved_state),
+                CultivationCostRecord.validation_status == ValidationStatus.VALID.value,
+                CultivationCostRecord.effective_date <= today_ist())
         .count()
         if resolved_district
         else 0
@@ -390,6 +376,8 @@ def resolve_location_agricultural_context(
         "market": market_res,
         "fuel": {
             "status": "AVAILABLE" if fuel_row is not None else "UNAVAILABLE",
+            "source": fuel_row.official_source if fuel_row else None,
+            "official": bool(fuel_row and fuel_row.official_source.lower().startswith(("ppac","omc","indian oil","bpcl","hpcl"))),
             "diesel_rate_per_liter": fuel_row.diesel_rate_per_liter if fuel_row else None,
             "petrol_rate_per_liter": fuel_row.petrol_rate_per_liter if fuel_row else None,
             "effective_date": fuel_row.effective_date.isoformat() if fuel_row and fuel_row.effective_date else None,

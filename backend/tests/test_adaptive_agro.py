@@ -1,0 +1,129 @@
+"""No example harvest is loaded into the app. Integration data lives in pytest's disposable DB."""
+import asyncio
+import csv
+from datetime import date, timedelta
+import os
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.core.database import SessionLocal
+from app.models.learning import OnlineModel
+from app.models.user import User, UserRole, FarmerProfile
+from app.models.farm import AgriculturalPlot
+from app.routers.onboarding import get_authorized_farmer_profile
+from app.services.adaptive_agro_engine import AdaptiveAgroEngine
+from app.services.farm_telemetry import build_energy_coupled_knowledge_base, cached
+from app.services.market_routes import _routed_markets
+
+
+def test_prequential_errors_are_before_update_not_training_errors():
+    engine = AdaptiveAgroEngine()
+    assert engine.state["n"] == 0 and engine.state["status"] == "prior_only"
+    # Mathematical observations for the scalar estimator, not a field accuracy claim.
+    assert engine.update(1) is None and engine.state["mae"] is None
+    assert engine.update(3) == 1 and engine.state["mae"] == 2
+    assert engine.update(2) == 2 and engine.state["mae"] == 1
+    assert engine.state["covariance"][0][0] == pytest.approx(1/3)
+    engine.update(100)
+    assert engine.state["mae"] > 1  # Never force a falling error curve.
+
+
+def test_prequential_error_on_verified_harvest_export():
+    path = os.environ.get("VERIFIED_HARVEST_HOLDOUT_CSV")
+    if not path:
+        pytest.skip("No verified chronological field holdout supplied")
+    with open(path, encoding="utf-8-sig") as file:
+        rows = list(csv.DictReader(file))
+    assert len(rows) >= 3
+    assert len({r["scope"] for r in rows}) == 1
+    assert len({r["observationId"] for r in rows}) == len(rows)
+    assert all(r["validation_status"] == "VALIDATED" for r in rows)
+    assert [r["harvestDate"] for r in rows] == sorted(r["harvestDate"] for r in rows)
+    engine = AdaptiveAgroEngine()
+    for i, row in enumerate(rows):
+        engine.update(float(row["yieldKg"]) / float(row["acres"]))
+        if i == 1:
+            first_error = engine.state["mae"]
+    assert engine.state["mae"] < first_error
+
+
+def test_replayed_offline_event_does_not_train_twice():
+    with SessionLocal() as db:
+        user = User(phone_number="+919000008991", full_name="Test", role=UserRole.FARMER, is_active=True)
+        db.add(user)
+        db.flush()
+        profile = FarmerProfile(user_id=user.id, district="Thrissur", state="Kerala")
+        db.add(profile)
+        db.flush()
+        plot = AgriculturalPlot(farmer_profile_id=profile.id, plot_name="Test", acreage=1.0,
+                                farmer_confirmed=True, soil_type="UNKNOWN", water_source="UNKNOWN")
+        db.add(plot)
+        db.commit()
+        pid, fid = plot.id, profile.id
+    def current():
+        with SessionLocal() as db:
+            yield db.get(FarmerProfile, fid)
+    app.dependency_overrides[get_authorized_farmer_profile] = current
+    try:
+        client = TestClient(app)
+        path = "/api/v1/learning/"
+        # Exercise zero production and dedupe in the isolated database only.
+        event = {"observationId": str(uuid4()), "plotId": pid, "cropId": "paddy",
+                 "yieldKg": 0, "harvestDate": date.today().isoformat(), "confirmed": True}
+        assert client.post(path+"record-outcome", json=event).json()["accepted"] == [event["observationId"]]
+        with SessionLocal() as db:
+            before = db.get(OnlineModel, f"harvest:{fid}:{pid}:paddy").state
+        result = client.post(path+"sync-outcomes", json={"outcomes":[event,event]})
+        assert result.json()["duplicates"] == [event["observationId"]]*2
+        assert client.post(path+"record-outcome", json=dict(event,yieldKg=1)).status_code == 409
+        assert client.post(path+"record-outcome", json=dict(event,plotId=pid+1000)).status_code == 404
+        assert client.post(path+"record-outcome", json=dict(event,harvestDate=str(date.today()+timedelta(days=2)))).status_code == 422
+        with SessionLocal() as db:
+            after = db.get(OnlineModel, f"harvest:{fid}:{pid}:paddy").state
+        assert before == after and after["n"] == 1 and after["covariance"] == [[1.0]]
+    finally:
+        app.dependency_overrides.pop(get_authorized_farmer_profile, None)
+
+
+def test_sowing_and_extremes_are_hard_gates():
+    day = date(2026, 6, 10)
+    args = dict(day=day, state="Kerala", soil={"ph_level":6, "clay_percent":20, "organic_carbon_percent":1},
+                weather={"temperature_c":26,"topsoil_m3_m3":0.2,"et0_mm":4},
+                nasa={"annual_rainfall_mm":2000}, market=["paddy", "paddy (dhan) common"],
+                fuel={"diesel_rate_per_liter":100,"effective_date":str(day),"official":True})
+    result = build_energy_coupled_knowledge_base(**args)
+    assert result["season"] == "KHARIF" and "paddy" in result["eligible"]
+    args["soil"]["ph_level"] = 12
+    assert build_energy_coupled_knowledge_base(**args)["excluded"]["paddy"] == "soil_ph"
+    args["soil"]["ph_level"] = 6
+    args["weather"]["temperature_c"] = 56
+    assert build_energy_coupled_knowledge_base(**args)["excluded"]["paddy"] == "temperature"
+    args["day"] = date(2026,3,10)
+    assert build_energy_coupled_knowledge_base(**args)["season"] == "ZAID"
+    args["day"] = date(2026,12,10)
+    args["soil"] = None
+    result = build_energy_coupled_knowledge_base(**args)
+    assert result["season"] == "RABI" and "soil_ph" in result["missing"] and not result["eligible"]
+
+
+def test_cache_deduplicates_concurrent_fetches():
+    async def check():
+        calls = []
+        async def provider():
+            calls.append(1)
+            return {"a":1}
+        await asyncio.gather(*(cached(("test",),900,provider) for _ in range(5)))
+        assert len(calls) == 1
+    asyncio.run(check())
+
+
+def test_return_route_is_measured_separately():
+    data = {"code":"Ok","sources":[{"distance":10},{"distance":8}],"distances":[[0,3200],[4100,0]]}
+    route = _routed_markets([{"name":"market"}],data)[0]
+    assert route["outbound_km"] == 3.2 and route["return_km"] == 4.1
+    data["distances"][1][0] = None
+    assert not _routed_markets([{"name":"market"}],data)

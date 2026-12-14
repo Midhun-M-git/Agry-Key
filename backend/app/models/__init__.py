@@ -103,4 +103,5 @@ __all__ = [
     "FarmerCropOutcome",
     "RegionalCropIntention",
 ]
+from app.models.learning import OnlineModel, LearningObservation
 

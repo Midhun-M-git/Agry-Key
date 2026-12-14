@@ -377,6 +377,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
   }
 
   Widget _buildSuccessState() {
+    final isCod = _paymentSuccessData!["method"] == "Cash on Delivery";
     return Card(
       elevation: 3,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -386,13 +387,15 @@ class _PaymentScreenState extends State<PaymentScreen> {
           children: [
             Icon(Icons.check_circle, color: Colors.green.shade700, size: 64),
             const SizedBox(height: 12),
-            const Text(
-              "Payment Confirmed Successfully",
+            Text(
+              isCod ? "Cash on Delivery Order Confirmed" : "Payment Confirmed Successfully",
               style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             Text(
-              "Order #$_effectiveOrderId has been recorded and confirmed on the system.",
+              isCod
+                  ? "Order #$_effectiveOrderId is confirmed. Payment is due when the produce is delivered."
+                  : "Order #$_effectiveOrderId has been recorded and confirmed on the system.",
               textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.grey, fontSize: 13),
             ),
@@ -400,6 +403,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
             if (_paymentSuccessData!["payment_id"] != null)
               _summaryRow("Payment Reference", "${_paymentSuccessData!["payment_id"]}"),
             _summaryRow("Order Status", "CONFIRMED"),
+            if (isCod) _summaryRow("Payment Status", "PAYMENT DUE ON DELIVERY"),
             const SizedBox(height: 24),
             Row(
               children: [

@@ -1,13 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../core/app_state.dart';
 import '../services/api_service.dart';
 import '../services/token_service.dart';
 import '../utils/localization.dart';
-import 'dashboard_screen.dart';
-import 'buyer_screen.dart';
-import 'farmer_onboarding_screen.dart';
 
 class OtpScreen extends ConsumerStatefulWidget {
   const OtpScreen({super.key});
@@ -221,23 +219,11 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
 
       // 2. Route seamlessly based on role and new farmer status
       if (role == "BUYER") {
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(builder: (_) => const BuyerScreen()),
-          (route) => false,
-        );
+        context.go('/buyer');
       } else if (isNewUser) {
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(builder: (_) => const FarmerOnboardingScreen()),
-          (route) => false,
-        );
+        context.go('/location-setup');
       } else {
-        Navigator.pushAndRemoveUntil(
-          context,
-          MaterialPageRoute(builder: (_) => const DashboardScreen()),
-          (route) => false,
-        );
+        context.go('/dashboard');
       }
     } else {
       ScaffoldMessenger.of(context).showSnackBar(

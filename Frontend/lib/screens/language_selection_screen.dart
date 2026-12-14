@@ -104,32 +104,15 @@ class _LanguageSelectionScreenState
         longitude: position.longitude,
       );
 
-      String detectedState = "Kerala";
-      String detectedDistrict = "Palakkad";
-
-      try {
-        final placemarks = await placemarkFromCoordinates(
-          position.latitude,
-          position.longitude,
-        );
-        if (placemarks.isNotEmpty) {
-          final p = placemarks.first;
-          if (p.administrativeArea != null) detectedState = p.administrativeArea!;
-          if (p.subAdministrativeArea != null) {
-            detectedDistrict = p.subAdministrativeArea!;
-          } else if (p.locality != null) {
-            detectedDistrict = p.locality!;
-          }
-        }
-      } catch (_) {
-        if (position.latitude >= 8.1 &&
-            position.latitude <= 12.8 &&
-            position.longitude >= 74.8 &&
-            position.longitude <= 77.5) {
-          detectedState = "Kerala";
-          detectedDistrict = "Palakkad";
-        }
-      }
+      final placemarks = await placemarkFromCoordinates(
+        position.latitude,
+        position.longitude,
+      ).timeout(const Duration(seconds: 3));
+      if (!mounted || placemarks.isEmpty) return;
+      final place = placemarks.first;
+      final detectedState = place.administrativeArea ?? '';
+      final detectedDistrict = place.subAdministrativeArea ?? place.locality ?? '';
+      if (detectedState.isEmpty && detectedDistrict.isEmpty) return;
 
       final suggested = ref.read(localeProvider.notifier).checkLocationLanguageSuggestion(
         regionState: detectedState,

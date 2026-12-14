@@ -33,9 +33,7 @@ class _CreateListingScreenState extends ConsumerState<CreateListingScreen> {
   @override
   void initState() {
     super.initState();
-    districtController.text = ref.read(locationProvider).district.isNotEmpty
-        ? ref.read(locationProvider).district
-        : "Palakkad";
+    districtController.text = AppState.activeFarm.district;
   }
 
   @override

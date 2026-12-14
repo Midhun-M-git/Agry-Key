@@ -271,5 +271,12 @@ class PlotAutoAnalyseResponse(BaseModel):
     water_source: Optional[str] = None
     top_crops: List[str] = []
     weather_zone: Optional[str] = None
+    annual_rainfall_mm: Optional[float] = None
+    mean_annual_temperature_c: Optional[float] = None
+    mean_winter_temperature_c: Optional[float] = None
+    solar_radiation_mj_m2_day: Optional[float] = None
+    elevation_m: Optional[float] = None
+    climate_source: Optional[str] = None
+    water_source_is_inferred: bool = False
     data_gaps: List[DataGapItem] = []
 

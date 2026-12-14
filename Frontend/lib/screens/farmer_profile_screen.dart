@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_config.dart';
 import '../core/app_state.dart';
@@ -20,11 +19,12 @@ class FarmerProfileScreen extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<FarmerProfileScreen> createState() => _FarmerProfileScreenState();
+  ConsumerState<FarmerProfileScreen> createState() =>
+      _FarmerProfileScreenState();
 }
 
 class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
-  int _activeListingsCount = 0;
+  int? _activeListingsCount;
   bool _isLoadingListings = false;
 
   @override
@@ -38,23 +38,9 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
   Future<void> _loadMyListingsCount() async {
     setState(() => _isLoadingListings = true);
     try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/my-listings');
+      final uri =
+          Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/my-listings');
       final res = await ApiService.requestWithAuth(method: 'GET', uri: uri);
-      if (res.statusCode == 200) {
-        final list = jsonDecode(res.body) as List<dynamic>;
-        if (mounted) {
-          setState(() {
-            _activeListingsCount = list.length;
-            _isLoadingListings = false;
-          });
-          return;
-        }
-      }
-    } catch (_) {}
-
-    try {
-      final fallbackUri = Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/products');
-      final res = await http.get(fallbackUri).timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
         final list = jsonDecode(res.body) as List<dynamic>;
         if (mounted) {
@@ -93,7 +79,8 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
             Text("Farmer Helpline"),
           ],
         ),
-        content: Text("Direct Phone: $phone\n\nOfficial Krishi Call Centre: 1800-180-1551"),
+        content: Text(
+            "Direct Phone: $phone\n\nOfficial Krishi Call Centre: 1800-180-1551"),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -118,10 +105,12 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
           ),
           child: Icon(icon, color: Colors.green.shade700),
         ),
-        title: Text(title, style: const TextStyle(fontSize: 13, color: Colors.grey)),
+        title: Text(title,
+            style: const TextStyle(fontSize: 13, color: Colors.grey)),
         subtitle: Text(
           value,
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.black87),
+          style: const TextStyle(
+              fontSize: 15, fontWeight: FontWeight.w600, color: Colors.black87),
         ),
       ),
     );
@@ -147,7 +136,8 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
                 ),
               ),
               const SizedBox(height: 2),
-              Text(title, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              Text(title,
+                  style: const TextStyle(fontSize: 12, color: Colors.grey)),
             ],
           ),
         ),
@@ -163,32 +153,41 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
     final data = widget.farmerData ?? {};
 
     final String name = isPeerFarmer
-        ? (data['name'] ?? data['farmer_name'] ?? 'Verified Farmer')
-        : (AppState.userName.isNotEmpty ? AppState.userName : 'Kisan Member');
+        ? (data['name'] ?? data['farmer_name'] ?? 'Seller')
+        : (AppState.userName.isNotEmpty
+            ? AppState.userName
+            : 'Name not provided');
 
     final String phone = isPeerFarmer
-        ? (data['phone'] ?? '+91 94471 23456')
-        : (AppState.userPhone.isNotEmpty ? AppState.userPhone : 'Official Registered Contact');
+        ? (data['phone'] ?? 'Not provided')
+        : (AppState.userPhone.isNotEmpty ? AppState.userPhone : 'Not provided');
 
     final String location = isPeerFarmer
-        ? (data['location'] ?? data['district'] ?? 'Palakkad, Kerala')
-        : (AppState.userLocation.isNotEmpty ? AppState.userLocation : 'Palakkad, Kerala');
+        ? (data['location'] ?? data['district'] ?? 'Not provided')
+        : (AppState.userLocation.isNotEmpty
+            ? AppState.userLocation
+            : 'Not provided');
 
     final String crops = isPeerFarmer
-        ? (data['crops'] ?? data['crop_type'] ?? 'Paddy, Nendran Banana, Spices')
-        : (AppState.userCrop.isNotEmpty ? AppState.userCrop : 'Paddy, Coconut, Vegetables');
+        ? (data['crops'] ?? data['crop_type'] ?? 'Not provided')
+        : (AppState.userCrop.isNotEmpty ? AppState.userCrop : 'Not provided');
 
-    final String experience = isPeerFarmer
-        ? (data['experience'] ?? '12+ Years Farming')
-        : 'Registered Producer';
+    final String experience =
+        isPeerFarmer ? (data['experience'] ?? 'Not provided') : 'Not provided';
 
     final String rating = isPeerFarmer
-        ? (data['rating']?.toString() ?? '4.9')
-        : '5.0 (Govt Verified)';
+        ? (data['rating']?.toString() ?? 'Not rated')
+        : 'Not rated';
 
     final String productsCount = isPeerFarmer
-        ? (data['products']?.toString() ?? data['active_listings']?.toString() ?? '5')
-        : (_isLoadingListings ? "..." : _activeListingsCount.toString());
+        ? (data['products']?.toString() ??
+            data['active_listings']?.toString() ??
+            'Not provided')
+        : (_isLoadingListings
+            ? "..."
+            : (_activeListingsCount?.toString() ?? 'Unavailable'));
+
+    final isGovernmentVerified = data['government_verified'] == true;
 
     return Scaffold(
       backgroundColor: Colors.grey.shade100,
@@ -227,7 +226,7 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
                 borderRadius: BorderRadius.circular(16),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.green.withOpacity(0.2),
+                    color: Colors.green.withValues(alpha: 0.2),
                     blurRadius: 10,
                     offset: const Offset(0, 4),
                   ),
@@ -241,7 +240,8 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
                     child: CircleAvatar(
                       radius: 42,
                       backgroundColor: Colors.green.shade100,
-                      child: Icon(Icons.agriculture, size: 48, color: Colors.green.shade800),
+                      child: Icon(Icons.agriculture,
+                          size: 48, color: Colors.green.shade800),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -254,28 +254,30 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.2),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.verified, color: Colors.white, size: 16),
-                        SizedBox(width: 6),
-                        Text(
-                          "Krishi Bhavan Verified",
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                  if (isGovernmentVerified)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.verified, color: Colors.white, size: 16),
+                          SizedBox(width: 6),
+                          Text(
+                            "Government verified",
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -285,7 +287,10 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
             // Live Performance Badges
             Row(
               children: [
-                statCard(productsCount, isPeerFarmer ? "Lots Offered" : "My Lots", Icons.inventory_2),
+                statCard(
+                    productsCount,
+                    isPeerFarmer ? "Lots Offered" : "My Lots",
+                    Icons.inventory_2),
                 const SizedBox(width: 8),
                 statCard(rating, "Quality Rating", Icons.star),
                 const SizedBox(width: 8),
@@ -309,11 +314,13 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
                 child: ElevatedButton.icon(
                   onPressed: () => _callPhone(phone),
                   icon: const Icon(Icons.call),
-                  label: const Text("Call Farmer", style: TextStyle(fontSize: 16)),
+                  label:
+                      const Text("Call Farmer", style: TextStyle(fontSize: 16)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.green,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
               ),
@@ -335,11 +342,13 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
                     );
                   },
                   icon: const Icon(Icons.chat_bubble_outline),
-                  label: const Text("Chat with Farmer", style: TextStyle(fontSize: 16)),
+                  label: const Text("Chat with Farmer",
+                      style: TextStyle(fontSize: 16)),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.green.shade800,
                     side: BorderSide(color: Colors.green.shade700, width: 1.5),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
               ),
@@ -352,15 +361,18 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
                   onPressed: () {
                     Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const EditProfileScreen()),
+                      MaterialPageRoute(
+                          builder: (_) => const EditProfileScreen()),
                     );
                   },
                   icon: const Icon(Icons.edit),
-                  label: const Text("Edit Profile & Farm Info", style: TextStyle(fontSize: 16)),
+                  label: const Text("Edit Profile & Farm Info",
+                      style: TextStyle(fontSize: 16)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.green,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
               ),
@@ -372,15 +384,18 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
                   onPressed: () {
                     Navigator.push(
                       context,
-                      MaterialPageRoute(builder: (_) => const FarmerProductsScreen()),
+                      MaterialPageRoute(
+                          builder: (_) => const FarmerProductsScreen()),
                     );
                   },
                   icon: const Icon(Icons.storefront),
-                  label: const Text("Manage My Marketplace Lots", style: TextStyle(fontSize: 16)),
+                  label: const Text("Manage My Marketplace Lots",
+                      style: TextStyle(fontSize: 16)),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: Colors.green.shade800,
                     side: BorderSide(color: Colors.green.shade700, width: 1.5),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
               ),
