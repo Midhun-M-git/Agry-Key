@@ -195,8 +195,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           files: release-assets/*.apk
-          name: AgriKey Release v1.0.${{ github.run_number }}
-          tag_name: v1.0.${{ github.run_number }}
+          name: AgriKey Release v2.0.0
+          tag_name: v2.0.0
           draft: false
           prerelease: false
           make_latest: true
@@ -204,12 +204,12 @@ jobs:
           body: |
             ## 🌾 AgriKey Android Mobile App
 
-            An updated APK was automatically compiled and published by GitHub Actions from commit `${{ github.sha }}`.
+            Agri-Key 2.0.0 APK built by GitHub Actions from commit `${{ github.sha }}`.
 
             ### 📲 Direct APK Downloads:
-            - **[agrikey-latest.apk](https://github.com/${{ github.repository }}/releases/download/v1.0.${{ github.run_number }}/agrikey-latest.apk)** *(Recommended - Latest Build)*
-            - **[agrikey-v1.0.${{ github.run_number }}.apk](https://github.com/${{ github.repository }}/releases/download/v1.0.${{ github.run_number }}/agrikey-v1.0.${{ github.run_number }}.apk)** *(Versioned Build)*
-            - **[app-release.apk](https://github.com/${{ github.repository }}/releases/download/v1.0.${{ github.run_number }}/app-release.apk)** *(Standard Output)*
+            - **[agrikey-latest.apk](https://github.com/${{ github.repository }}/releases/download/v2.0.0/agrikey-latest.apk)** *(Latest build)*
+            - **[agrikey-v2.0.0.apk](https://github.com/${{ github.repository }}/releases/download/v2.0.0/agrikey-v2.0.0.apk)** *(Versioned build)*
+            - **[app-release.apk](https://github.com/${{ github.repository }}/releases/download/v2.0.0/app-release.apk)** *(APK file)*
 
             ---
             - **Cloud Backend:** `${{ inputs.backend_url || vars.BACKEND_URL || 'https://agry-key.onrender.com' }}`
