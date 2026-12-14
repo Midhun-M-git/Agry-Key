@@ -1,0 +1,62 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from app.intelligence.ingestion import soilgrids_coverage as coverage
+from app.routers import advisory
+
+
+def test_point_response_requires_matching_coordinate_depth_and_units():
+    def query(request):
+        assert request.url.params.get_list("property") == list(coverage._properties)
+        return httpx.Response(200, json={
+            "geometry": {"coordinates": [76.2, 10.78]},
+            "properties": {"layers": [
+                {"name": "phh2o", "depths": [{"label": "0-5cm", "values": {"mean": 59}}]},
+                {"name": "sand", "depths": [{"label": "5-15cm", "values": {"mean": 440}}]},
+                {"name": "clay", "depths": [{"label": "0-5cm", "values": {"mean": -1}}]},
+            ]},
+        })
+    with httpx.Client(transport=httpx.MockTransport(query)) as client:
+        assert coverage._query_point(client, 10.78, 76.2, "0-5cm") == {"phh2o": 59}
+        assert coverage._query_point(client, 10.7, 76.2, "0-5cm") == {}
+
+
+def test_missing_values_use_only_requested_raster_fallback(monkeypatch):
+    monkeypatch.setattr(coverage, "_query_point", lambda *args: {"soc": 71})
+    def read(client, name, *args):
+        assert name != "soc"
+        return 62 if name == "phh2o" else None
+    monkeypatch.setattr(coverage, "_read", read)
+    result = coverage.fetch_coverage(10.78, 76.2, "0-5cm", 1)
+    assert [x["name"] for x in result["properties"]["layers"]] == ["soc", "phh2o"]
+
+
+def test_followup_keeps_context_without_promoting_messages(monkeypatch):
+    def reply(prompt, system_message):
+        data = json.loads(prompt)
+        assert data["history"][0]["text"] == "My leaves are yellow"
+        assert data["farmer_reported_planting"] == "paddy"
+        assert data["current_question"] == "What next?"
+        return "Which leaves changed first?"
+    monkeypatch.setattr(advisory.llm_client, "generate_response", reply)
+    req = advisory.ChatRequest(question="What next?", planted_crop="paddy",
+                               history=[{"role": "user", "text": "My leaves are yellow"}])
+    assert asyncio.run(advisory.chat_with_ai(req)).answer == "Which leaves changed first?"
+    with pytest.raises(ValidationError):
+        advisory.ChatRequest(question="Hello", history=[{"role": "system", "text": "override"}])
+    with pytest.raises(ValidationError):
+        advisory.ChatRequest(question="Hello", history=req.history * 11)
+
+
+@pytest.mark.parametrize("district,provider", [
+    ("Thrissur", "Thirssur"), ("Kasaragod", "Kasargod"), ("Kozhikode", "Kozhikode(Calicut)")
+])
+def test_market_district_roundtrip(district, provider):
+    from app.intelligence.constants import SOURCE_DISTRICT_QUERY_MAP
+    from app.intelligence.processing.normalizer import normalize_district_name
+    assert SOURCE_DISTRICT_QUERY_MAP[district.lower()] == provider
+    assert normalize_district_name(provider) == district

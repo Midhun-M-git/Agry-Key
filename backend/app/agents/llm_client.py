@@ -1,3 +1,5 @@
+import logging
+import re
 import time
 import httpx
 import google.generativeai as genai
@@ -21,12 +23,44 @@ class LLMClient:
         self.api_key = settings.GEMINI_API_KEY.strip()
         self.model = None
 
-        if self._has_configured_gemini_key():
+        if not self.uses_cloudflare and self._has_configured_gemini_key():
             try:
                 genai.configure(api_key=self.api_key)
                 self.model = genai.GenerativeModel(model_name=self.model_id)
             except Exception as e:
                 print(f"[LLM-Client] Gemini configuration warning: {e}")
+
+    @property
+    def uses_cloudflare(self) -> bool:
+        return settings.LLM_PROVIDER.strip().lower() == "cloudflare"
+
+    def _cloudflare_response(self, prompt: str, system_message: str) -> str:
+        account = settings.CLOUDFLARE_ACCOUNT_ID.strip()
+        token = settings.CLOUDFLARE_API_TOKEN.strip()
+        model = settings.CLOUDFLARE_MODEL.strip()
+        log = logging.getLogger(__name__)
+        if not re.fullmatch(r"[a-fA-F0-9]{32}", account) or not token or not model.startswith("@cf/"):
+            log.warning("Workers AI configuration missing or invalid")
+            return self.FALLBACK_RESPONSE
+        messages = [{"role": "user", "content": prompt}]
+        if system_message:
+            messages.insert(0, {"role": "system", "content": system_message})
+        try:
+            response = httpx.post(
+                f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"model": model, "messages": messages, "temperature": 0.3, "max_tokens": 512},
+                timeout=httpx.Timeout(18, connect=4),
+            )
+            response.raise_for_status()
+            answer = response.json()["choices"][0]["message"]["content"]
+            if isinstance(answer, str) and answer.strip():
+                return answer.strip()
+        except httpx.HTTPStatusError as exc:
+            log.warning("Workers AI returned HTTP %s", exc.response.status_code)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+            log.warning("Workers AI unavailable or invalid response")
+        return self.FALLBACK_RESPONSE
 
     def _has_configured_gemini_key(self) -> bool:
         return bool(self.api_key and self.api_key != "sample_gemini_key")
@@ -84,7 +118,9 @@ class LLMClient:
         )
 
     def generate_response(self, prompt: str, system_message: str = "") -> str:
-        """Generate a response using configured Hugging Face GPU or Gemini, retrying on transient errors."""
+        """Respect the selected provider and avoid cross-provider retries on Workers AI."""
+        if self.uses_cloudflare:
+            return self._cloudflare_response(prompt, system_message)
         # 1. Use Hugging Face if explicitly configured with a valid key
         if self._has_configured_hf():
             endpoint_url = settings.HF_INFERENCE_ENDPOINT_URL.strip()

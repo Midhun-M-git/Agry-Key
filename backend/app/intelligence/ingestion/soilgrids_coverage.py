@@ -9,6 +9,7 @@ from PIL import Image
 
 _workers = ThreadPoolExecutor(max_workers=5, thread_name_prefix="soilgrids")
 _crs = "http://www.opengis.net/def/crs/EPSG/0/4326"
+_upper = {"phh2o": 140, "clay": 1000, "sand": 1000, "soc": 10000, "nitrogen": 100000}
 _properties = ("phh2o", "soc", "nitrogen", "clay", "sand")
 
 
@@ -46,20 +47,49 @@ def _read(client, name, lat, lon, depth):
                 if len(payload) > 262144:
                     return None
         value = sample_pixel(payload, lat, lon)
-        upper = {"phh2o": 140, "clay": 1000, "sand": 1000, "soc": 10000, "nitrogen": 100000}
-        return value if value is not None and value <= upper[name] else None
+        return value if value is not None and value <= _upper[name] else None
     except (httpx.HTTPError, OSError, KeyError, ValueError, TypeError, Image.DecompressionBombError):
         logging.getLogger(__name__).warning("No usable SoilGrids coverage for %s", name)
         return None
 
 
+def _query_point(client, lat, lon, depth):
+    response = client.get(
+        "https://rest.isric.org/soilgrids/v2.0/properties/query",
+        params={"lat": lat, "lon": lon, "depth": depth, "property": list(_properties), "value": "mean"},
+    )
+    response.raise_for_status()
+    point = response.json()
+    x, y = point["geometry"]["coordinates"][:2]
+    if not (abs(x - lon) < 0.0001 and abs(y - lat) < 0.0001):
+        return {}
+    values = {}
+    for layer in point["properties"]["layers"]:
+        name = layer["name"]
+        if name not in _properties:
+            continue
+        for item in layer["depths"]:
+            value = item["values"].get("mean")
+            if (item.get("label") == depth and type(value) in (float, int)
+                    and 0 <= value <= _upper[name] and (name != "phh2o" or value > 0)):
+                values[name] = value
+    return values
+
+
 def fetch_coverage(lat, lon, depth, timeout):
     if depth not in {"0-5cm", "5-15cm", "15-30cm", "30-60cm", "60-100cm", "100-200cm"}:
         return None
-    with httpx.Client(timeout=timeout) as client:
-        pending = {name: _workers.submit(_read, client, name, lat, lon, depth) for name in _properties}
-        layers = [
-            {"name": name, "depths": [{"values": {"mean": value}}]}
-            for name, task in pending.items() if (value := task.result()) is not None
-        ]
+    with httpx.Client(timeout=min(timeout, 3.5)) as client:
+        try:
+            values = _query_point(client, lat, lon, depth)
+        except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
+            values = {}
+        pending = {name: _workers.submit(_read, client, name, lat, lon, depth)
+                   for name in _properties if name not in values}
+        for name, task in pending.items():
+            value = task.result()
+            if value is not None:
+                values[name] = value
+    layers = [{"name": name, "depths": [{"values": {"mean": value}}]}
+              for name, value in values.items()]
     return {"properties": {"layers": layers}} if layers else None

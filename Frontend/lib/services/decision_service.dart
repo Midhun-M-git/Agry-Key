@@ -16,6 +16,7 @@ class DataGapItem {
 
 class PlotAutoAnalyseResult {
   final String? soilType;
+  final String? soilSource;
   final String? waterSource;
   final List<String> topCrops;
   final String? weatherZone;
@@ -29,6 +30,7 @@ class PlotAutoAnalyseResult {
 
   const PlotAutoAnalyseResult({
     this.soilType,
+    this.soilSource,
     this.waterSource,
     this.topCrops = const [],
     this.weatherZone,
@@ -44,6 +46,7 @@ class PlotAutoAnalyseResult {
   factory PlotAutoAnalyseResult.fromJson(Map<String, dynamic> j) =>
       PlotAutoAnalyseResult(
         soilType: j['soil_type'] as String?,
+        soilSource: j['soil_source'] as String?,
         waterSource: j['water_source'] as String?,
         topCrops: (j['top_crops'] as List<dynamic>? ?? []).cast<String>(),
         weatherZone: j['weather_zone'] as String?,

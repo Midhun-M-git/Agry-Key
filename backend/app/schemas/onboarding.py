@@ -267,6 +267,7 @@ class DataGapItem(BaseModel):
 
 
 class PlotAutoAnalyseResponse(BaseModel):
+    soil_source: Optional[str] = None
     soil_type: Optional[str] = None
     water_source: Optional[str] = None
     top_crops: List[str] = []

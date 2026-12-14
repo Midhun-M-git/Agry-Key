@@ -1286,7 +1286,10 @@ class _FarmMapMeasurementScreenState
                     initialCenter: _currentCenter,
                     initialZoom: _currentZoom,
                     minZoom: 3,
-                    maxZoom: 20,
+                    maxZoom: 23,
+                    interactionOptions: const InteractionOptions(
+                      flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                    ),
                     onTap: (_, latLng) => _onMapTap(latLng),
                     onPositionChanged: (cam, _) {
                       _currentCenter = cam.center;
@@ -1296,6 +1299,9 @@ class _FarmMapMeasurementScreenState
                   children: [
                     TileLayer(
                       urlTemplate: MapTileConfig.urlFor(_layerType),
+                      // Magnify existing imagery without requesting missing tiles.
+                      maxNativeZoom: 19,
+                      maxZoom: 23,
                       userAgentPackageName: MapTileConfig.userAgentPackageName,
                       tileProvider: MapTileConfig.tileProviderOverride,
                     ),
@@ -1383,6 +1389,19 @@ class _FarmMapMeasurementScreenState
                   ],
                 ),
 
+                if (_mode == FarmMappingMode.manualMap && !_pendingSyncRetry) ...[
+                  const Center(child: IgnorePointer(child: DecoratedBox(
+                    decoration: BoxDecoration(color: Colors.black45,shape: BoxShape.circle),
+                    child: Icon(Icons.add, color: Colors.white, size: 24),
+                  ))),
+                  Positioned(bottom: 34, right: 10, child: FloatingActionButton.small(
+                    heroTag: null,
+                    key: const Key('map_add_center'),
+                    tooltip: L10n.get('Mark corner at crosshair','മധ്യത്തിൽ കോർണർ അടയാളപ്പെടുത്തുക'),
+                    onPressed: () => _onMapTap(_mapController.camera.center),
+                    child: const Icon(Icons.add_location_alt_outlined),
+                  )),
+                ],
                 // Map controls (Zoom +/- and My Location)
                 Positioned(
                   right: 10,
@@ -1394,7 +1413,7 @@ class _FarmMapMeasurementScreenState
                         icon: Icons.add,
                         tooltip: 'Zoom in',
                         onTap: () {
-                          final z = (_currentZoom + 1).clamp(3.0, 20.0);
+                          final z = (_currentZoom + 1).clamp(3.0, 23.0);
                           _currentZoom = z;
                           _moveMapSafely(_currentCenter, z);
                         },
@@ -1405,7 +1424,7 @@ class _FarmMapMeasurementScreenState
                         icon: Icons.remove,
                         tooltip: 'Zoom out',
                         onTap: () {
-                          final z = (_currentZoom - 1).clamp(3.0, 20.0);
+                          final z = (_currentZoom - 1).clamp(3.0, 23.0);
                           _currentZoom = z;
                           _moveMapSafely(_currentCenter, z);
                         },
@@ -1437,7 +1456,7 @@ class _FarmMapMeasurementScreenState
                     child: Text(
                       _statusBanner ??
                           L10n.get(
-                            'Tap each corner of your plot on the satellite map.',
+                            'Pinch to zoom. Tap a corner or align the crosshair and press the pin.',
                             'സാറ്റലൈറ്റ് മാപ്പിൽ നിങ്ങളുടെ കൃഷിയിടത്തിന്റെ ഓരോ മൂലയും ടാപ്പ് ചെയ്യുക.',
                           ),
                       maxLines: 2,
