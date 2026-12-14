@@ -92,5 +92,5 @@ These are source requirements, not citations for values already verified. All fo
 - The 12 financial failures fail closed because their tests seed market rows with a synthetic source excluded by `market_evidence()`. Their fixtures need valid provenance or verified source records; this is separate work and no evidence gate was weakened.
 - No fabricated/defaulted agronomic or financial values were introduced. The Task 6 changes add availability booleans/reasons and query eligible stored observations; all new numeric crop values remain absent. New agriculture/finance inputs remain governed by the existing `ProvenanceObservation` contracts.
 - No existing safety check was removed or weakened. The four explicit price-only crop IDs flow to existing `INSUFFICIENT_DATA` exclusion gates; unknown crop IDs still fail request validation. No neural network or LLM price model was added. No `Frontend/` file or deployment configuration was changed.
-- No commit or push was made; the branch remains unpushed and uncommitted.
+- Implementation commit `ee921d3` was pushed to `origin/fix/agronomic-correctness-and-provenance`. The unrelated untracked Android JDK archive/tree and `reference-app/` were not staged or committed.
 - No commit or push was made. This worktree remains uncommitted and should not be treated as ready to publish.
