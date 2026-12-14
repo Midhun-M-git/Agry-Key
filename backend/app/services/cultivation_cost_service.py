@@ -17,7 +17,9 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
-from app.intelligence.constants import DataQuality, ValidationStatus
+from sqlalchemy import func
+from app.intelligence.processing.evidence import today_ist
+from app.intelligence.constants import DataQuality
 from app.intelligence.ingestion.fuel_ingestor import calculate_transport_cost, fuel_ingestor
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.models.economics import CropCost, CultivationCostRecord, TransportCostIndex
@@ -437,11 +439,12 @@ class CultivationCostService:
         rows = (
             db.query(CultivationCostRecord)
             .filter(
-                CultivationCostRecord.state.ilike(f"%{state}%"),
-                CultivationCostRecord.district.ilike(f"%{district}%"),
-                CultivationCostRecord.validation_status != ValidationStatus.REJECTED.value,
+                func.lower(CultivationCostRecord.state) == state.strip().lower(),
+                func.lower(CultivationCostRecord.district) == district.strip().lower(),
+                CultivationCostRecord.active_on(today_ist()),
             )
-            .order_by(CultivationCostRecord.effective_date.desc())
+            .order_by(func.coalesce(CultivationCostRecord.effective_from, CultivationCostRecord.effective_date).desc(),
+                      CultivationCostRecord.fetched_at.desc(), CultivationCostRecord.id.desc())
             .all()
         )
         lower_names = {n.lower() for n in crop_names if n}
@@ -481,6 +484,8 @@ class CultivationCostService:
                 "provenance_type": "OFFICIAL_BENCHMARK",
                 "metadata": {
                     "source": r.source,
+                    "effective_from": (r.effective_from or r.effective_date).isoformat(),
+                    "effective_to": r.effective_to.isoformat() if r.effective_to else None,
                     "publication_date": r.effective_date.isoformat() if r.effective_date else None,
                     "geographic_applicability": f"{r.district}, {r.state}",
                     "crop": r.crop,

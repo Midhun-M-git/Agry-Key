@@ -223,7 +223,7 @@ def test_b1_b2_b3_idempotent_seed_propagation_and_ambiguity_gate(db_session):
         client = TestClient(app)
         tok = create_access_token(subject=str(u.id))
 
-        # B2: geo_id, geo_type, village, panchayat, block propagate into decision_plan.farm_context
+        # B2: geo_id, geo_type, village, panchayat, block remain visible even when telemetry blocks planning
         res = client.post(
             "/api/v1/decision/auto-recommend",
             headers={"Authorization": f"Bearer {tok}"},
@@ -232,7 +232,9 @@ def test_b1_b2_b3_idempotent_seed_propagation_and_ambiguity_gate(db_session):
         assert res.status_code == 200, res.text
         body = res.json()
         assert body["geo_resolution_status"] == "RESOLVED"
-        fc = body["decision_plan"]["farm_context"]
+        assert body["decision_plan"] is None
+        assert body["data_collection_status"]["missing_evidence"]
+        fc = body["location_context"]
         assert fc["geo_id"] == "IN-KL-PKD-GP-221620"
         assert fc["geo_type"] == "GRAMA_PANCHAYAT"
         assert fc["panchayat"] == "Nallepilly Grama Panchayat"

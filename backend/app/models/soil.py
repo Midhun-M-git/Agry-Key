@@ -55,9 +55,9 @@ class FarmerSoilHealthCard(Base):
     
     ph_level: Mapped[float] = mapped_column(Float, nullable=False)
     organic_carbon_percent: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    nitrogen_status: Mapped[str] = mapped_column(String(20), default="MEDIUM")   # LOW, MEDIUM, HIGH
-    phosphorus_status: Mapped[str] = mapped_column(String(20), default="MEDIUM") # LOW, MEDIUM, HIGH
-    potassium_status: Mapped[str] = mapped_column(String(20), default="MEDIUM")  # LOW, MEDIUM, HIGH
+    nitrogen_status: Mapped[str] = mapped_column(String(20), default="NOT_PROVIDED")   # LOW, MEDIUM, HIGH
+    phosphorus_status: Mapped[str] = mapped_column(String(20), default="NOT_PROVIDED") # LOW, MEDIUM, HIGH
+    potassium_status: Mapped[str] = mapped_column(String(20), default="NOT_PROVIDED")  # LOW, MEDIUM, HIGH
 
     testing_lab_name: Mapped[str] = mapped_column(String(100), nullable=False)
     issue_date: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

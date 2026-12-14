@@ -150,7 +150,26 @@ def test_location_hierarchy_district_isolation_and_stale_cache(db_session):
     assert idk_ctx["market"]["is_stale"] is True
     assert any("stale" in w.lower() for w in idk_ctx["stale_warnings"])
     assert idk_ctx["market"]["geographic_resolution"] == "DISTRICT"
-    assert ktm_ctx["market"]["geographic_resolution"] == "STATE"
+    assert ktm_ctx["market"]["geographic_resolution"] == "DISTRICT"
+    assert ktm_ctx["market"]["status"] == "UNAVAILABLE"
+    assert ktm_ctx["market"]["mandis"] == []
+    assert idk_ctx["market"]["current_agmarknet"] == []
+
+    from app.core.config import settings
+    from app.intelligence.processing.evidence import today_ist
+    from app.services.location_intelligence_service import resolve_market_for_location
+
+    row = db_session.query(MarketPriceTrend).filter_by(dedupe_key="mkt_idk_1").one()
+    row.source_id = f"data_gov_in:{settings.DATA_GOV_IN_RESOURCE_ID}"
+    row.fetched_at = now
+    row.observation_date = today_ist()
+    row.is_live = True
+    db_session.flush()
+    local = resolve_market_for_location(db_session, state=row.state, district=row.district)
+    assert local["current_agmarknet"] == [row.commodity_name.casefold()]
+    row.official_source = "Synthetic Fixture Source"
+    db_session.flush()
+    assert resolve_market_for_location(db_session, state=row.state, district=row.district)["status"] == "UNAVAILABLE"
 
 
 def test_data_quality_status_endpoint_and_auto_recommend_workflow(db_session):
@@ -319,21 +338,18 @@ def test_data_quality_status_endpoint_and_auto_recommend_workflow(db_session):
         )
         assert auto_res.status_code == 200, auto_res.text
         body = auto_res.json()
+        from app.intelligence.ingestion.fuel_ingestor import fuel_ingestor
+        assert fuel_ingestor.get_latest_diesel_rate(db_session, "Kerala", "Kottayam") is None
         assert body["location_context"]["district"] == "Palakkad"
         assert body["data_collection_status"]["soil"]["geographic_resolution"] == "FARM_LEVEL"
-        assert len(body["recommended_alternatives"]) >= 1, body["decision_plan"]["ranking"]["excluded_crops"]
-        profits = [
-            item["expected_net_profit_inr"]
-            for item in body["recommended_alternatives"]
-            if item["expected_net_profit_inr"] is not None
-        ]
-        assert profits == sorted(profits, reverse=True)
+        assert body["decision_plan"] is None
+        assert body["recommended_alternatives"] == []
+        assert "agmarknet" in body["data_collection_status"]["missing_evidence"]
     finally:
         app.dependency_overrides.clear()
 
 
-def test_profitability_math_and_ranking_scenarios(db_session):
-    """Covers Section B & C: math identity, budget cap, soil exclusion, missing price, and risk tie-break."""
+def test_missing_forecasts_block_recommendations_with_and_without_budget(db_session):
     now = datetime.now(timezone.utc)
     user = User(phone_number="+919876500123", full_name="Profit Audit Farmer", role=UserRole.FARMER, is_active=True)
     db_session.add(user)
@@ -432,7 +448,6 @@ def test_profitability_math_and_ranking_scenarios(db_session):
         client = TestClient(app)
         token = create_access_token(subject=str(user.id))
 
-        # Case 1 (within budget), Case 2 (above budget), Case 3 (unknown investment excluded under budget)
         res = client.post(
             "/api/v1/decision/auto-recommend",
             headers={"Authorization": f"Bearer {token}"},
@@ -451,13 +466,10 @@ def test_profitability_math_and_ranking_scenarios(db_session):
         )
         assert res.status_code == 200, res.text
         body = res.json()
-        crop_ids = [c["crop_id"] for c in body["recommended_alternatives"]]
-        assert "paddy" in crop_ids
-        assert "banana" not in crop_ids
-        assert "ginger" not in crop_ids
-        assert any("unknown investment requirement" in w.lower() for w in body["stale_warnings"])
+        assert body["recommended_alternatives"] == []
+        assert body["data_collection_status"]["missing_evidence"]
+        assert body["decision_plan"] is None
 
-        # Case 4 (no budget supplied): preserves existing behaviour & ranks known profits ahead of None
         res_unbounded = client.post(
             "/api/v1/decision/auto-recommend",
             headers={"Authorization": f"Bearer {token}"},
@@ -475,20 +487,8 @@ def test_profitability_math_and_ranking_scenarios(db_session):
         )
         assert res_unbounded.status_code == 200, res_unbounded.text
         unbounded_body = res_unbounded.json()
-        unbounded_ids = [c["crop_id"] for c in unbounded_body["recommended_alternatives"]]
-        assert "paddy" in unbounded_ids and "banana" in unbounded_ids
-        seen_none_profit = False
-        for item in unbounded_body["recommended_alternatives"]:
-            assert item["suitability_status"] != "INFEASIBLE"
-            if item["expected_net_profit_inr"] is None:
-                seen_none_profit = True
-            else:
-                assert not seen_none_profit
-
-        # Verify numerical math on ranked crops in decision_plan: revenue - total_costs == net_return
-        for rc in body["decision_plan"]["ranking"]["primary_ranked_crops"]:
-            fs = rc["financial_summary"]
-            if fs["expected_revenue_inr"] is not None and fs["total_costs_inr"] is not None:
-                assert abs((fs["expected_revenue_inr"] - fs["total_costs_inr"]) - fs["expected_net_return_inr"]) < 0.05
+        assert unbounded_body["recommended_alternatives"] == []
+        assert unbounded_body["decision_plan"] is None
+        assert unbounded_body["data_collection_status"]["missing_evidence"] == body["data_collection_status"]["missing_evidence"]
     finally:
         app.dependency_overrides.clear()

@@ -13,6 +13,7 @@ from app.intelligence.ingestion.soil_ingestor import is_valid_coordinates, soil_
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.models.climate import HistoricalClimateData, WeatherObservation
 from sqlalchemy import func
+from app.core.config import settings
 from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.models.economics import (
     CultivationCostRecord,
@@ -199,6 +200,13 @@ def resolve_market_for_location(
         "is_stale": is_stale,
         "source": rows[0].source_id or "market_price_trends",
         "last_updated_at": latest_fetch.isoformat() if latest_fetch else None,
+        "current_agmarknet": sorted({
+            r.commodity_name.casefold() for r in rows
+            if r.is_live and r.observation_date == today_ist() and not is_stale
+            and r.source_id in {"data_gov_in_agmarknet", f"data_gov_in:{settings.DATA_GOV_IN_RESOURCE_ID}"}
+            and r.commodity_name and r.fetched_at and now - _to_utc(r.fetched_at) <= timedelta(hours=cache_ttl_hours)
+            and r.data_quality == DataQuality.LIVE.value
+        }),
         "observation_days": scope.with_entities(func.count(func.distinct(MarketPriceTrend.observation_date))).scalar(),
         "last_observation": rows[0].observation_date.isoformat(),
         "mandis": mandis[:10],
@@ -333,8 +341,7 @@ def resolve_location_agricultural_context(
         db.query(CultivationCostRecord)
         .filter(CultivationCostRecord.district.ilike(resolved_district),
                 CultivationCostRecord.state.ilike(resolved_state),
-                CultivationCostRecord.validation_status == ValidationStatus.VALID.value,
-                CultivationCostRecord.effective_date <= today_ist())
+                CultivationCostRecord.active_on(today_ist()))
         .count()
         if resolved_district
         else 0

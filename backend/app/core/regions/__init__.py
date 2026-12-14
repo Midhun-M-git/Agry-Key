@@ -83,7 +83,16 @@ class DistrictRegionRegistry:
             return
         try:
             with open(soil_file, "r", encoding="utf-8") as f:
-                self._soil_surveys[district_key] = json.load(f)
+                survey = json.load(f)
+                # Legacy files lack a station identifier and dated May observation.
+                for entry in survey.get("panchayaths_and_taluks", []):
+                    if entry.get("water_table_depth_m") is not None:
+                        from app.schemas.soil import SoilSurveyTalukData
+                        try:
+                            SoilSurveyTalukData.model_validate(entry)
+                        except ValueError:
+                            entry.pop("water_table_depth_m", None)
+                self._soil_surveys[district_key] = survey
         except Exception:
             pass
 

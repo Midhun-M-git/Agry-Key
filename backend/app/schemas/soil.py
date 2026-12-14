@@ -1,13 +1,13 @@
 """Request and response schemas for soil health reports."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
-SoilStatus = Literal["LOW", "MEDIUM", "HIGH"]
+SoilStatus = Literal["LOW", "MEDIUM", "HIGH", "NOT_PROVIDED"]
 
 
 class SoilReportCreate(BaseModel):
@@ -16,9 +16,9 @@ class SoilReportCreate(BaseModel):
     shc_number: Optional[str] = Field(default=None, max_length=50)
     ph_level: float = Field(..., ge=0, le=14)
     organic_carbon_percent: Optional[float] = Field(default=None, ge=0)
-    nitrogen_status: SoilStatus = "MEDIUM"
-    phosphorus_status: SoilStatus = "MEDIUM"
-    potassium_status: SoilStatus = "MEDIUM"
+    nitrogen_status: SoilStatus = "NOT_PROVIDED"
+    phosphorus_status: SoilStatus = "NOT_PROVIDED"
+    potassium_status: SoilStatus = "NOT_PROVIDED"
     testing_lab_name: str = Field(..., min_length=1, max_length=100)
     issue_date: Optional[datetime] = None
 
@@ -66,7 +66,20 @@ class SoilSurveyTalukData(BaseModel):
     nitrogen_kg_ha: Optional[float] = Field(None, ge=0)
     phosphorus_kg_ha: Optional[float] = Field(None, ge=0)
     potassium_kg_ha: Optional[float] = Field(None, ge=0)
-    water_table_depth_m: Optional[float] = Field(None, ge=0)
+    water_table_depth_m: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    groundwater_station_id: Optional[str] = Field(None, min_length=1)
+    groundwater_observed_on: Optional[date] = None
+    groundwater_source: Optional[Literal["India-WRIS", "CGWB"]] = None
+
+    @model_validator(mode="after")
+    def validate_groundwater(self):
+        if self.water_table_depth_m is not None:
+            observed = self.groundwater_observed_on
+            if not (self.groundwater_source and (self.groundwater_station_id or "").strip()
+                    and observed and observed.month == 5 and observed <= date.today()):
+                raise ValueError("Depth requires a dated May observation and India-WRIS or CGWB station ID")
+        return self
+
     suitable_crops: List[str] = Field(default_factory=list)
 
 

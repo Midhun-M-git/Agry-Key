@@ -346,8 +346,8 @@ def test_double_counting_and_candidate_stability():
         farm=farm,
         crops=["Paddy", "Banana"],
         farmer_costs_by_crop={
-            "Paddy": [{"category": "seeds", "amount": 40000.0, "unit": "INR/hectare"}],
-            "Banana": [{"category": "seeds", "amount": 180000.0, "unit": "INR/hectare"}],
+            "Paddy": [{"category": "transportation", "amount": 40000.0, "unit": "INR/hectare"}],
+            "Banana": [{"category": "transportation", "amount": 180000.0, "unit": "INR/hectare"}],
         },
         farmer_prices_by_crop={
             "Paddy": {"price": 2800.0, "unit": "quintal"},
@@ -359,9 +359,9 @@ def test_double_counting_and_candidate_stability():
         farm=farm,
         crops=["Paddy", "Banana", "Vegetables"],
         farmer_costs_by_crop={
-            "Paddy": [{"category": "seeds", "amount": 40000.0, "unit": "INR/hectare"}],
-            "Banana": [{"category": "seeds", "amount": 180000.0, "unit": "INR/hectare"}],
-            "Vegetables": [{"category": "seeds", "amount": 20000.0, "unit": "INR/hectare"}],
+            "Paddy": [{"category": "transportation", "amount": 40000.0, "unit": "INR/hectare"}],
+            "Banana": [{"category": "transportation", "amount": 180000.0, "unit": "INR/hectare"}],
+            "Vegetables": [{"category": "transportation", "amount": 20000.0, "unit": "INR/hectare"}],
         },
         farmer_prices_by_crop={
             "Paddy": {"price": 2800.0, "unit": "quintal"},
@@ -578,7 +578,7 @@ def test_audit2_cost_criterion_removes_bcr_double_counting():
     res = mcda_crop_ranking_engine.rank_crops(
         farm=farm_no_budget,
         crops=["Paddy"],
-        farmer_costs_by_crop={"Paddy": [{"category": "seeds", "amount": 40000.0, "unit": "INR/hectare"}]},
+        farmer_costs_by_crop={"Paddy": [{"category": "transportation", "amount": 40000.0, "unit": "INR/hectare"}]},
         farmer_prices_by_crop={"Paddy": {"price": 3000.0, "unit": "quintal"}},
         mandi_distance_km=10.0,
     )

@@ -28,7 +28,7 @@ class FrontPageIncomeCard extends StatefulWidget {
   final CropIncomePrediction? activeCrop;
   final bool isSowed;
   final ValueChanged<CropIncomePrediction> onSelectCrop;
-  final ValueChanged<bool> onToggleSowed;
+  final VoidCallback? onPlant;
   final ValueChanged<String> onSpeakText;
 
   const FrontPageIncomeCard({
@@ -39,7 +39,7 @@ class FrontPageIncomeCard extends StatefulWidget {
     required this.activeCrop,
     required this.isSowed,
     required this.onSelectCrop,
-    required this.onToggleSowed,
+    required this.onPlant,
     required this.onSpeakText,
   });
 
@@ -105,26 +105,19 @@ class _FrontPageIncomeCardState extends State<FrontPageIncomeCard> {
                         fontSize: 22,
                         fontWeight: FontWeight.w900)),
                 const SizedBox(height: 10),
-                SegmentedButton<bool>(
-                    showSelectedIcon: false,
-                    style: SegmentedButton.styleFrom(
-                        backgroundColor: Colors.black26,
-                        foregroundColor: Colors.white,
-                        selectedBackgroundColor: Colors.white,
-                        selectedForegroundColor: const Color(0xff185a28),
-                        side: BorderSide.none,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10))),
-                    segments: [
-                      ButtonSegment(
-                          value: false, label: Text(ml ? 'പ്ലാൻ' : s.planning)),
-                      ButtonSegment(
-                          value: true,
-                          icon: const Icon(Icons.grass, size: 16),
-                          label: Text(ml ? 'വിത്ത് ഇട്ടു' : s.seedsSowed))
-                    ],
-                    selected: {widget.isSowed},
-                    onSelectionChanged: (v) => widget.onToggleSowed(v.first)),
+                Text(
+                    widget.isSowed
+                        ? (ml ? 'നട്ട വിള' : 'Planted crop')
+                        : (ml ? 'വിള നിർദേശം' : 'Suggested crop'),
+                    style: const TextStyle(color: Colors.white)),
+                if (widget.onPlant != null)
+                  OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white),
+                      onPressed: widget.onPlant,
+                      child: Text(widget.isSowed
+                          ? (ml ? 'നട്ട വിള തിരുത്തുക' : 'Correct planted crop')
+                          : (ml ? 'ഇതിനകം നട്ടു' : 'I already planted'))),
                 const SizedBox(height: 12),
                 Text(_money(net * 100),
                     style: const TextStyle(
@@ -155,6 +148,7 @@ class _FrontPageIncomeCardState extends State<FrontPageIncomeCard> {
                 if (!widget.isSowed && allCrops.length > 1) ...[
                   const SizedBox(height: 10),
                   SingleChildScrollView(
+                    key: const PageStorageKey<String>('forecast-crops'),
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: allCrops.map((item) {
@@ -337,6 +331,8 @@ class _ManualIncomePlanState extends State<ManualIncomePlan> {
                             : 'Enter total sales and costs to see your profit.'),
                       const SizedBox(height: 12),
                       SingleChildScrollView(
+                          key:
+                              const PageStorageKey<String>('manual-plan-crops'),
                           scrollDirection: Axis.horizontal,
                           child: Row(children: [
                             for (final item in order)

@@ -170,10 +170,14 @@ def build_cost_dedupe_key(
     effective_date: date,
     source: str,
     season: Optional[str] = None,
+    effective_from: Optional[date] = None,
+    effective_to: Optional[date] = None,
 ) -> str:
     parts = [crop, cost_category, unit, district, effective_date.isoformat(), source]
     if season:
         parts.append(season)
+    if effective_to or (effective_from and effective_from != effective_date):
+        parts.extend([(effective_from or effective_date).isoformat(), effective_to.isoformat() if effective_to else ""])
     return _sha256_key(*parts)
 
 

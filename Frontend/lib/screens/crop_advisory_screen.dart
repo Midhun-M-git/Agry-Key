@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../services/soil_service.dart';
 import '../core/app_state.dart';
 import '../l10n/app_localizations.dart';
 import '../models/decision_plan.dart';
@@ -592,6 +593,8 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     final alts = (_autoRecommendResult?['recommended_alternatives'] as List<dynamic>?) ?? const [];
     final staleWarnings = (_autoRecommendResult?['stale_warnings'] as List<dynamic>?) ?? const [];
     final dataStatus = _autoRecommendResult?['data_collection_status'] as Map<String, dynamic>?;
+    final history = dataStatus?['district_yield_history'];
+    final intensity = dataStatus?['district_cropping_intensity'];
     final lastUpdated = _autoRecommendResult?['last_updated_at']?.toString();
     final geoStatus = _autoRecommendResult?['geo_resolution_status']?.toString();
     final geoCandidates = (_autoRecommendResult?['geo_candidates'] as List<dynamic>?) ?? const [];
@@ -638,11 +641,32 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 runSpacing: 6,
                 children: [
                   Chip(label: Text('Weather: ${(dataStatus['weather']?['data_quality'] ?? 'N/A')}')),
-                  Chip(label: Text('Soil: ${(dataStatus['soil']?['provenance'] ?? 'N/A')}')),
+                  Chip(label: Text('Soil: ${dataStatus['soil']?['data_quality'] ?? 'Unavailable'}')),
                   Chip(label: Text('Market: ${(dataStatus['market']?['data_quality'] ?? 'N/A')}')),
                 ],
               ),
             ],
+            if (history is Map && history.isNotEmpty)
+              ExpansionTile(
+                title: const Text('Historical district yields'),
+                subtitle: const Text('Kerala DES EARAS, all seasons combined'),
+                children: [
+                  for (final entry in history.entries)
+                    if (entry.value is Map && entry.value['value'] is num && entry.value['unit'] == 't/ha')
+                      ListTile(
+                        title: Text(entry.key.toString()),
+                        subtitle: Text("${entry.value['region']} (${entry.value['applicable_season']})"),
+                        trailing: Text("${entry.value['value']} t/ha"),
+                      ),
+                ],
+              ),
+            if (intensity is Map && intensity['value'] is num && intensity['unit'] == '%')
+              Text("District cropping intensity in ${intensity['region']} "
+                  "(${intensity['applicable_season']}) was ${intensity['value']}% (Kerala DES)."),
+            if (dataStatus?['soil']?['source_classification'] == 'SOILGRIDS_SPATIAL_ESTIMATE' ||
+                dataStatus?['soil']?['provenance'] == 'SOILGRIDS_SPATIAL_ESTIMATE' ||
+                dataStatus?['telemetry']?['soilgrids']?['ph_level'] != null)
+              const Text('ESTIMATED - 250 m grid. $soilGridsCredit'),
             if (_autoRecommendResult != null) ...[
               const SizedBox(height: 6),
               Text(

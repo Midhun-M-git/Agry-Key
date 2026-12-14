@@ -104,7 +104,7 @@ def _seed_market_rows(db, *, commodity, district, prices, price_unit="quintal", 
                 min_price=Decimal(str(max(1.0, modal_p - 200.0))),
                 max_price=Decimal(str(modal_p + 200.0)),
                 price_unit=price_unit,
-                official_source="Synthetic Fixture Source",
+                official_source="AGMARKNET Test Fixture",
                 source_id=f"remfixture:{uid}",
                 data_quality="HISTORICAL",
                 validation_status="VALID",
@@ -665,7 +665,13 @@ def test_scenario_costs_scale_freight_with_yield():
         # Remove transportation from farmer costs so freight is computed in
         # the selling phase (double-count protection still applies).
         kw["farmer_costs"] = [c for c in kw["farmer_costs"] if c["category"] != "transportation"]
+        from app.models.economics import FuelPriceIndex
+        db.add(FuelPriceIndex(state="Kerala", district=dist, diesel_rate_per_liter=95.0,
+                              petrol_rate_per_liter=105.0, effective_date=date.today(),
+                              official_source="PPAC Test Fixture"))
+        db.flush()
         kw["mandi_distance_km"] = 30.0
+        kw.update(vehicle_capacity_tonnes=1.0, vehicle_efficiency_km_per_litre=8.0)
         res = financial_decision_service.evaluate_crop_financials(
             crop_name="Banana", **kw,
         )

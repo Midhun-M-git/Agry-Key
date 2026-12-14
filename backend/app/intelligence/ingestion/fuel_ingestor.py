@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from app.intelligence.constants import DataQuality
+from app.intelligence.processing.evidence import today_ist
 from app.intelligence.ingestion.base_ingestor import (
     BaseSourceAdapter,
     SourceAdapterMetadata,
@@ -296,17 +297,18 @@ class FuelIngestor:
             row = (
                 db.query(FuelPriceIndex)
                 .filter(
+                    FuelPriceIndex.effective_date <= today_ist(),
                     FuelPriceIndex.district.ilike(norm_dist),
                     FuelPriceIndex.state.ilike(norm_state),
                 )
                 .order_by(FuelPriceIndex.effective_date.desc(), FuelPriceIndex.updated_at.desc())
                 .first()
             )
-            if row is not None:
-                return row
+            # A different district cannot supply a local freight rate.
+            return row
         return (
             db.query(FuelPriceIndex)
-            .filter(FuelPriceIndex.state.ilike(norm_state))
+            .filter(FuelPriceIndex.state.ilike(norm_state), FuelPriceIndex.effective_date <= today_ist())
             .order_by(FuelPriceIndex.effective_date.desc(), FuelPriceIndex.updated_at.desc())
             .first()
         )

@@ -51,7 +51,8 @@ Documents all authorized agricultural market, meteorological, soil, and cultivat
 ## 5. Cultivation Cost Sources
 
 - **Tables:** `cultivation_cost_records` (append-only historical cost records) & `crop_costs` (per-acre benchmark CSV loader).
-- **Sources:** Kerala Department of Agriculture Cost of Cultivation reports, mFMS statutory fertilizer MRPs (`fert.gov.in`), PPAC retail fuel RSP (`ppac.gov.in`), State Labour Dept / MGNREGA wage notifications, SERC agricultural electricity tariffs, and verified farmer-entered expenses.
+- The [Kerala cost input guide](KERALA_COST_INPUT_SOURCES.md) covers dated labour notifications, electricity classifications, fertilizer, diesel, water, rent, credit and insurance. Historical MGNREGA and current VB–G RAM G scheme wages are separate from negotiated agricultural labour costs.
+- Cost windows include both `effective_from` and `effective_to`. For legacy observations, `effective_date` supplies the start.
 - **Honesty Policy:** Hardcoded Python lists in legacy scripts are not labeled `LIVE` unless dynamically parsed from official feeds. Missing costs remain `UNAVAILABLE`.
 
 ---

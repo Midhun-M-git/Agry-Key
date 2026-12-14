@@ -2,6 +2,10 @@
 
 from datetime import date, datetime, timezone
 import logging
+import json
+from pathlib import Path
+
+from app.intelligence.decision.models import MissingDataStatus, ProvenanceObservation
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -11,6 +15,8 @@ from app.intelligence.constants import DataQuality
 from types import SimpleNamespace
 from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
 from app.models.user import FarmerProfile
+from app.models.economics import DistrictCropProduction
+from app.intelligence.processing.evidence import today_ist
 from app.routers.onboarding import get_authorized_farmer_profile
 from app.schemas.decision import (
     AutoAlternativeCropItem,
@@ -36,6 +42,44 @@ from app.services.farm_telemetry import collect_telemetry
 from app.services.location_intelligence_service import resolve_location_agricultural_context
 
 logger = logging.getLogger(__name__)
+_INTENSITY = json.loads((Path(__file__).parents[1] / "data" / "kerala_district_intensity.json").read_text(encoding="utf8"))
+
+
+def district_yield_history(db, state, district):
+    if not state or not district or state.casefold() != "kerala":
+        return {}
+    model = DistrictCropProduction
+    rows = db.query(model.crop_name, model.agricultural_year, model.reported_yield_t_ha,
+                    model.official_source, model.source_record_id).filter(
+        model.state == "Kerala", model.district == district,
+        model.official_source == "Kerala DES EARAS https://www.ecostat.kerala.gov.in/dataset/28",
+        model.validation_status == "VALID", model.season == "ANNUAL",
+        model.publication_date <= today_ist(), model.reported_yield_t_ha.isnot(None),
+    ).order_by(model.agricultural_year.desc())
+    history = {}
+    for crop, year, value, source, key in rows:
+        if crop not in history:
+            history[crop] = ProvenanceObservation[float](
+                value=value, unit="t/ha", source=source, source_id=key, region=district,
+                applicable_season=year, data_quality=DataQuality.HISTORICAL,
+                missing_status=MissingDataStatus.AVAILABLE,
+                notes="District annual productivity across seasons.",
+            ).model_dump(mode="json")
+    return history
+
+
+def district_intensity(state, district):
+    if not state or state.casefold() != "kerala" or not district:
+        return None
+    value = _INTENSITY["percent"].get(district.strip().casefold())
+    if value is None:
+        return None
+    return ProvenanceObservation[float](
+        value=value, unit="%", region=district, applicable_season=_INTENSITY["year"],
+        source=_INTENSITY["source"], source_id="KERALA_DES_80",
+        data_quality=DataQuality.HISTORICAL, missing_status=MissingDataStatus.AVAILABLE,
+        notes="District gross cropped area divided by net cropped area, expressed as a percentage.",
+    ).model_dump(mode="json")
 
 router = APIRouter(prefix="/decision", tags=["Decision Planning"])
 
@@ -167,7 +211,10 @@ async def auto_recommend_crops_endpoint(
     telemetry = await collect_telemetry(
         resolved_loc.get("latitude"), resolved_loc.get("longitude"), eff_state, eff_district,
         loc_ctx["fuel"] if loc_ctx["fuel"].get("official") else None,
+        current_market=loc_ctx["market"].get("current_agmarknet", ()),
     )
+    evidence["district_yield_history"] = district_yield_history(db, eff_state, eff_district)
+    evidence["district_cropping_intensity"] = district_intensity(eff_state, eff_district)
     evidence["telemetry"] = telemetry
     evidence["fuel"] = telemetry["fuel"] or loc_ctx["fuel"]
     missing = list(telemetry["missing"])
@@ -181,6 +228,7 @@ async def auto_recommend_crops_endpoint(
         missing.append("plot_selection")
     if missing:
         evidence["missing_evidence"] = missing
+        evidence["recommendation_status"] = "EVIDENCE_INSUFFICIENT"
         return AutoDecisionResponse(
             location_context=resolved_loc, geo_resolution_status=geo_status,
             geo_candidates=geo_candidates, data_collection_status=evidence,
@@ -198,7 +246,7 @@ async def auto_recommend_crops_endpoint(
     soil_input = SoilObservationInput(
         soil_ph=telemetry["soilgrids"]["ph_level"],
         organic_carbon_pct=telemetry["soilgrids"]["organic_carbon_percent"],
-        soil_type=telemetry["soilgrids"].get("soil_texture"), source="ISRIC SoilGrids 0–5 cm",
+        soil_type=telemetry["soilgrids"].get("soil_texture"), source="ISRIC SoilGrids 0â€“5 cm",
         data_quality=DataQuality.ESTIMATED,
     )
     if soil_ctx.get("status") == "AVAILABLE" and soil_ctx.get("source_classification") == "FARMER_LABORATORY":
@@ -237,14 +285,11 @@ async def auto_recommend_crops_endpoint(
         )
 
     weather_ctx = loc_ctx["weather"]
-    climate_input = None
-    if weather_ctx.get("status") == "AVAILABLE":
-        climate_input = ClimateObservationInput(
-            temperature_c=telemetry["open_meteo"]["temperature_c"],
-            rainfall_mm=weather_ctx.get("rainfall_mm"),
-            humidity_pct=weather_ctx.get("humidity_pct"),
-            source=weather_ctx.get("source") or "Knowledge Base",
-        )
+    # The live point reading is independent of the district archive.
+    climate_input = ClimateObservationInput(
+        temperature_c=telemetry["open_meteo"]["temperature_c"],
+        source="Open-Meteo",
+    )
 
     plan_req = DecisionPlanRequest(
         state=eff_state,
@@ -261,7 +306,7 @@ async def auto_recommend_crops_endpoint(
         area_unit=eff_unit,
         season=telemetry["season"],
         soil_info=soil_input,
-        climate=ClimatePlanInput(current_weather=climate_input) if climate_input is not None else None,
+        climate=ClimatePlanInput(current_weather=climate_input),
         water=WaterPlanInput(irrigation_available=request.irrigation_available),
         budget=(
             BudgetPlanInput(
@@ -429,6 +474,8 @@ async def auto_recommend_crops_endpoint(
                 "geographic_resolution": loc_ctx["market"]["geographic_resolution"],
                 "last_updated_at": loc_ctx["market"]["last_updated_at"],
             },
+            "district_yield_history": evidence["district_yield_history"],
+            "district_cropping_intensity": evidence["district_cropping_intensity"],
             "telemetry": telemetry,
             "missing_evidence": telemetry["missing"],
             "advisory_gaps": evidence.get("advisory_gaps", []),

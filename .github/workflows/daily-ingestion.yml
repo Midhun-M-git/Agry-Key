@@ -50,9 +50,15 @@ jobs:
           ENVIRONMENT: production
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          CORS_ORIGINS: ${{ vars.CORS_ORIGINS || 'https://agry-key.onrender.com' }}
+          OTP_PROVIDER: twilio
+          TWILIO_VERIFY_SERVICE_SID: ${{ secrets.TWILIO_VERIFY_SERVICE_SID }}
+          INGEST_MODE: ${{ inputs.mode }}
+          DISTRICTS: ${{ inputs.districts }}
+          DAYS_BACK: ${{ inputs.days_back }}
           DATA_GOV_IN_API_KEY: ${{ secrets.DATA_GOV_IN_API_KEY }}
         run: |
           python scripts/run_daily_ingestion.py \
-            --mode "${{ github.event.inputs.mode }}" \
-            --districts "${{ github.event.inputs.districts }}" \
-            --days-back "${{ github.event.inputs.days_back }}"
+            --mode "$INGEST_MODE" \
+            --districts "$DISTRICTS" \
+            --days-back "$DAYS_BACK"

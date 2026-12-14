@@ -9,8 +9,7 @@ final _singlePlayer = _readMemoryPolicy();
 Future<bool> _readMemoryPolicy() async {
   try {
     return await const MethodChannel('agrikey/media')
-            .invokeMethod<bool>('singlePlayer')
-            .timeout(const Duration(seconds: 1)) ??
+            .invokeMethod<bool>('singlePlayer') ??
         true;
   } catch (_) {
     return true;
@@ -30,6 +29,7 @@ mixin VisibleVideo<T extends StatefulWidget> on State<T>
   bool _current = false;
   bool _foreground = true;
   int _generation = 0;
+  Future<void> _controllerTransition = Future<void>.value();
   VideoPlayerController? video;
 
   Widget stillFrame(String asset) => Image.asset(
@@ -115,12 +115,12 @@ mixin VisibleVideo<T extends StatefulWidget> on State<T>
       return;
     }
     _generation++;
-
-    final previous = video;
-    if (previous != null) {
-      setState(() => video = null);
-      previous.dispose();
-    }
+    _enqueueControllerTransition(() async {
+      final previous = video;
+      if (previous == null) return;
+      if (mounted) setState(() => video = null);
+      await previous.dispose();
+    });
   }
 
   Future<void> loadAsset(String asset) async {
@@ -131,31 +131,48 @@ mixin VisibleVideo<T extends StatefulWidget> on State<T>
 
   Future<void> _open(String asset) async {
     final generation = ++_generation;
-    final previous = video;
-    if (previous != null) {
-      setState(() => video = null);
-      await previous.dispose();
-    }
-    if (!mounted || generation != _generation) return;
-    final next = VideoPlayerController.asset(asset,
-        videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
-    try {
-      await next.initialize();
-      await next.setLooping(true);
-      await next.setVolume(0);
-      if (mounted && generation == _generation) await next.play();
-    } catch (_) {
-      await next.dispose();
-      if (_incomePlaying.value == _visibilityKey && generation == _generation) {
-        _incomePlaying.value = null;
+    await _enqueueControllerTransition(() async {
+      if (!mounted || generation != _generation || !_active) return;
+      final previous = video;
+      if (previous != null) {
+        setState(() => video = null);
+        await previous.dispose();
       }
-      return;
-    }
-    if (!mounted || generation != _generation) {
-      await next.dispose();
-      return;
-    }
-    setState(() => video = next);
+      if (!mounted || generation != _generation || !_active) return;
+      final next = VideoPlayerController.asset(asset,
+          videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
+      try {
+        await next.initialize();
+        if (!mounted || generation != _generation || !_active) {
+          await next.dispose();
+          return;
+        }
+        await next.setLooping(true);
+        await next.setVolume(0);
+        if (mounted && generation == _generation && _active) await next.play();
+      } catch (_) {
+        await next.dispose();
+        if (_incomePlaying.value == _visibilityKey &&
+            generation == _generation) {
+          _incomePlaying.value = null;
+        }
+        return;
+      }
+      if (!mounted || generation != _generation || !_active) {
+        await next.dispose();
+        return;
+      }
+      setState(() => video = next);
+    });
+  }
+
+  Future<void> _enqueueControllerTransition(
+      Future<void> Function() transition) {
+    final queued = _controllerTransition
+        .then((_) => transition())
+        .catchError((Object _) {});
+    _controllerTransition = queued;
+    return queued;
   }
 
   @override
@@ -169,7 +186,9 @@ mixin VisibleVideo<T extends StatefulWidget> on State<T>
       _incomePlaying.removeListener(_onPriorityChanged);
     }
     if (_enableMotion) WidgetsBinding.instance.removeObserver(this);
-    video?.dispose();
+    final currentVideo = video;
+    video = null;
+    currentVideo?.dispose();
 
     super.dispose();
   }
