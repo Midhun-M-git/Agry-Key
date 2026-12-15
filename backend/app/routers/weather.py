@@ -9,6 +9,7 @@ from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.processing.evidence import today_ist
 from app.models.climate import WeatherObservation
 from app.services.data_fetcher import data_fetcher_service
+from app.services.official_weather_alerts import fetch_official_weather_alerts
 
 router = APIRouter(prefix="/weather", tags=["Weather"])
 
@@ -38,6 +39,15 @@ def get_weather(
         "data_quality": DataQuality.LIVE.value if weather.get("is_live") else DataQuality.UNAVAILABLE.value,
         **weather,
     }
+
+
+@router.get("/alerts")
+async def get_official_alerts(
+    state: str = Query(default="Kerala", max_length=80, description="State name"),
+    district: str = Query(default="", max_length=80, description="District name"),
+):
+    """Return active official NDMA SACHET / IMD-SDMA CAP 1.2 weather alerts for the district."""
+    return await fetch_official_weather_alerts(state=state, district=district)
 
 
 @router.get("/history")

@@ -35,6 +35,7 @@ import '../services/voice_navigation_service.dart';
 import '../services/token_service.dart';
 import '../widgets/front_page_income_card.dart';
 import '../widgets/crop_video_backdrop.dart';
+import '../widgets/weather_alert_banner.dart';
 import '../widgets/weather_video_banner.dart';
 
 class DashboardScreen extends ConsumerStatefulWidget {
@@ -667,10 +668,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final loc = _weatherLocation ??
         "${AppState.activeFarm.district}, ${AppState.activeFarm.state}";
     final temp = "${weather.temperature.toStringAsFixed(1)}°C";
+    final weatherAlert = resolveHighestWeatherAlert(
+      _weatherData,
+      ml: l10n.isMalayalam,
+    );
     _read([
       l10n.dashboardVoiceGreeting(loc, temp),
       weatherCondition(weather.condition, l10n.isMalayalam),
-      if (_weatherAlertMessage() != null) _weatherAlertMessage()!,
+      if (weatherAlert != null) weatherAlert.spokenText,
       if (_activeHomeCrop != null) _activeHomeCrop!.cropNameLocal
     ].join('. '));
   }
@@ -770,41 +775,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
   }
 
-  String? _weatherAlertMessage() {
-    final weather = _weatherData;
-    if (weather == null) return null;
-    final ml = ref.read(localeProvider).languageCode == 'ml';
-    for (final day in weather.forecast) {
-      final rain = day.precipitationMm;
-      if (rain != null && rain >= 50) {
-        final mm = rain.toStringAsFixed(0);
-        return ml
-            ? 'കനത്ത മഴയ്ക്ക് സാധ്യതയുണ്ട് (${mm}mm). പാടത്ത് വെള്ളക്കെട്ട് ഒഴിവാക്കാൻ നീർച്ചാലുകൾ ഒരുക്കുക; സ്പ്രേയിംഗ് മാറ്റിവയ്ക്കുക.'
-            : 'Heavy rain expected (${mm}mm). Improve field drainage and postpone spraying.';
-      }
-      if (day.minTemp <= 0) {
-        final tMin = day.minTemp.toStringAsFixed(0);
-        return ml
-            ? 'അതിശൈത്യ സാധ്യത ($tMin°C). ലോലമായ വിളകൾക്ക് സംരക്ഷണം നൽകുക.'
-            : 'Frost risk expected ($tMin°C). Protect sensitive crops.';
-      }
-      if (day.maxTemp >= 35) {
-        final temp = day.maxTemp.toStringAsFixed(0);
-        return ml
-            ? 'ചൂട് കൂടാൻ സാധ്യതയുണ്ട് ($temp°C). ജലസേചനം ശ്രദ്ധിക്കുക; ഉച്ചസമയത്തെ കൃഷിപ്പണി ഒഴിവാക്കുക.'
-            : 'High temperature expected ($temp°C). Check irrigation and avoid field work during peak heat.';
-      }
-    }
-    final advisory = weather.agriculturalAdvisory?.trim();
-    if (advisory != null &&
-        RegExp(r'warning|alert|heat|heavy rain|flood|drought',
-                caseSensitive: false)
-            .hasMatch(advisory)) {
-      return advisory;
-    }
-    return null;
-  }
-
   String _formatSavedTimestamp(Object? raw) {
     if (raw == null) return '';
     final dt = raw is DateTime ? raw : DateTime.tryParse(raw.toString());
@@ -828,10 +798,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         .where((v) => v.isNotEmpty)
         .join(', ');
 
+    final activeAlert = resolveHighestWeatherAlert(_weatherData, ml: ml);
     final savedLocation =
         location.isEmpty ? AppState.userLocation.trim() : location;
     return Scaffold(
-      backgroundColor: const Color(0xFFF5FAF5),
+      backgroundColor: scaffoldTintForAlert(
+        activeAlert?.level ?? WeatherAlertLevel.none,
+      ),
       appBar: AppBar(
         elevation: 0,
         toolbarHeight: 56,
@@ -1133,114 +1106,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             if (savedLocation.isNotEmpty) Text(savedLocation),
                             Text(ml ? 'കാലാവസ്ഥ' : 'Retry weather')
                           ])),
-                    if (_weatherAlertMessage() != null) ...[
+                    if (activeAlert != null) ...[
                       const SizedBox(height: 12),
-                      Material(
-                        color: Colors.transparent,
-                        borderRadius: BorderRadius.circular(18),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(18),
-                          onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (_) => const AlertsScreen())),
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              gradient: const LinearGradient(
-                                colors: [Color(0xFFFFF4E0), Color(0xFFFFE9C7)],
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                              ),
-                              border: Border.all(
-                                  color: const Color(0xFFF59E0B), width: 1.4),
-                              borderRadius: BorderRadius.circular(18),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: const Color(0xFFD97706)
-                                      .withValues(alpha: 0.14),
-                                  blurRadius: 12,
-                                  offset: const Offset(0, 4),
-                                ),
-                              ],
-                            ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Container(
-                                  width: 38,
-                                  height: 38,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFD97706),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: const Icon(
-                                    Icons.warning_amber_rounded,
-                                    color: Colors.white,
-                                    size: 22,
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        ml
-                                            ? 'കാലാവസ്ഥാ മുന്നറിയിപ്പ്'
-                                            : 'WEATHER ALERT',
-                                        style: const TextStyle(
-                                          color: Color(0xFF9A3412),
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w800,
-                                          letterSpacing: 0.5,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        _weatherAlertMessage()!,
-                                        style: const TextStyle(
-                                          color: Color(0xFF5C2100),
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w700,
-                                          height: 1.4,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      tooltip: ml ? 'കേൾക്കുക' : 'Listen',
-                                      style: IconButton.styleFrom(
-                                        backgroundColor: Colors.white
-                                            .withValues(alpha: 0.7),
-                                      ),
-                                      icon: const Icon(
-                                        Icons.volume_up_rounded,
-                                        size: 18,
-                                        color: Color(0xFF9A3412),
-                                      ),
-                                      onPressed: () =>
-                                          _read(_weatherAlertMessage()!),
-                                    ),
-                                    const Icon(
-                                      Icons.chevron_right_rounded,
-                                      size: 20,
-                                      color: Color(0xFF9A3412),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
+                      WeatherAlertBanner(
+                        alert: activeAlert,
+                        ml: ml,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const AlertsScreen(),
                           ),
                         ),
+                        onListen: () => _read(activeAlert.spokenText),
                       ),
                     ],
                     const SizedBox(height: 16),

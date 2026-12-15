@@ -236,7 +236,7 @@ class DataFetcherService:
 
     @staticmethod
     def _build_weather_alerts(forecast: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-        """Build agricultural alerts from forecast thresholds."""
+        """Build IMD-aligned agricultural alerts from forecast thresholds."""
         alerts = []
         for day in forecast:
             t_min = day.get("temperature_min_c")
@@ -246,24 +246,57 @@ class DataFetcherService:
                 alerts.append(
                     {
                         "type": "frost",
+                        "level": "ORANGE",
                         "severity": "high",
                         "date": day["date"],
                         "message": "Frost risk: protect sensitive crops and irrigation lines.",
                     }
                 )
-            if precip is not None and precip >= 50:
+            if precip is not None and precip >= 204.5:
+                alerts.append(
+                    {
+                        "type": "extremely_heavy_rain",
+                        "level": "RED",
+                        "severity": "extreme",
+                        "date": day["date"],
+                        "message": "Red Alert — extremely heavy rain (>= 204.5 mm): take immediate action, secure fields and livestock, avoid flooded areas.",
+                    }
+                )
+            elif precip is not None and precip >= 115.6:
+                alerts.append(
+                    {
+                        "type": "very_heavy_rain",
+                        "level": "ORANGE",
+                        "severity": "high",
+                        "date": day["date"],
+                        "message": "Orange Alert — very heavy rain (115.6–204.4 mm): clear drainage, delay spraying, protect harvested stock.",
+                    }
+                )
+            elif precip is not None and precip >= 50:
                 alerts.append(
                     {
                         "type": "heavy_rain",
-                        "severity": "high",
+                        "level": "YELLOW",
+                        "severity": "moderate",
                         "date": day["date"],
                         "message": "Heavy rain expected: improve field drainage and postpone spraying.",
                     }
                 )
-            if t_max is not None and t_max >= 35:
+            if t_max is not None and t_max >= 40:
+                alerts.append(
+                    {
+                        "type": "heat_stroke",
+                        "level": "HEAT_STROKE",
+                        "severity": "extreme",
+                        "date": day["date"],
+                        "message": "Heat Wave / Heat Stroke Risk (>= 40°C): avoid outdoor work 11 AM–3 PM, hydrate frequently, protect livestock and young crops.",
+                    }
+                )
+            elif t_max is not None and t_max >= 35:
                 alerts.append(
                     {
                         "type": "heat_stress",
+                        "level": "YELLOW",
                         "severity": "high",
                         "date": day["date"],
                         "message": "Heat stress risk: irrigate early and monitor livestock and crops.",

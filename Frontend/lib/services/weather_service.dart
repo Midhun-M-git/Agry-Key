@@ -21,6 +21,14 @@ class WeatherService {
     final effectiveDistrict = isFarm ? farm.district : '';
     final effectiveState = isFarm ? farm.state : '';
 
+    // Kick off official NDMA SACHET / IMD-SDMA CAP alert lookup in parallel (never blocks weather).
+    final officialAlertsFuture = effectiveDistrict.isNotEmpty
+        ? fetchOfficialAlerts(
+            state: effectiveState.isNotEmpty ? effectiveState : 'Kerala',
+            district: effectiveDistrict,
+          )
+        : Future.value(const <WeatherAlert>[]);
+
     // 1. Try Backend Proxy
     try {
       final uri = Uri.parse(
@@ -98,6 +106,7 @@ class WeatherService {
               topsoilMoistureM3M3:
                   (current['soil_moisture_0_to_1cm_m3_m3'] as num?)?.toDouble(),
               forecast: forecastList,
+              officialAlerts: await officialAlertsFuture,
               agriculturalAdvisory: alertMsg,
               updatedAt: DateTime.now(),
             );
@@ -209,6 +218,7 @@ class WeatherService {
               rainfallMm: rainVal,
               topsoilMoistureM3M3: topsoilMoisture,
               forecast: forecastList,
+              officialAlerts: await officialAlertsFuture,
               updatedAt: DateTime.now(),
             );
 
@@ -223,6 +233,34 @@ class WeatherService {
 
     // Strict Fail-Closed: Return null when weather data is unavailable.
     return null;
+  }
+
+  /// Fetches active official NDMA SACHET / IMD-SDMA CAP 1.2 alerts via backend.
+  /// Strictly fails closed: returns an empty list on error or unavailability.
+  static Future<List<WeatherAlert>> fetchOfficialAlerts({
+    required String state,
+    required String district,
+  }) async {
+    try {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/weather/alerts')
+          .replace(queryParameters: {
+        'state': state.trim().isNotEmpty ? state.trim() : 'Kerala',
+        'district': district.trim(),
+      });
+      final response = await http.get(uri).timeout(const Duration(seconds: 4));
+      if (response.statusCode != 200) return const [];
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (data['status'] != 'available') return const [];
+      final raw = data['alerts'] as List<dynamic>? ?? const [];
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(WeatherAlert.fromJson)
+          .where((a) => a.level != WeatherAlertLevel.none)
+          .toList();
+    } catch (e) {
+      debugPrint('[WeatherService] Official CAP alerts error: $e');
+      return const [];
+    }
   }
 
   static String _mapWeatherCode(int code) {
