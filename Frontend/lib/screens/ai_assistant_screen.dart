@@ -438,7 +438,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                     : const Color(0xFFDCE9DF),
               ),
             ),
-            child: SwitchListTile(
+            child: Material(
+              type: MaterialType.transparency,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: SwitchListTile(
               dense: true,
               activeTrackColor: const Color(0xFF1B5E20),
               secondary: Container(
@@ -489,6 +493,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 });
                 startListening();
               },
+            ),
             ),
           ),
           // Quick action chips

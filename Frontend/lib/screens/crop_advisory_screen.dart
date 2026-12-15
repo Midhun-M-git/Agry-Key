@@ -693,19 +693,23 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
           ),
         ],
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF12251D), Color(0xFF1E4D36)],
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(20),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF12251D), Color(0xFF1E4D36)],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),
@@ -1189,6 +1193,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             ],
           ],
         ),
+        ),
       ),
     );
   }
@@ -1246,17 +1251,21 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
           ),
         ],
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFE8F5E9),
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(20),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE8F5E9),
                     borderRadius: BorderRadius.circular(11),
                   ),
                   child: const Icon(Icons.verified_user_rounded, color: Color(0xFF1B5E20), size: 19),
@@ -1381,6 +1390,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 ),
               ),
           ],
+        ),
         ),
       ),
     );

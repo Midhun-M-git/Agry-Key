@@ -1083,7 +1083,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                           ].join(" · "),
                                           style: const TextStyle(
                                               color: Colors.white70,
-                                              fontSize: 12))
+                                              fontSize: 12)),
+                                      if (_weatherData!.feelsLike != null ||
+                                          _weatherData!.updatedAt != null)
+                                        Text(
+                                          [
+                                            if (_weatherData!.feelsLike != null)
+                                              '${ml ? "അനുഭവപ്പെടുന്നത്" : "Feels like"} ${_weatherData!.feelsLike!.round()}°C',
+                                            if (_weatherData!.updatedAt != null)
+                                              '${_weatherCached ? (ml ? "സൂക്ഷിച്ച വിവരം" : "Saved") : (ml ? "പുതുക്കിയത്" : "Updated")} ${_formatSavedTimestamp(_weatherData!.updatedAt!)}',
+                                            'Open-Meteo',
+                                          ].join(" · "),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              color: Colors.white60,
+                                              fontSize: 10.5),
+                                        ),
                                     ])),
                                 Container(
                                     width: 64,
