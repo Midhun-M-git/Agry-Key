@@ -4,7 +4,7 @@ description: "AI Powered Smart Agricultural Companion"
 
 publish_to: 'none'
 
-version: 2.0.0+200
+version: 2.0.0-beta+200
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

@@ -6,10 +6,10 @@ class ApiConfig {
     defaultValue: 'https://agry-key.onrender.com',
   );
 
-  /// App Version injected at build time, e.g. v1.0.9
+  /// App Version injected at build time, e.g. v2.0.0-beta.128
   static const String appVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: 'v2.0.0',
+    defaultValue: 'v2.0.0-beta',
   );
 
   /// Distribution channel: 'github' (default, standalone APK with in-app updater)

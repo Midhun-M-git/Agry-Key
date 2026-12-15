@@ -167,8 +167,10 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "Building APK pointing to backend: $BACKEND_URL with version v2.0.0 (Flavor: github)"
-          flutter build apk --release --flavor github --android-skip-build-dependency-validation --build-name="2.0.0" --build-number="${{ github.run_number }}" --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=APP_VERSION="v2.0.0" --dart-define=DISTRIBUTION=github
+          APP_VER="v2.0.0-beta.${{ github.run_number }}"
+          BUILD_NAME="2.0.0-beta.${{ github.run_number }}"
+          echo "Building APK pointing to backend: $BACKEND_URL with version $APP_VER (Flavor: github)"
+          flutter build apk --release --flavor github --android-skip-build-dependency-validation --build-name="$BUILD_NAME" --build-number="${{ github.run_number }}" --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=APP_VERSION="$APP_VER" --dart-define=DISTRIBUTION=github
 
       - name: Verify APK Generated
         if: github.event_name != 'pull_request'
@@ -181,7 +183,7 @@ jobs:
           mkdir -p release-assets
           APK_PATH="Frontend/build/app/outputs/flutter-apk/app-github-release.apk"
           echo "Found compiled release APK at: $APK_PATH"
-          cp "$APK_PATH" release-assets/agrikey-v2.0.0.apk
+          cp "$APK_PATH" "release-assets/agrikey-v2.0.0-beta.${{ github.run_number }}.apk"
           cp "$APK_PATH" release-assets/agrikey-latest.apk
           cp "$APK_PATH" release-assets/app-release.apk
 
@@ -208,21 +210,22 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           files: release-assets/*.apk
-          name: AgriKey Release v2.0.0
-          tag_name: v2.0.0
+          name: AgriKey 2.0.0 Beta (v2.0.0-beta.${{ github.run_number }})
+          tag_name: v2.0.0-beta.${{ github.run_number }}
           draft: false
+          # Must stay false so GitHub's /releases/latest endpoint exposes beta builds to the in-app updater.
           prerelease: false
           make_latest: true
           generate_release_notes: true
           body: |
-            ## 🌾 AgriKey Android Mobile App
+            ## 🌾 AgriKey Android Mobile App (2.0.0 Beta)
 
-            Agri-Key 2.0.0 APK built by GitHub Actions from commit `${{ github.sha }}`.
+            Agri-Key 2.0.0 Beta (`v2.0.0-beta.${{ github.run_number }}`) APK built by GitHub Actions from commit `${{ github.sha }}`.
 
             ### 📲 Direct APK Downloads:
-            - **[agrikey-latest.apk](https://github.com/${{ github.repository }}/releases/download/v2.0.0/agrikey-latest.apk)** *(Latest build)*
-            - **[agrikey-v2.0.0.apk](https://github.com/${{ github.repository }}/releases/download/v2.0.0/agrikey-v2.0.0.apk)** *(Versioned build)*
-            - **[app-release.apk](https://github.com/${{ github.repository }}/releases/download/v2.0.0/app-release.apk)** *(APK file)*
+            - **[agrikey-latest.apk](https://github.com/${{ github.repository }}/releases/download/v2.0.0-beta.${{ github.run_number }}/agrikey-latest.apk)** *(Latest build)*
+            - **[agrikey-v2.0.0-beta.${{ github.run_number }}.apk](https://github.com/${{ github.repository }}/releases/download/v2.0.0-beta.${{ github.run_number }}/agrikey-v2.0.0-beta.${{ github.run_number }}.apk)** *(Versioned build)*
+            - **[app-release.apk](https://github.com/${{ github.repository }}/releases/download/v2.0.0-beta.${{ github.run_number }}/app-release.apk)** *(APK file)*
 
             ---
             - **Cloud Backend:** `${{ inputs.backend_url || vars.BACKEND_URL || 'https://agry-key.onrender.com' }}`
