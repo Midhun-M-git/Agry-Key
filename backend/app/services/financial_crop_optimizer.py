@@ -94,11 +94,17 @@ class FinancialCropOptimizer:
                             .first()
                         )
 
-                        if cost and cost.expected_yield_quintals_per_acre > Decimal("0"):
-                            harvest_price = float(price_trend.modal_price) if price_trend else 0.0
-                            price_source = price_trend.official_source if price_trend else None
-                            price_source_id = price_trend.source_id if price_trend else None
-                            price_as_of = price_trend.fetched_at.isoformat() if price_trend else None
+                        if (
+                            cost
+                            and cost.expected_yield_quintals_per_acre > Decimal("0")
+                            and price_trend is not None
+                            and price_trend.modal_price is not None
+                            and Decimal(str(price_trend.modal_price)) > Decimal("0")
+                        ):
+                            harvest_price = float(price_trend.modal_price)
+                            price_source = price_trend.official_source
+                            price_source_id = price_trend.source_id
+                            price_as_of = price_trend.fetched_at.isoformat() if price_trend.fetched_at else None
 
                             loaded_candidates.append({
                                 "crop_id": s.crop_name.lower().replace(" ", "_"),
@@ -120,7 +126,7 @@ class FinancialCropOptimizer:
                                 "harvest_price_source_label": price_source,
                                 "harvest_price_source_id": price_source_id,
                                 "harvest_price_as_of": price_as_of,
-                                "duration_days": 90,
+                                "duration_days": None,
                                 "min_ph": float(s.min_ph) if s.min_ph is not None else None,
                                 "max_ph": float(s.max_ph) if s.max_ph is not None else None,
                                 "suitability_source": s.source_reference or "Agro-climatic Suitability Model",
@@ -272,7 +278,7 @@ class FinancialCropOptimizer:
                 "crop_id": crop.get("crop_id", name.lower().replace(" ", "_")),
                 "name": name,
                 "strategy_type": crop.get("strategy_type", "USER_INPUT"),
-                "duration_days": crop.get("duration_days", 90),
+                "duration_days": crop.get("duration_days"),
                 "expected_yield_quintals": float(expected_yield),
                 "harvest_price_per_quintal": float(harvest_price),
                 "total_input_cost": float(total_input_cost),

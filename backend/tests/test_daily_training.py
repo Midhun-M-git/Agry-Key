@@ -249,3 +249,47 @@ def test_review_ids_and_validated_selection_prioritize_lowest_rmse(database):
     )
     assert fc["status"] == "available"
     assert fc["model_version"] == best_model.model_version
+
+
+def test_combined_agmarknet_csv_skips_season_reports_and_normalizes_keralam_aliases(database, tmp_path, monkeypatch):
+    import json
+    import sys
+    from app.intelligence.ingestion.market_ingestor import market_ingestor
+    from app.models.economics import MarketPriceRawRecord
+    from app.models.ingestion import DataQualityReport, IngestionRun
+    from scripts import run_daily_ingestion
+
+    DataQualityReport.__table__.create(database.get_bind(), checkfirst=True)
+    IngestionRun.__table__.create(database.get_bind(), checkfirst=True)
+    MarketPriceRawRecord.__table__.create(database.get_bind(), checkfirst=True)
+
+    csv_file = tmp_path / "combined_crop_data.csv"
+    csv_file.write_text(
+        "Record_Type,Report_Year,Commodity_Group,Commodity,MSP_Rs_per_Quintal,Kharif_Price_Rs_per_Quintal,"
+        "Kharif_Arrival_MT,Rabi_Price_Rs_per_Quintal,Rabi_Arrival_MT,State,District,Market,Variety,Grade,"
+        "Arrival_Date,Min_Price,Max_Price,Modal_Price\n"
+        "Season Report,2026-27,Cereals,Paddy(Common),2441,2900.35,11527548.49,,,,,,,,,,,\n"
+        "Daily Mandi Price,,,Cluster beans,,,,,,Keralam,Palakad,Palakkad Market,Local,FAQ,15/12/2026,4000,4500,4200\n"
+        "Daily Mandi Price,,,Banana,,,,,,Keralam,Thirssur,Thrissur APMC,Nendran,FAQ,15/12/2026,5000,5600,5300\n",
+        encoding="utf-8",
+    )
+
+    run = market_ingestor.ingest_historical_csv(database, str(csv_file))
+    assert run.status == "SUCCESS"
+    assert run.records_inserted == 2
+    assert run.records_rejected == 0
+    assert json.loads(run.details_json)["skipped_summary_rows"] == 1
+
+    rows = database.query(MarketPriceTrend).order_by(MarketPriceTrend.district).all()
+    assert [(r.state, r.district, r.commodity_name, r.observation_date.isoformat(), r.data_quality, r.is_live) for r in rows] == [
+        ("Kerala", "Palakkad", "Cluster beans", "2026-12-15", "HISTORICAL", False),
+        ("Kerala", "Thrissur", "Banana", "2026-12-15", "HISTORICAL", False),
+    ]
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run_daily_ingestion.py", "--mode", "daily", "--dry-run", "--market-csv", str(csv_file)],
+    )
+    assert run_daily_ingestion.main() == 0
+    assert run_daily_ingestion.settings.MARKET_HISTORY_CSV_PATH == str(csv_file)

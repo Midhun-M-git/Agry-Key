@@ -93,29 +93,68 @@ class _BuyerAIAssistantScreenState extends ConsumerState<BuyerAIAssistantScreen>
   }
 
   Widget chatBubble({required bool isUser, required String text}) {
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 5),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
-        decoration: BoxDecoration(
-          color: isUser ? Colors.green : Colors.white,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(16),
-            topRight: const Radius.circular(16),
-            bottomLeft: Radius.circular(isUser ? 16 : 4),
-            bottomRight: Radius.circular(isUser ? 4 : 16),
+    final bubble = Container(
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.of(context).size.width * (isUser ? 0.78 : 0.76),
+      ),
+      decoration: BoxDecoration(
+        gradient: isUser
+            ? const LinearGradient(
+                colors: [Color(0xFF142A20), Color(0xFF1E5638)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              )
+            : null,
+        color: isUser ? null : Colors.white,
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(18),
+          topRight: const Radius.circular(18),
+          bottomLeft: Radius.circular(isUser ? 18 : 6),
+          bottomRight: Radius.circular(isUser ? 6 : 18),
+        ),
+        border: isUser ? null : Border.all(color: const Color(0xFFD7E8DC)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isUser ? 0.10 : 0.04),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
           ),
-          border: isUser ? null : Border.all(color: Colors.green.shade200),
-          boxShadow: [
-            BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 4, offset: const Offset(0, 2)),
-          ],
+        ],
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: isUser ? Colors.white : const Color(0xFF15291E),
+          fontSize: 14.5,
+          height: 1.45,
         ),
-        child: Text(
-          text,
-          style: TextStyle(color: isUser ? Colors.white : Colors.black87, fontSize: 14, height: 1.4),
-        ),
+      ),
+    );
+
+    if (isUser) {
+      return Align(alignment: Alignment.centerRight, child: bubble);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Container(
+            width: 30,
+            height: 30,
+            margin: const EdgeInsets.only(right: 8, bottom: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFF12251D),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.storefront_rounded,
+                size: 16, color: Color(0xFFFFC107)),
+          ),
+          Flexible(child: bubble),
+        ],
       ),
     );
   }
@@ -125,62 +164,114 @@ class _BuyerAIAssistantScreenState extends ConsumerState<BuyerAIAssistantScreen>
     AppState.watchAll(ref);
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF5FAF5),
+      backgroundColor: const Color(0xFFF4F9F5),
       appBar: AppBar(
-        backgroundColor: Colors.green,
-        title: Text(
-          L10n.get('AI Assistant', 'AI സഹായി', 'AI सहायक', 'AI உதவியாளர்'),
-          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        backgroundColor: const Color(0xFF12251D),
+        foregroundColor: Colors.white,
+        elevation: 0,
+        title: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFC107),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.storefront_rounded,
+                  size: 18, color: Color(0xFF12251D)),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              L10n.get('AI Assistant', 'AI സഹായി', 'AI सहायक', 'AI உதவியாளர்'),
+              style: const TextStyle(
+                  color: Colors.white, fontSize: 16.5, fontWeight: FontWeight.w800),
+            ),
+          ],
         ),
       ),
       body: Column(
         children: [
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            color: Colors.green.shade50,
-            child: Text(
-              L10n.get(
-                'Ask about crops, prices, sourcing, or farming.',
-                'വിളകൾ, വിലകൾ, ഉറവിടം എന്നിവ ചോദിക്കൂ.',
-                'फसल, मूल्य, सोर्सिंग के बारे में पूछें।',
-                'பயிர்கள், விலைகள், ஆதாரம் பற்றி கேளுங்கள்.',
-              ),
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontWeight: FontWeight.w500),
+            margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFDCE9DF)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.auto_awesome,
+                    size: 17, color: Color(0xFF1B5E20)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    L10n.get(
+                      'Ask about crops, prices, sourcing, or farming.',
+                      'വിളകൾ, വിലകൾ, ഉറവിടം എന്നിവ ചോദിക്കൂ.',
+                      'फसल, मूल्य, सोर्सिंग के बारे में पूछें।',
+                      'பயிர்கள், விலைகள், ஆதாரம் பற்றி கேளுங்கள்.',
+                    ),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: Color(0xFF203A2D),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
 
           Expanded(
             child: ListView.builder(
               controller: _scrollController,
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
               itemCount: messages.length + (_isLoading ? 1 : 0),
               itemBuilder: (context, index) {
                 if (_isLoading && index == messages.length) {
-                  return Align(
-                    alignment: Alignment.centerLeft,
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(vertical: 5),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: Colors.green.shade200),
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Container(
+                        width: 30,
+                        height: 30,
+                        margin: const EdgeInsets.only(right: 8, bottom: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF12251D),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(Icons.storefront_rounded,
+                            size: 16, color: Color(0xFFFFC107)),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.green.shade700),
-                          ),
-                          const SizedBox(width: 8),
-                          Text('Thinking...', style: TextStyle(color: Colors.grey.shade600, fontSize: 13)),
-                        ],
+                      Container(
+                        margin: const EdgeInsets.symmetric(vertical: 5),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0xFFD7E8DC)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2, color: Color(0xFF1B5E20)),
+                            ),
+                            const SizedBox(width: 10),
+                            Text('Thinking...',
+                                style: TextStyle(
+                                    color: Colors.grey.shade700, fontSize: 13.5)),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
                   );
                 }
                 final msg = messages[index];
@@ -190,8 +281,18 @@ class _BuyerAIAssistantScreenState extends ConsumerState<BuyerAIAssistantScreen>
           ),
 
           Container(
-            padding: const EdgeInsets.all(10),
-            color: Colors.white,
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              border: const Border(top: BorderSide(color: Color(0xFFE0EDE4))),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 10,
+                  offset: const Offset(0, -3),
+                ),
+              ],
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -207,7 +308,7 @@ class _BuyerAIAssistantScreenState extends ConsumerState<BuyerAIAssistantScreen>
                 ),
                 const SizedBox(width: 10),
                 CircleAvatar(
-                  backgroundColor: Colors.green,
+                  backgroundColor: const Color(0xFF12251D),
                   child: IconButton(
                     onPressed: _isLoading ? null : sendMessage,
                     icon: const Icon(Icons.send, color: Colors.white),

@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.intelligence.constants import DataQuality, ValidationStatus
+from app.intelligence.processing.evidence import today_ist
 from app.models.climate import WeatherObservation
 from app.services.data_fetcher import data_fetcher_service
 
@@ -51,6 +52,9 @@ def get_weather_history(
         .filter(
             WeatherObservation.district.ilike(district.strip()),
             WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+            WeatherObservation.observation_type == "HISTORICAL_DAILY",
+            WeatherObservation.data_quality == DataQuality.HISTORICAL.value,
+            WeatherObservation.observation_date <= today_ist(),
         )
         .order_by(WeatherObservation.observation_date.desc())
         .limit(limit)

@@ -7,10 +7,15 @@ import '../screens/alerts_screen.dart';
 import '../screens/ai_assistant_screen.dart';
 import '../screens/community_screen.dart';
 import '../screens/crop_advisory_screen.dart';
-import 'planting_cycle.dart';
+import '../screens/farm_map_measurement_screen.dart';
+import '../screens/farmer_orders_screen.dart';
+import '../screens/farmer_products_screen.dart';
 import '../screens/market_screen.dart';
+import '../screens/profile_screen.dart';
+import '../screens/profit_intelligence_screen.dart';
 import '../screens/schemes_screen.dart';
 import '../screens/weather_screen.dart';
+import 'planting_cycle.dart';
 import 'tts_service.dart';
 import 'cloud_speech.dart';
 import 'ai_service.dart';
@@ -33,6 +38,12 @@ enum VoiceCommand {
   openWeather,
   openAlerts,
   openCropPlanner,
+  openFarmMap,
+  openProfitPlanner,
+  openProducts,
+  openOrders,
+  openProfile,
+  openAssistant,
   goBack,
   readScreen,
   repeat,
@@ -238,8 +249,6 @@ class VoiceNavigationService {
         t.contains("crop income planner") ||
         t.contains("income planner") ||
         t.contains("crop planner") ||
-        t.contains("profit planner") ||
-        t.contains("planner") ||
         t.contains("വിള വരുമാന പ്ലാനർ") ||
         t.contains("വരുമാന പ്ലാനർ") ||
         t.contains("വിള പ്ലാനർ") ||
@@ -247,6 +256,48 @@ class VoiceNavigationService {
         t.contains("வருமானம்") ||
         t.contains("प्लानर")) {
       return VoiceCommand.openCropPlanner;
+    }
+
+    // 10a. Additional app screens (Farm Map, Profit, Products, Orders, Profile, Chat)
+    if (t.contains("farm map") ||
+        t.contains("open map") ||
+        t.contains("measure farm") ||
+        t.contains("measure land") ||
+        t.contains("plot map") ||
+        t.contains("മാപ്പ്") ||
+        t.contains("ഭൂമി അളക്കുക") ||
+        t.contains("കൃഷിയിടത്തിന്റെ മാപ്പ്")) {
+      return VoiceCommand.openFarmMap;
+    }
+    if (t.contains("profit planner") ||
+        t.contains("profit intelligence") ||
+        t.contains("open profit") ||
+        t.contains("ലാഭം കണക്കാക്കുക") ||
+        t.contains("ലാഭ പ്ലാനർ")) {
+      return VoiceCommand.openProfitPlanner;
+    }
+    if (t.contains("open products") ||
+        t.contains("my products") ||
+        t.contains("farm products") ||
+        t.contains("ഉൽപ്പന്നങ്ങൾ")) {
+      return VoiceCommand.openProducts;
+    }
+    if (t.contains("open orders") ||
+        t.contains("my orders") ||
+        t.contains("ഓർഡറുകൾ")) {
+      return VoiceCommand.openOrders;
+    }
+    if (t.contains("open profile") ||
+        t.contains("my profile") ||
+        t.contains("പ്രൊഫൈൽ")) {
+      return VoiceCommand.openProfile;
+    }
+    if (t.contains("open chat") ||
+        t.contains("open assistant") ||
+        t.contains("ai assistant") ||
+        t.contains("ai chat") ||
+        t.contains("ചാറ്റ് തുറക്കുക")) {
+      return VoiceCommand.openAssistant;
     }
 
     // 10b. Ask the AI advisor — questions and advisory requests in any supported language.
@@ -295,11 +346,12 @@ class VoiceNavigationService {
     return null;
   }
 
-  /// Begins listening for an allowlisted voice command.
+  /// Begins listening for an allowlisted voice command or friendly AI talk.
   static Future<void> startListening({
     required BuildContext context,
     WidgetRef? ref,
     String? currentScreenName,
+    bool stayInOverlay = false,
   }) async {
     // If speaking, stop speaking first
     if (_isSpeaking) {
@@ -332,7 +384,8 @@ class VoiceNavigationService {
           context: context,
           transcript: transcript,
           ref: ref,
-          currentScreenName: currentScreenName);
+          currentScreenName: currentScreenName,
+          stayInOverlay: stayInOverlay);
     }
 
     _fallback = () => finish('');
@@ -417,15 +470,19 @@ class VoiceNavigationService {
     required String transcript,
     WidgetRef? ref,
     String? currentScreenName,
+    bool stayInOverlay = false,
   }) async {
     await stopListening();
     stateNotifier.value = VoiceInteractionState.processing;
 
     final planting = declaredPlanting(transcript);
-    if(currentScreenName=='dashboard' && planting!=null) {
-      stateNotifier.value=VoiceInteractionState.idle;
-      plantingRequest.value=planting;
-      plantingRequest.value=null;
+    if (currentScreenName == 'dashboard' && planting != null) {
+      stateNotifier.value = VoiceInteractionState.idle;
+      plantingRequest.value = planting;
+      plantingRequest.value = null;
+      if (stayInOverlay && context.mounted && Navigator.canPop(context)) {
+        Navigator.pop(context);
+      }
       return;
     }
     final command = parseCommand(transcript) ?? VoiceCommand.askAdvisor;
@@ -436,6 +493,7 @@ class VoiceNavigationService {
       transcript: transcript,
       ref: ref,
       currentScreenName: currentScreenName,
+      stayInOverlay: stayInOverlay,
     );
   }
 
@@ -446,7 +504,19 @@ class VoiceNavigationService {
     String? transcript,
     WidgetRef? ref,
     String? currentScreenName,
+    bool stayInOverlay = false,
   }) async {
+    Future<void> openScreen(String ack, Widget screen) async {
+      await _speakResponse(ack);
+      if (context.mounted) {
+        if (stayInOverlay && Navigator.canPop(context)) {
+          Navigator.pop(context);
+        }
+        Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+      }
+      stateNotifier.value = VoiceInteractionState.idle;
+    }
+
     switch (command) {
       case VoiceCommand.stopSpeaking:
         await stopSpeaking();
@@ -458,8 +528,8 @@ class VoiceNavigationService {
           await _speakResponse(lastResponseNotifier.value);
         } else {
           final noRepeatMsg = _tr(
-              "Agry-Key AI: No previous statement to repeat.",
-              "അഗ്രി-കീ AI: മുൻപ് പറഞ്ഞ മറുപടികളൊന്നുമില്ല.",
+              "No previous answer to repeat yet.",
+              "മുൻപ് പറഞ്ഞ മറുപടികളൊന്നുമില്ല.",
               "முந்தைய பதில் எதுவும் இல்லை.");
           await _speakResponse(noRepeatMsg);
         }
@@ -488,97 +558,115 @@ class VoiceNavigationService {
         }
         const names = {'en': 'English', 'ml': 'Malayalam', 'ta': 'Tamil'};
         final ack = _tr(
-          'Agry-Key AI: Language switched to ${names[next]}.',
-          'Agry-Key AI: ഭാഷ ${names[next]}-ലേക്ക് മാറ്റി.',
-          'Agry-Key AI: மொழி ${names[next]}-ஆக மாற்றப்பட்டது.',
+          'Switched language to ${names[next]}.',
+          'ഭാഷ ${names[next]}-ലേക്ക് മാറ്റി.',
+          'மொழி ${names[next]}-ஆக மாற்றப்பட்டது.',
         );
         await _speakResponse(ack);
         stateNotifier.value = VoiceInteractionState.idle;
         return;
 
       case VoiceCommand.openMarket:
-        final ack = _tr(
-            "Agry-Key AI: Opening market prices.",
-            "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ തുറക്കുന്നു.",
-            "சந்தை விலைகளைத் திறக்கிறேன்.");
-        await _speakResponse(ack);
-        if (context.mounted) {
-          Navigator.push(
-              context, MaterialPageRoute(builder: (_) => const MarketScreen()));
-        }
-        stateNotifier.value = VoiceInteractionState.idle;
+        await openScreen(
+          _tr("Opening market prices.", "വിപണി നിരക്കുകൾ തുറക്കുന്നു.",
+              "சந்தை விலைகளைத் திறக்கிறேன்."),
+          const MarketScreen(),
+        );
         return;
 
       case VoiceCommand.openSchemes:
-        final ack = _tr(
-            "Agry-Key AI: Opening government schemes.",
-            "അഗ്രി-കീ AI: സർക്കാർ പദ്ധതികൾ തുറക്കുന്നു.",
-            "அரசுத் திட்டங்களைத் திறக்கிறேன்.");
-        await _speakResponse(ack);
-        if (context.mounted) {
-          Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const SchemesScreen()));
-        }
-        stateNotifier.value = VoiceInteractionState.idle;
+        await openScreen(
+          _tr("Opening government schemes.", "സർക്കാർ പദ്ധതികൾ തുറക്കുന്നു.",
+              "அரசுத் திட்டங்களைத் திறக்கிறேன்."),
+          const SchemesScreen(),
+        );
         return;
 
       case VoiceCommand.openCommunity:
-        final ack = _tr(
-            "Agry-Key AI: Opening farmer community.",
-            "അഗ്രി-കീ AI: കർഷക കൂട്ടായ്മ തുറക്കുന്നു.",
-            "விவசாயிகள் சமூகத்தைத் திறக்கிறேன்.");
-        await _speakResponse(ack);
-        if (context.mounted) {
-          Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const CommunityScreen()));
-        }
-        stateNotifier.value = VoiceInteractionState.idle;
+        await openScreen(
+          _tr("Opening farmer community.", "കർഷക കൂട്ടായ്മ തുറക്കുന്നു.",
+              "விவசாயிகள் சமூகத்தைத் திறக்கிறேன்."),
+          const CommunityScreen(),
+        );
         return;
 
       case VoiceCommand.openWeather:
-        final ack = _tr(
-            "Agry-Key AI: Opening weather forecast.",
-            "അഗ്രി-കീ AI: കാലാവസ്ഥ വിവരങ്ങൾ തുറക്കുന്നു.",
-            "வானிலை தகவல்களைத் திறக்கிறேன்.");
-        await _speakResponse(ack);
-        if (context.mounted) {
-          Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const WeatherScreen()));
-        }
-        stateNotifier.value = VoiceInteractionState.idle;
+        await openScreen(
+          _tr("Opening weather forecast.", "കാലാവസ്ഥ വിവരങ്ങൾ തുറക്കുന്നു.",
+              "வானிலை தகவல்களைத் திறக்கிறேன்."),
+          const WeatherScreen(),
+        );
         return;
 
       case VoiceCommand.openAlerts:
-        final ack = _tr(
-            "Agry-Key AI: Opening weather alerts.",
-            "അഗ്രി-കീ AI: കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ തുറക്കുന്നു.",
-            "எச்சரிக்கைகளைத் திறக்கிறேன்.");
-        await _speakResponse(ack);
-        if (context.mounted) {
-          Navigator.push(
-              context, MaterialPageRoute(builder: (_) => const AlertsScreen()));
-        }
-        stateNotifier.value = VoiceInteractionState.idle;
+        await openScreen(
+          _tr("Opening weather alerts.", "കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ തുറക്കുന്നു.",
+              "எச்சரிக்கைகளைத் திறக்கிறேன்."),
+          const AlertsScreen(),
+        );
         return;
 
       case VoiceCommand.openCropPlanner:
-        final ack = _tr(
-            "Agry-Key AI: Opening Crop Income Planner.",
-            "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ തുറക്കുന്നു.",
-            "வருமான திட்டமிடலைத் திறக்கிறேன்.");
-        await _speakResponse(ack);
-        if (context.mounted) {
-          Navigator.push(context,
-              MaterialPageRoute(builder: (_) => const CropAdvisoryScreen()));
-        }
-        stateNotifier.value = VoiceInteractionState.idle;
+        await openScreen(
+          _tr("Opening crop advisory and planner.",
+              "വിള നിർദേശവും പ്ലാനറും തുറക്കുന്നു.",
+              "வருமான திட்டமிடலைத் திறக்கிறேன்."),
+          const CropAdvisoryScreen(),
+        );
+        return;
+
+      case VoiceCommand.openFarmMap:
+        await openScreen(
+          _tr("Opening farm map.", "കൃഷിയിടത്തിന്റെ മാപ്പ് തുറക്കുന്നു.",
+              "பண்ணை வரைபடத்தைத் திறக்கிறேன்."),
+          const FarmMapMeasurementScreen(saveDirectlyToBackend: true),
+        );
+        return;
+
+      case VoiceCommand.openProfitPlanner:
+        await openScreen(
+          _tr("Opening profit planner.", "ലാഭ പ്ലാനർ തുറക്കുന്നു.",
+              "லாப திட்டமிடலைத் திறக்கிறேன்."),
+          const ProfitIntelligenceScreen(),
+        );
+        return;
+
+      case VoiceCommand.openProducts:
+        await openScreen(
+          _tr("Opening your products.", "നിങ്ങളുടെ ഉൽപ്പന്നങ്ങൾ തുറക്കുന്നു.",
+              "உங்கள் பொருட்களைத் திறக்கிறேன்."),
+          const FarmerProductsScreen(),
+        );
+        return;
+
+      case VoiceCommand.openOrders:
+        await openScreen(
+          _tr("Opening your orders.", "നിങ്ങളുടെ ഓർഡറുകൾ തുറക്കുന്നു.",
+              "உங்கள் ஆர்டர்களைத் திறக்கிறேன்."),
+          const FarmerOrdersScreen(),
+        );
+        return;
+
+      case VoiceCommand.openProfile:
+        await openScreen(
+          _tr("Opening your profile.", "നിങ്ങളുടെ പ്രൊഫൈൽ തുറക്കുന്നു.",
+              "உங்கள் சுயவிவரத்தைத் திறக்கிறேன்."),
+          const ProfileScreen(),
+        );
+        return;
+
+      case VoiceCommand.openAssistant:
+        await openScreen(
+          _tr("Opening chat.", "ചാറ്റ് തുറക്കുന്നു.", "உரையாடலைத் திறக்கிறேன்."),
+          const AIAssistantScreen(),
+        );
         return;
 
       case VoiceCommand.goBack:
         final ack = _tr(
-            "Agry-Key AI: Returning to previous screen.",
-            "അഗ്രി-കീ AI: പ്രധാന പേജിലേക്ക് മടങ്ങുന്നു.",
-            "முந்தைய திரைக்குத் செல்கிறேன்.");
+            "Going back.",
+            "പിന്നോട്ട് പോകുന്നു.",
+            "முந்தைய திரைக்குச் செல்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted && Navigator.canPop(context)) {
           Navigator.pop(context);
@@ -590,19 +678,14 @@ class VoiceNavigationService {
         final question = (transcript ?? '').trim();
         if (question.isEmpty) {
           await _speakResponse(_tr(
-            'Agry-Key AI: I did not catch that. Please ask your question again.',
-            'അഗ്രി-കീ AI: അത് മനസ്സിലായില്ല. ദയവായി ചോദ്യം വീണ്ടും പറയൂ.',
-            'Agry-Key AI: அது புரியவில்லை. உங்கள் கேள்வியை மீண்டும் கேளுங்கள்.',
+            'I did not catch that. Please try saying it again.',
+            'അത് വ്യക്തമായില്ല. ഒരിക്കൽ കൂടി പറയൂ.',
+            'அது புரியவில்லை. மீண்டும் சொல்லுங்கள்.',
           ));
           stateNotifier.value = VoiceInteractionState.idle;
           return;
         }
-        final thinking = _tr(
-          'Agry-Key AI: Let me check the latest data for you.',
-          'അഗ്രി-കീ AI: ഏറ്റവും പുതിയ വിവരങ്ങൾ പരിശോധിക്കുന്നു.',
-          'Agry-Key AI: சமீபத்திய தகவல்களைச் சரிபார்க்கிறேன்.',
-        );
-        await _speakResponse(thinking);
+        stateNotifier.value = VoiceInteractionState.processing;
         try {
           final langCode = _isMalayalam
               ? 'ml'
@@ -615,16 +698,23 @@ class VoiceNavigationService {
             question: question,
             language: langCode,
           );
-          if(context.mounted && currentScreenName=='dashboard' && ModalRoute.of(context)?.isCurrent==true){
-            Navigator.push(context,MaterialPageRoute(builder:(_)=>AIAssistantScreen(initialQuestion:question,initialAnswer:answer)));
+          if (!stayInOverlay &&
+              context.mounted &&
+              currentScreenName == 'dashboard' &&
+              ModalRoute.of(context)?.isCurrent == true) {
+            Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => AIAssistantScreen(
+                        initialQuestion: question, initialAnswer: answer)));
           }
           await _speakResponse(answer);
         } catch (e) {
           debugPrint('[VoiceNav] Advisor error: $e');
           await _speakResponse(_tr(
-            'Agry-Key AI: Sorry, I could not get an answer right now. Please try again.',
-            'അഗ്രി-കീ AI: ക്ഷമിക്കണം, ഇപ്പോൾ ഉത്തരം ലഭ്യമല്ല. വീണ്ടും ശ്രമിക്കുക.',
-            'Agry-Key AI: மன்னிக்கவும், இப்போது பதில் பெற முடியவில்லை. மீண்டும் முயற்சிக்கவும்.',
+            'Sorry, I could not get an answer right now. Please try again.',
+            'ക്ഷമിക്കണം, ഇപ്പോൾ ഉത്തരം ലഭ്യമല്ല. വീണ്ടും ശ്രമിക്കുക.',
+            'மன்னிக்கவும், இப்போது பதில் பெற முடியவில்லை. மீண்டும் முயற்சிக்கவும்.',
           ));
         }
         stateNotifier.value = VoiceInteractionState.idle;

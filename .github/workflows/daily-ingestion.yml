@@ -68,6 +68,7 @@ jobs:
           OMP_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
           DATA_GOV_IN_API_KEY: ${{ secrets.DATA_GOV_IN_API_KEY }}
+          DATA_GOV_IN_TIMEOUT_SECONDS: "20.0"
         run: |
           : "${DATABASE_URL:?Set DATABASE_URL to the persistent application database}"
           if [ "$INGEST_MODE" = learn ]; then

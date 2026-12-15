@@ -491,35 +491,47 @@ class _ProfitIntelligenceScreenState
         _sectionTitle('Recommendation'),
         _recommendationChips(recs),
         if ((recs['budget_note'] as String?) != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(recs['budget_note'] as String,
-                style: const TextStyle(color: Colors.orange)),
+          _noticeCard(
+            icon: Icons.account_balance_wallet_outlined,
+            text: recs['budget_note'] as String,
+            bg: const Color(0xFFFFF8E1),
+            border: const Color(0xFFFFE082),
+            fg: const Color(0xFF8D5500),
           ),
         if ((recs['note'] as String?) != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(recs['note'] as String,
-                style: TextStyle(fontSize: 13, color: Colors.orange.shade800)),
+          _noticeCard(
+            icon: Icons.info_outline_rounded,
+            text: recs['note'] as String,
+            bg: const Color(0xFFFFF6EB),
+            border: const Color(0xFFFFCC80),
+            fg: const Color(0xFF9A4D00),
           ),
         if ((comparison['recommendation_summary'] as String?) != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(comparison['recommendation_summary'] as String,
-                style: TextStyle(fontSize: 13, color: Colors.grey.shade800)),
+          _noticeCard(
+            icon: Icons.analytics_outlined,
+            text: comparison['recommendation_summary'] as String,
+            bg: const Color(0xFFF3F8F4),
+            border: const Color(0xFFDCE9DF),
+            fg: const Color(0xFF1A3A2A),
           ),
         _sectionTitle('Ranked Crops (${reliable.length} reliable)'),
         if (reliable.isEmpty && partial.isEmpty)
-          const Text('No crop had complete price, yield, and cost evidence.'),
+          _noticeCard(
+            icon: Icons.hourglass_empty_rounded,
+            text: 'No crop had complete price, yield, and cost evidence.',
+            bg: const Color(0xFFF5F7F5),
+            border: const Color(0xFFE0E6E1),
+            fg: const Color(0xFF3C4D43),
+          ),
         if (reliable.isEmpty && partial.isNotEmpty)
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: Text(
-              'No crop met the reliability bar (all cost categories accounted '
-              'for + HIGH/MEDIUM confidence). Figures below are directional '
-              'estimates only — not reliable profit predictions.',
-              style: TextStyle(fontSize: 13, color: Colors.orange),
-            ),
+          _noticeCard(
+            icon: Icons.warning_amber_rounded,
+            text: 'No crop met the reliability bar (all cost categories accounted '
+                'for + HIGH/MEDIUM confidence). Figures below are directional '
+                'estimates only — not reliable profit predictions.',
+            bg: const Color(0xFFFFF8E1),
+            border: const Color(0xFFFFE082),
+            fg: const Color(0xFF8D5500),
           ),
         ...reliable.asMap().entries.map(
               (e) => _rankedCropCard(e.value, e.key + 1),
@@ -536,29 +548,135 @@ class _ProfitIntelligenceScreenState
         if (incomplete > 0)
           Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              '$incomplete crop(s) excluded — incomplete market/cost evidence.',
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+            child: _noticeCard(
+              icon: Icons.filter_list_off_rounded,
+              text: '$incomplete crop(s) excluded — incomplete market/cost evidence.',
+              bg: const Color(0xFFF6F8F6),
+              border: const Color(0xFFE0E6E1),
+              fg: Colors.grey.shade700,
             ),
           ),
         if (notRecommended.isNotEmpty) ...[
           _sectionTitle('Not Recommended'),
           ...notRecommended.map(
-            (n) => ListTile(
-              dense: true,
-              leading: const Icon(Icons.remove_circle_outline, color: Colors.red),
-              title: Text('${n['crop_name'] ?? 'Crop'}'),
-              subtitle: Text('${n['reason'] ?? ''}',
-                  style: const TextStyle(fontSize: 12)),
+            (n) => Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF5F4),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFFFD8D6)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.remove_circle_outline_rounded,
+                      color: Color(0xFFC62828), size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${n['crop_name'] ?? 'Crop'}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13.5,
+                            color: Color(0xFF5D1212),
+                          ),
+                        ),
+                        if ((n['reason'] as String?)?.isNotEmpty ?? false) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            '${n['reason']}',
+                            style: const TextStyle(
+                                fontSize: 12, color: Color(0xFF7A2E2E)),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
-        _sectionTitle('Notes'),
-        Text(
-          '${res['model_note'] ?? ''}\n\n${res['disclaimer'] ?? ''}',
-          style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
-        ),
+        if (((res['model_note'] as String?)?.isNotEmpty ?? false) ||
+            ((res['disclaimer'] as String?)?.isNotEmpty ?? false)) ...[
+          _sectionTitle('Notes'),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF6F8F6),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFE0E6E1)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.policy_outlined, size: 17, color: Colors.grey.shade700),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if ((res['model_note'] as String?)?.isNotEmpty ?? false)
+                        Text(
+                          res['model_note'] as String,
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade800),
+                        ),
+                      if (((res['model_note'] as String?)?.isNotEmpty ?? false) &&
+                          ((res['disclaimer'] as String?)?.isNotEmpty ?? false))
+                        const SizedBox(height: 6),
+                      if ((res['disclaimer'] as String?)?.isNotEmpty ?? false)
+                        Text(
+                          res['disclaimer'] as String,
+                          style: TextStyle(
+                              fontSize: 11.5,
+                              color: Colors.grey.shade700,
+                              fontStyle: FontStyle.italic),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
+    );
+  }
+
+  Widget _noticeCard({
+    required IconData icon,
+    required String text,
+    required Color bg,
+    required Color border,
+    required Color fg,
+  }) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: fg),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(fontSize: 12.5, color: fg, height: 1.35),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -570,21 +688,62 @@ class _ProfitIntelligenceScreenState
       );
     }
     if (_history.isEmpty) {
-      return const Text('No predictions yet.');
+      return _noticeCard(
+        icon: Icons.history_rounded,
+        text: 'No predictions yet.',
+        bg: const Color(0xFFF6F8F6),
+        border: const Color(0xFFE0E6E1),
+        fg: Colors.grey.shade700,
+      );
     }
     return Column(
       children: _history.map((p) {
         final date = (p['created_at'] as String?)?.split('T').first ?? '';
-        return ListTile(
-          dense: true,
-          leading: const Icon(Icons.history),
-          title: Text('${p['recommended_crop_name'] ?? 'Prediction #${p['id']}'}'),
-          subtitle: Text(
-            '$date • ${p['area_value'] ?? '?'} ${p['area_unit'] ?? ''} • ${p['season'] ?? ''}',
+        return Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFDCE9DF)),
           ),
-          trailing: Text(
-            '₹${(p['budget_inr'] as num?)?.toStringAsFixed(0) ?? '-'}',
-            style: const TextStyle(fontSize: 12),
+          child: ListTile(
+            dense: true,
+            leading: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE8F5E9),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.history_rounded,
+                  size: 18, color: Color(0xFF1B5E20)),
+            ),
+            title: Text(
+              '${p['recommended_crop_name'] ?? 'Prediction #${p['id']}'}',
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF12251D),
+              ),
+            ),
+            subtitle: Text(
+              '$date • ${p['area_value'] ?? '?'} ${p['area_unit'] ?? ''} • ${p['season'] ?? ''}',
+              style: const TextStyle(fontSize: 12),
+            ),
+            trailing: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF3F8F4),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFDCE9DF)),
+              ),
+              child: Text(
+                '₹${(p['budget_inr'] as num?)?.toStringAsFixed(0) ?? '-'}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF1B5E20),
+                ),
+              ),
+            ),
           ),
         );
       }).toList(),
