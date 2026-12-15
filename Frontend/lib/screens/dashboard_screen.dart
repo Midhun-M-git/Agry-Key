@@ -1387,7 +1387,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: const Color(0xFFE0EDE4)),
                       ),
-                      child: ListTile(
+                      child: Material(
+                        type: MaterialType.transparency,
+                        borderRadius: BorderRadius.circular(14),
+                        clipBehavior: Clip.antiAlias,
+                        child: ListTile(
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(14)),
                         contentPadding: const EdgeInsets.symmetric(
@@ -1422,6 +1426,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             color: Color(0xFF1B5E20)),
                         onTap: () => _selectHomeCrop(option),
                       ),
+                    ),
                     ),
                 ],
               ),
@@ -1461,6 +1466,36 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
 
     final ml = languageCode == 'ml';
+    final telemetry = _homeDataStatus['telemetry'];
+    final seasonalRaw =
+        telemetry is Map ? telemetry['seasonal_candidates'] : null;
+    final seasonalCrops = seasonalRaw is List
+        ? seasonalRaw
+            .map((e) => e.toString().trim().toLowerCase())
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : const <String>[];
+    String cropDisplayLabel(String id) {
+      switch (id) {
+        case 'paddy':
+          return ml ? 'നെല്ല്' : 'Paddy';
+        case 'banana':
+          return ml ? 'വാഴ' : 'Banana';
+        case 'groundnut':
+          return ml ? 'നിലക്കടല' : 'Groundnut';
+        case 'coconut':
+          return ml ? 'തെങ്ങ്' : 'Coconut';
+        case 'tapioca':
+          return ml ? 'കപ്പ' : 'Tapioca';
+        case 'ginger':
+          return ml ? 'ഇഞ്ചി' : 'Ginger';
+        case 'vegetables':
+          return ml ? 'പച്ചക്കറികൾ' : 'Vegetables';
+        default:
+          return id;
+      }
+    }
+
     final statusText = _isHomeCropLoading
         ? (ml ? 'നിങ്ങളുടെ കൃഷിയിടം പരിശോധിക്കുന്നു…' : 'Checking your farm outlook…')
         : _networkFailed
@@ -1473,8 +1508,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     ? 'കൃത്യമായ ലാഭ കണക്കിനായി നിങ്ങളുടെ കൃഷിയിടത്തിന്റെ വിവരങ്ങൾ ചേർക്കുക.'
                     : 'Add your farm location and plot size to unlock profit estimates.')
                 : (ml
-                    ? 'ഈ പ്രദേശത്തെ വിള ലാഭ പ്രവചനം ഉടൻ ലഭ്യമാകും. താഴെ സ്വന്തം കണക്ക് പരിശോധിക്കാം.'
-                    : 'Profit outlook for your area isn’t ready yet. Check back soon or compare your own figures below.');
+                    ? 'ലാഭ പ്രവചനത്തിന് പ്രാദേശിക ചെലവും വിലചരിത്രവും ആവശ്യമാണ്. ഇപ്പോൾ AI ഉപദേശം ചോദിക്കാം അല്ലെങ്കിൽ സ്വന്തം കണക്ക് ചേർക്കാം.'
+                    : 'Profit numbers need local costs and price history. Ask AI for live advice now, or enter your own figures below.');
 
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Container(
@@ -1596,8 +1631,106 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ],
               ),
             ),
+            if (seasonalCrops.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                ml ? 'ഈ സീസണിന് യോജിച്ച വിളകൾ' : 'Suitable for this season',
+                style: const TextStyle(
+                  color: Color(0xFFCCF5E5),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final id in seasonalCrops)
+                    ActionChip(
+                      backgroundColor: Colors.white.withValues(alpha: 0.14),
+                      side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.28)),
+                      label: Text(
+                        cropDisplayLabel(id),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      onPressed: () {
+                        final label = cropDisplayLabel(id);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => AIAssistantScreen(
+                              plantedCrop: label,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.45)),
+                      minimumSize: const Size(0, 42),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => AIAssistantScreen(
+                          plantedCrop: _planted,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                    label: Text(
+                      ml ? 'AI ഉപദേശം' : 'Ask AI',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.45)),
+                      minimumSize: const Size(0, 42),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () => setState(() => _market = true),
+                    icon: const Icon(Icons.currency_rupee_rounded, size: 17),
+                    label: Text(
+                      ml ? 'വിലകൾ' : 'Prices',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ),
             if (_homePrefsKey != null) ...[
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFFFC107),
@@ -1628,7 +1761,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: const Color(0xFFDCE9DF)),
         ),
-        child: ExpansionTile(
+        child: Material(
+          type: MaterialType.transparency,
+          borderRadius: BorderRadius.circular(18),
+          clipBehavior: Clip.antiAlias,
+          child: ExpansionTile(
             key: const PageStorageKey<String>('compare-farm-figures'),
             shape: const Border(),
             collapsedShape: const Border(),
@@ -1656,6 +1793,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   initialCrop: _manualCrop,
                   onRead: _read)
             ]),
+        ),
       )
     ]);
   }

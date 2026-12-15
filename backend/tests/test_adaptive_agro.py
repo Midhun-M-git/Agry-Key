@@ -109,6 +109,17 @@ def test_sowing_and_extremes_are_hard_gates():
     result = build_energy_coupled_knowledge_base(**args)
     assert result["season"] == "RABI" and "soil_ph" in result["missing"] and not result["eligible"]
 
+    # December Puncha (Dec-Jan irrigated crop in KAU PoP) must match paddy, banana, and groundnut
+    args["soil"] = {"ph_level": 5.7, "clay_percent": 25.7, "organic_carbon_percent": 3.55}
+    args["weather"]["temperature_c"] = 28
+    args["fuel"]["effective_date"] = str(args["day"])
+    dec_res = build_energy_coupled_knowledge_base(**args)
+    assert dec_res["season"] == "RABI"
+    assert "paddy" in dec_res["seasonal_candidates"]
+    assert "banana" in dec_res["seasonal_candidates"]
+    assert "groundnut" in dec_res["seasonal_candidates"]
+    assert "paddy" in dec_res["eligible"]
+
 
 def test_cache_deduplicates_concurrent_fetches():
     async def check():
