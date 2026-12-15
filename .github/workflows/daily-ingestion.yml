@@ -62,7 +62,7 @@ jobs:
           CORS_ORIGINS: ${{ vars.CORS_ORIGINS || 'https://agry-key.onrender.com' }}
           OTP_PROVIDER: twilio
           TWILIO_VERIFY_SERVICE_SID: ${{ secrets.TWILIO_VERIFY_SERVICE_SID }}
-          INGEST_MODE: ${{ inputs.mode || 'learn' }}
+          INGEST_MODE: ${{ inputs.mode || 'daily' }}
           DISTRICTS: ${{ inputs.districts || vars.PRIORITY_DISTRICTS || 'Palakkad,Thrissur,Ernakulam' }}
           DAYS_BACK: ${{ inputs.days_back || '30' }}
           OMP_NUM_THREADS: "1"

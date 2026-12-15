@@ -79,7 +79,7 @@ def _query_point(client, lat, lon, depth):
 def fetch_coverage(lat, lon, depth, timeout):
     if depth not in {"0-5cm", "5-15cm", "15-30cm", "30-60cm", "60-100cm", "100-200cm"}:
         return None
-    with httpx.Client(timeout=min(timeout, 3.5)) as client:
+    with httpx.Client(timeout=min(timeout, 12.0)) as client:
         try:
             values = _query_point(client, lat, lon, depth)
         except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
