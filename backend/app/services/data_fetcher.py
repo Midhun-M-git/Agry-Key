@@ -104,7 +104,7 @@ class DataFetcherService:
                         "date": daily_time[i],
                         "temperature_max_c": round(float(daily_max[i]), 1) if (i < len(daily_max) and daily_max[i] is not None) else None,
                         "temperature_min_c": round(float(daily_min[i]), 1) if (i < len(daily_min) and daily_min[i] is not None) else None,
-                        "precipitation_mm": round(float(daily_precip[i]), 1) if (i < len(daily_precip) and daily_precip[i] is not None) else 0.0,
+                        "precipitation_mm": round(float(daily_precip[i]), 1) if (i < len(daily_precip) and daily_precip[i] is not None) else None,
                         "precipitation_probability_percent": int(daily_prob[i]) if (i < len(daily_prob) and daily_prob[i] is not None) else None,
                         "wind_speed_max_kmh": round(float(daily_wind[i]), 1) if (i < len(daily_wind) and daily_wind[i] is not None) else None,
                         "weather_code": int(daily_code[i]) if (i < len(daily_code) and daily_code[i] is not None) else None,
@@ -114,16 +114,19 @@ class DataFetcherService:
             valid_max = [float(x) for x in daily_max if x is not None]
             valid_precip = [float(x) for x in daily_precip if x is not None]
             avg_max_temp = float(sum(valid_max) / len(valid_max)) if valid_max else None
-            total_rainfall = float(sum(valid_precip)) if valid_precip else 0.0
+            total_rainfall = float(sum(valid_precip)) if valid_precip else None
 
+            raw_wind = current_raw.get("wind_speed_10m")
+            raw_precip = current_raw.get("precipitation")
+            raw_code = current_raw.get("weather_code")
             current_conditions = {
                 "apparent_temperature": current_raw.get("apparent_temperature"),
                 "is_day": current_raw.get("is_day"),
                 "temperature_c": round(float(curr_temp), 1),
                 "humidity_percent": int(curr_hum),
-                "wind_speed_kmh": round(float(current_raw.get("wind_speed_10m", 0.0)), 1),
-                "precipitation_mm": round(float(current_raw.get("precipitation", 0.0)), 1),
-                "weather_code": int(current_raw.get("weather_code", 1)),
+                "wind_speed_kmh": round(float(raw_wind), 1) if raw_wind is not None else None,
+                "precipitation_mm": round(float(raw_precip), 1) if raw_precip is not None else None,
+                "weather_code": int(raw_code) if raw_code is not None else None,
             }
             hourly_raw = data.get("hourly", {})
             hourly_times = hourly_raw.get("time", [])
@@ -146,7 +149,7 @@ class DataFetcherService:
                 "data_type": "gridded_numerical_model",
                 "timestamp": current_raw.get("time") or datetime.now(timezone.utc).isoformat(),
                 "avg_max_temperature_c": round(avg_max_temp, 2) if avg_max_temp is not None else None,
-                "total_precipitation_mm": round(total_rainfall, 2),
+                "total_precipitation_mm": round(total_rainfall, 2) if total_rainfall is not None else None,
                 "climate_condition": ("Favorable" if avg_max_temp < 35 else "Heat Stress Risk") if avg_max_temp is not None else "Unknown",
                 "current": current_conditions,
                 "forecast": forecast,
@@ -233,7 +236,7 @@ class DataFetcherService:
 
     @staticmethod
     def _build_weather_alerts(forecast: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-        """Build agricultural alerts from forecast thresholds."""
+        """Build IMD-aligned agricultural alerts from forecast thresholds."""
         alerts = []
         for day in forecast:
             t_min = day.get("temperature_min_c")
@@ -243,24 +246,57 @@ class DataFetcherService:
                 alerts.append(
                     {
                         "type": "frost",
+                        "level": "ORANGE",
                         "severity": "high",
                         "date": day["date"],
                         "message": "Frost risk: protect sensitive crops and irrigation lines.",
                     }
                 )
-            if precip is not None and precip >= 50:
+            if precip is not None and precip >= 204.5:
+                alerts.append(
+                    {
+                        "type": "extremely_heavy_rain",
+                        "level": "RED",
+                        "severity": "extreme",
+                        "date": day["date"],
+                        "message": "Red Alert — extremely heavy rain (>= 204.5 mm): take immediate action, secure fields and livestock, avoid flooded areas.",
+                    }
+                )
+            elif precip is not None and precip >= 115.6:
+                alerts.append(
+                    {
+                        "type": "very_heavy_rain",
+                        "level": "ORANGE",
+                        "severity": "high",
+                        "date": day["date"],
+                        "message": "Orange Alert — very heavy rain (115.6–204.4 mm): clear drainage, delay spraying, protect harvested stock.",
+                    }
+                )
+            elif precip is not None and precip >= 50:
                 alerts.append(
                     {
                         "type": "heavy_rain",
-                        "severity": "high",
+                        "level": "YELLOW",
+                        "severity": "moderate",
                         "date": day["date"],
                         "message": "Heavy rain expected: improve field drainage and postpone spraying.",
                     }
                 )
-            if t_max is not None and t_max >= 35:
+            if t_max is not None and t_max >= 40:
+                alerts.append(
+                    {
+                        "type": "heat_stroke",
+                        "level": "HEAT_STROKE",
+                        "severity": "extreme",
+                        "date": day["date"],
+                        "message": "Heat Wave / Heat Stroke Risk (>= 40°C): avoid outdoor work 11 AM–3 PM, hydrate frequently, protect livestock and young crops.",
+                    }
+                )
+            elif t_max is not None and t_max >= 35:
                 alerts.append(
                     {
                         "type": "heat_stress",
+                        "level": "YELLOW",
                         "severity": "high",
                         "date": day["date"],
                         "message": "Heat stress risk: irrigate early and monitor livestock and crops.",

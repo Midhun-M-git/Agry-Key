@@ -588,6 +588,87 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     );
   }
 
+  String _formatReadableTimestamp(String raw) {
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return raw;
+    final local = parsed.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
+  }
+
+  Widget _buildEvidenceChip({
+    required IconData icon,
+    required String label,
+    required String value,
+    required bool available,
+  }) {
+    final fg = available ? const Color(0xFF1B5E20) : const Color(0xFF9A5B00);
+    final bg = available ? const Color(0xFFEAF7EE) : const Color(0xFFFFF6E5);
+    final border = available ? const Color(0xFFC8E6C9) : const Color(0xFFFFE0B2);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: fg),
+          const SizedBox(width: 5),
+          Text(
+            '$label: $value',
+            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: fg),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMetricTile({
+    required IconData icon,
+    required String label,
+    required String value,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE1ECE4)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: const Color(0xFF2E7D32)),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF12251D),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildAutoLocationCard(SavedFarmProfile farm) {
     final locText = [farm.district, farm.state].whereType<String>().join(', ');
     final alts = (_autoRecommendResult?['recommended_alternatives'] as List<dynamic>?) ?? const [];
@@ -599,112 +680,199 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     final geoStatus = _autoRecommendResult?['geo_resolution_status']?.toString();
     final geoCandidates = (_autoRecommendResult?['geo_candidates'] as List<dynamic>?) ?? const [];
 
-    return Card(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      elevation: 1,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.my_location, color: Color(0xFF1B5E20), size: 20),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: Text(
-                    'Automatic Location Profit Advisor',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFD7E8DC)),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF1B5E20).withValues(alpha: 0.06),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(20),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF12251D), Color(0xFF1E4D36)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Icons.my_location_rounded, color: Color(0xFFFFC107), size: 20),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Automatic Location Profit Advisor',
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF12251D),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          Icon(Icons.place_outlined, size: 13, color: Colors.grey.shade600),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              locText.isNotEmpty ? locText : 'Location not set',
+                              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Text('Farm Location: $locText', style: const TextStyle(fontSize: 12)),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF1B5E20),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(double.infinity, 48),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  elevation: 0,
+                ),
                 onPressed: _isAutoRecommending ? null : _runAutoLocationRecommend,
-                icon: const Icon(Icons.auto_graph, size: 18),
-                label: Text(_isAutoRecommending ? 'Analyzing Location & Profits...' : 'Recommend crops for this farm'),
+                icon: _isAutoRecommending
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.auto_graph_rounded, size: 19),
+                label: Text(
+                  _isAutoRecommending ? 'Analyzing Location & Profits...' : 'Recommend crops for this farm',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
               ),
             ),
             if (_autoRecommendError != null) ...[
-              const SizedBox(height: 8),
-              Text(_autoRecommendError!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-            ],
-            if (dataStatus != null) ...[
               const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  Chip(label: Text('Weather: ${(dataStatus['weather']?['data_quality'] ?? 'N/A')}')),
-                  Chip(label: Text('Soil: ${dataStatus['soil']?['data_quality'] ?? 'Unavailable'}')),
-                  Chip(label: Text('Market: ${(dataStatus['market']?['data_quality'] ?? 'N/A')}')),
-                ],
-              ),
-            ],
-            if (history is Map && history.isNotEmpty)
-              ExpansionTile(
-                title: const Text('Historical district yields'),
-                subtitle: const Text('Kerala DES EARAS, all seasons combined'),
-                children: [
-                  for (final entry in history.entries)
-                    if (entry.value is Map && entry.value['value'] is num && entry.value['unit'] == 't/ha')
-                      ListTile(
-                        title: Text(entry.key.toString()),
-                        subtitle: Text("${entry.value['region']} (${entry.value['applicable_season']})"),
-                        trailing: Text("${entry.value['value']} t/ha"),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF1F0),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFFFCCC7)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline_rounded, size: 18, color: Color(0xFFC62828)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _autoRecommendError!,
+                        style: const TextStyle(color: Color(0xFFC62828), fontSize: 12.5),
                       ),
-                ],
-              ),
-            if (intensity is Map && intensity['value'] is num && intensity['unit'] == '%')
-              Text("District cropping intensity in ${intensity['region']} "
-                  "(${intensity['applicable_season']}) was ${intensity['value']}% (Kerala DES)."),
-            if (dataStatus?['soil']?['source_classification'] == 'SOILGRIDS_SPATIAL_ESTIMATE' ||
-                dataStatus?['soil']?['provenance'] == 'SOILGRIDS_SPATIAL_ESTIMATE' ||
-                dataStatus?['telemetry']?['soilgrids']?['ph_level'] != null)
-              const Text('ESTIMATED - 250 m grid. $soilGridsCredit'),
-            if (_autoRecommendResult != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Original Crop: ${_autoRecommendResult!['original_crop_id'] ?? 'Not specified'}'
-                '${_autoRecommendResult!['original_crop_net_profit_inr'] != null ? ' (Est. Net Profit: ₹${_autoRecommendResult!['original_crop_net_profit_inr']})' : ''}',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-            ],
-            if (lastUpdated != null) ...[
-              const SizedBox(height: 4),
-              Text('Last updated: $lastUpdated', style: const TextStyle(fontSize: 11, color: Colors.black54)),
-            ],
-            for (final w in staleWarnings)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text('Warning: $w', style: const TextStyle(fontSize: 11, color: Colors.orange)),
-              ),
-            if (geoStatus == 'AMBIGUOUS' && geoCandidates.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              const Text(
-                'Multiple administrative localities match this name. Please select your exact locality:',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.deepOrange),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final rawCand in geoCandidates)
-                    ActionChip(
-                      label: Text('${(rawCand as Map<String, dynamic>)['official_name']} (${rawCand['geo_type']})'),
-                      onPressed: _isAutoRecommending
-                          ? null
-                          : () => _runAutoLocationRecommend(
-                                overrideGeoType: rawCand['geo_type']?.toString(),
-                              ),
                     ),
-                ],
+                  ],
+                ),
+              ),
+            ],
+            if (_autoRecommendResult != null &&
+                _autoRecommendResult!['original_crop_id'] != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF7FAF7),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE0EDE4)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.compare_arrows_rounded, size: 17, color: Color(0xFF1B5E20)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Current crop: ${_autoRecommendResult!['original_crop_id']}'
+                        '${_autoRecommendResult!['original_crop_net_profit_inr'] != null ? ' (Est. Net Profit: ₹${_autoRecommendResult!['original_crop_net_profit_inr']})' : ''}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF12251D),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (geoStatus == 'AMBIGUOUS' && geoCandidates.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF6EB),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFFFCC80)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.alt_route_rounded, size: 18, color: Color(0xFFE65100)),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Multiple administrative localities match this name. Please select your exact locality:',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFFBF360C),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final rawCand in geoCandidates)
+                          ActionChip(
+                            backgroundColor: Colors.white,
+                            side: const BorderSide(color: Color(0xFFFFB74D)),
+                            avatar: const Icon(Icons.location_city_rounded, size: 15, color: Color(0xFFE65100)),
+                            label: Text('${(rawCand as Map<String, dynamic>)['official_name']} (${rawCand['geo_type']})'),
+                            onPressed: _isAutoRecommending
+                                ? null
+                                : () => _runAutoLocationRecommend(
+                                      overrideGeoType: rawCand['geo_type']?.toString(),
+                                    ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ],
             for (final raw in alts.take(3))
@@ -712,58 +880,319 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 final item = raw as Map<String, dynamic>;
                 final diff = item['profit_difference_vs_original_inr'];
                 final risks = (item['main_risks'] as List<dynamic>?) ?? const [];
+                final suitability = '${item['suitability_status'] ?? 'UNKNOWN'}';
+                final isSuitable = suitability.toUpperCase() == 'SUITABLE';
                 return Container(
-                  margin: const EdgeInsets.only(top: 8),
-                  padding: const EdgeInsets.all(10),
+                  margin: const EdgeInsets.only(top: 12),
+                  padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF1F8E9),
-                    borderRadius: BorderRadius.circular(10),
+                    color: const Color(0xFFF5FAF6),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: const Color(0xFFCFE4D5)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '${item['crop_name']} (${item['suitability_status']}) — Confidence: ${item['confidence_level']}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${item['crop_name']}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 15.5,
+                                color: Color(0xFF12251D),
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: isSuitable ? const Color(0xFFE0F2E4) : const Color(0xFFFFF3E0),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              suitability,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: isSuitable ? const Color(0xFF1B5E20) : const Color(0xFFB26A00),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Est. Net Profit: ${item['expected_net_profit_inr'] != null ? '₹${item['expected_net_profit_inr']}' : 'N/A'}'
-                        '${diff != null ? ' (Diff vs original: ₹$diff)' : ''}'
-                        ' | Cost: ${item['total_cultivation_cost_inr'] != null ? '₹${item['total_cultivation_cost_inr']}' : 'N/A'}'
-                        ' | Investment: ${item['investment_requirement_inr'] != null ? '₹${item['investment_requirement_inr']}' : 'N/A'}'
-                        ' | Yield: ${item['expected_yield_t_ha'] ?? 'N/A'} t/ha'
-                        ' | Price: ${item['expected_price_inr_per_tonne'] != null ? '₹${item['expected_price_inr_per_tonne']}/t' : 'N/A'}',
-                        style: const TextStyle(fontSize: 12),
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFF142B20), Color(0xFF1D4633)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'Est. Net Profit',
+                                    style: TextStyle(fontSize: 11, color: Color(0xFFBCE6D1)),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    item['expected_net_profit_inr'] != null
+                                        ? '₹${item['expected_net_profit_inr']}'
+                                        : 'N/A',
+                                    style: const TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    'Confidence: ${item['confidence_level']}',
+                                    style: const TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFFFFE082),
+                                    ),
+                                  ),
+                                ),
+                                if (diff != null) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'vs current: ₹$diff',
+                                    style: const TextStyle(fontSize: 11, color: Color(0xFFD8EFE4)),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Duration: ${item['crop_duration_days'] ?? 'N/A'}d | Market: ${item['market_availability']} | Data: ${item['data_quality']}',
-                        style: const TextStyle(fontSize: 11, color: Colors.black54),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _buildMetricTile(
+                              icon: Icons.payments_outlined,
+                              label: 'Cost',
+                              value: item['total_cultivation_cost_inr'] != null
+                                  ? '₹${item['total_cultivation_cost_inr']}'
+                                  : 'N/A',
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _buildMetricTile(
+                              icon: Icons.account_balance_wallet_outlined,
+                              label: 'Investment',
+                              value: item['investment_requirement_inr'] != null
+                                  ? '₹${item['investment_requirement_inr']}'
+                                  : 'N/A',
+                            ),
+                          ),
+                        ],
                       ),
-                      if (risks.isNotEmpty)
-                        Text('Main risks: ${risks.join("; ")}', style: const TextStyle(fontSize: 11, color: Colors.deepOrange)),
-                      if (item['explanation'] != null)
-                        Text('${item['explanation']}', style: const TextStyle(fontSize: 11)),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _buildMetricTile(
+                              icon: Icons.grass_rounded,
+                              label: 'Expected Yield',
+                              value: '${item['expected_yield_t_ha'] ?? 'N/A'} t/ha',
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _buildMetricTile(
+                              icon: Icons.storefront_rounded,
+                              label: 'Market Price',
+                              value: item['expected_price_inr_per_tonne'] != null
+                                  ? '₹${item['expected_price_inr_per_tonne']}/t'
+                                  : 'N/A',
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (item['crop_duration_days'] != null) ...[
+                        const SizedBox(height: 8),
+                        _buildEvidenceChip(
+                          icon: Icons.schedule_rounded,
+                          label: 'Duration',
+                          value: '${item['crop_duration_days']} days',
+                          available: true,
+                        ),
+                      ],
+                      if (risks.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFF4ED),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFFFFD8BF)),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(Icons.shield_outlined, size: 15, color: Color(0xFFC84B00)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Risks: ${risks.join("; ")}',
+                                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF9A3800)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (item['explanation'] != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          '${item['explanation']}',
+                          style: TextStyle(fontSize: 12, color: Colors.grey.shade800, height: 1.35),
+                        ),
+                      ],
                     ],
                   ),
                 );
               }),
             if (_autoRecommendResult != null && geoStatus != 'AMBIGUOUS' && alts.isEmpty) ...[
-              const SizedBox(height: 8),
-              const Text(
-                'No budget-qualified or data-complete crop alternatives matched your current constraints.',
-                style: TextStyle(fontSize: 12, color: Colors.black54),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF6F8F6),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFE0E6E1)),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.info_outline_rounded, size: 17, color: Colors.grey.shade700),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'No budget-qualified or data-complete crop alternatives matched your current constraints.',
+                        style: TextStyle(fontSize: 12.5, color: Colors.black87, height: 1.35),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
             if (_autoRecommendResult != null) ...[
-              const SizedBox(height: 6),
-              const Text(
+              const SizedBox(height: 8),
+              Text(
                 'Note: Estimated profits and yields are scenario-based projections, not guaranteed returns.',
-                style: TextStyle(fontSize: 10, fontStyle: FontStyle.italic, color: Colors.black54),
+                style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Colors.grey.shade600),
               ),
+              if ((history is Map && history.isNotEmpty) ||
+                  (intensity is Map && intensity['value'] is num && intensity['unit'] == '%') ||
+                  staleWarnings.isNotEmpty ||
+                  lastUpdated != null ||
+                  dataStatus?['soil']?['source_classification'] == 'SOILGRIDS_SPATIAL_ESTIMATE' ||
+                  dataStatus?['soil']?['provenance'] == 'SOILGRIDS_SPATIAL_ESTIMATE' ||
+                  dataStatus?['telemetry']?['soilgrids']?['ph_level'] != null)
+                Theme(
+                  data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                  child: ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 4),
+                    title: Text(
+                      'Sources & calculation details',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.grey.shade700),
+                    ),
+                    children: [
+                      if (lastUpdated != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Last updated: ${_formatReadableTimestamp(lastUpdated)}',
+                              style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                            ),
+                          ),
+                        ),
+                      if (dataStatus?['soil']?['source_classification'] == 'SOILGRIDS_SPATIAL_ESTIMATE' ||
+                          dataStatus?['soil']?['provenance'] == 'SOILGRIDS_SPATIAL_ESTIMATE' ||
+                          dataStatus?['telemetry']?['soilgrids']?['ph_level'] != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            'Soil estimate: 250 m spatial grid ($soilGridsCredit).',
+                            style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                          ),
+                        ),
+                      if (intensity is Map && intensity['value'] is num && intensity['unit'] == '%')
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            'District cropping intensity (${intensity['region']}, ${intensity['applicable_season']}): ${intensity['value']}% (Kerala DES).',
+                            style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                          ),
+                        ),
+                      if (history is Map && history.isNotEmpty)
+                        for (final entry in history.entries)
+                          if (entry.value is Map && entry.value['value'] is num && entry.value['unit'] == 't/ha')
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '${entry.key} (${entry.value['region']}, ${entry.value['applicable_season']})',
+                                      style: TextStyle(fontSize: 11.5, color: Colors.grey.shade700),
+                                    ),
+                                  ),
+                                  Text(
+                                    '${entry.value['value']} t/ha',
+                                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                            ),
+                      for (final w in staleWarnings)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '• $w',
+                              style: const TextStyle(fontSize: 11.5, color: Color(0xFF9A5B00)),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
             ],
           ],
+        ),
         ),
       ),
     );
@@ -809,65 +1238,138 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
 
   Widget _buildSavedFarmContextCard(SavedFarmProfile farm) {
     final shc = farm.latestSoilHealthCard;
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: Colors.green.shade200),
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFD7E8DC)),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF1B5E20).withValues(alpha: 0.05),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'Authoritative Farm Context',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF1B5E20)),
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: BorderRadius.circular(20),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE8F5E9),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: const Icon(Icons.verified_user_rounded, color: Color(0xFF1B5E20), size: 19),
                 ),
-                TextButton(onPressed: _openOnboarding, child: const Text('Update Farm')),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Authoritative Farm Context',
+                    style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: Color(0xFF12251D)),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: _openOnboarding,
+                  style: TextButton.styleFrom(
+                    backgroundColor: const Color(0xFFF1F8F3),
+                    foregroundColor: const Color(0xFF1B5E20),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  icon: const Icon(Icons.edit_outlined, size: 15),
+                  label: const Text('Update Farm', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                ),
               ],
             ),
-            Text(
-              '${farm.district ?? "-"}, ${farm.state ?? "-"}'
-              '${(farm.subDistrict?.isNotEmpty ?? false) ? " (${farm.subDistrict})" : ""}',
-              style: const TextStyle(fontWeight: FontWeight.w600),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Icon(Icons.location_on_outlined, size: 16, color: Color(0xFF2E7D32)),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '${farm.district ?? "-"}, ${farm.state ?? "-"}'
+                    '${(farm.subDistrict?.isNotEmpty ?? false) ? " (${farm.subDistrict})" : ""}',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: Color(0xFF12251D)),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              farm.farmAreaComplete
-                  ? 'Total Area: ${farm.totalAcreage?.toStringAsFixed(2) ?? "-"} acres '
-                    '(${farm.totalAreaHa?.toStringAsFixed(4) ?? "-"} ha) • ${farm.plots.length} plot(s)'
-                  : 'Farm Area Incomplete (${farm.plots.length} plot(s)) — explicit area input required below.',
-              style: TextStyle(
-                fontSize: 13,
-                color: farm.farmAreaComplete ? Colors.black87 : Colors.orange.shade900,
-                fontWeight: farm.farmAreaComplete ? FontWeight.normal : FontWeight.w600,
-              ),
-            ),
-            if (farm.defaultSoilType != null || farm.defaultWaterSource != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  'Soil: ${farm.defaultSoilType ?? "Not specified"} • '
-                  'Water Source (descriptive): ${farm.defaultWaterSource ?? "Not specified"}',
-                  style: const TextStyle(fontSize: 12),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: farm.farmAreaComplete ? const Color(0xFFF4FAF5) : const Color(0xFFFFF8E1),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: farm.farmAreaComplete ? const Color(0xFFD7E8DC) : const Color(0xFFFFE082),
                 ),
               ),
+              child: Text(
+                farm.farmAreaComplete
+                    ? 'Total Area: ${farm.totalAcreage?.toStringAsFixed(2) ?? "-"} acres '
+                      '(${farm.totalAreaHa?.toStringAsFixed(4) ?? "-"} ha) • ${farm.plots.length} plot(s)'
+                    : 'Farm Area Incomplete (${farm.plots.length} plot(s)) — explicit area input required below.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: farm.farmAreaComplete ? const Color(0xFF1A3A2A) : Colors.orange.shade900,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (farm.defaultSoilType != null || farm.defaultWaterSource != null) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _buildEvidenceChip(
+                    icon: Icons.layers_outlined,
+                    label: 'Soil',
+                    value: farm.defaultSoilType ?? 'Not specified',
+                    available: farm.defaultSoilType != null,
+                  ),
+                  _buildEvidenceChip(
+                    icon: Icons.water_drop_outlined,
+                    label: 'Water',
+                    value: farm.defaultWaterSource ?? 'Not specified',
+                    available: farm.defaultWaterSource != null,
+                  ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 8),
             if (shc != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEAF7EE),
+                  borderRadius: BorderRadius.circular(12),
+                ),
                 child: Text(
                   'Latest Soil Health Card (#${shc.id}${shc.testingLabName != null ? " - ${shc.testingLabName}" : ""}): '
                   'pH ${shc.phLevel?.toStringAsFixed(2) ?? "Not reported"}, '
                   'OC ${shc.organicCarbonPercent != null ? "${shc.organicCarbonPercent!.toStringAsFixed(2)}%" : "Not reported"}',
-                  style: TextStyle(fontSize: 12, color: Colors.green.shade900),
+                  style: TextStyle(fontSize: 12, color: Colors.green.shade900, fontWeight: FontWeight.w600),
                 ),
               )
             else
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF6E5),
+                  borderRadius: BorderRadius.circular(12),
+                ),
                 child: Text(
                   'Soil Source: Regional survey / spatial estimate (no laboratory Soil Health Card uploaded).',
                   style: TextStyle(fontSize: 12, color: Colors.orange.shade900),
@@ -875,10 +1377,20 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               ),
             for (final w in farm.warnings)
               Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text('⚠ $w', style: TextStyle(fontSize: 12, color: Colors.orange.shade900)),
+                padding: const EdgeInsets.only(top: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.warning_amber_rounded, size: 15, color: Colors.orange.shade800),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(w, style: TextStyle(fontSize: 12, color: Colors.orange.shade900)),
+                    ),
+                  ],
+                ),
               ),
           ],
+        ),
         ),
       ),
     );

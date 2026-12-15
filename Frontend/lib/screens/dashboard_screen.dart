@@ -35,6 +35,7 @@ import '../services/voice_navigation_service.dart';
 import '../services/token_service.dart';
 import '../widgets/front_page_income_card.dart';
 import '../widgets/crop_video_backdrop.dart';
+import '../widgets/weather_alert_banner.dart';
 import '../widgets/weather_video_banner.dart';
 
 class DashboardScreen extends ConsumerStatefulWidget {
@@ -667,10 +668,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final loc = _weatherLocation ??
         "${AppState.activeFarm.district}, ${AppState.activeFarm.state}";
     final temp = "${weather.temperature.toStringAsFixed(1)}°C";
+    final weatherAlert = resolveHighestWeatherAlert(
+      _weatherData,
+      ml: l10n.isMalayalam,
+    );
     _read([
       l10n.dashboardVoiceGreeting(loc, temp),
       weatherCondition(weather.condition, l10n.isMalayalam),
-      if (_weatherAlertMessage() != null) _weatherAlertMessage()!,
+      if (weatherAlert != null) weatherAlert.spokenText,
       if (_activeHomeCrop != null) _activeHomeCrop!.cropNameLocal
     ].join('. '));
   }
@@ -689,10 +694,37 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       VoiceNavigationService.stopSpeaking();
       return;
     }
-    VoiceNavigationService.startListening(
-        context: context,
+    _openSiriVoiceSheet();
+  }
+
+  void _openSiriVoiceSheet() {
+    final screenName = _market ? 'market' : 'dashboard';
+    VoiceNavigationService.lastTranscriptNotifier.value = '';
+    VoiceNavigationService.lastResponseNotifier.value = '';
+    VoiceNavigationService.errorNotifier.value = null;
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => _SiriVoiceSheet(
+        ml: context.l10n.isMalayalam,
+        screenName: screenName,
+        plantedCrop: _planted,
         ref: ref,
-        currentScreenName: _market ? 'market' : 'dashboard');
+      ),
+    ).whenComplete(() {
+      if (VoiceNavigationService.isListening) {
+        VoiceNavigationService.stopListening();
+      }
+    });
+
+    VoiceNavigationService.startListening(
+      context: context,
+      ref: ref,
+      currentScreenName: screenName,
+      stayInOverlay: true,
+    );
   }
 
   Future<void> _fetchLiveWeather() async {
@@ -743,25 +775,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
   }
 
-  String? _weatherAlertMessage() {
-    final weather = _weatherData;
-    if (weather == null) return null;
-    for (final day in weather.forecast) {
-      if (day.maxTemp >= 36) {
-        final temp = day.maxTemp.toStringAsFixed(0);
-        return ref.read(localeProvider).languageCode == 'ml'
-            ? 'ചൂട് കൂടാൻ സാധ്യതയുണ്ട് ($temp°C). ജലസേചനം ശ്രദ്ധിക്കുക; ഉച്ചസമയത്തെ കൃഷിപ്പണി ഒഴിവാക്കുക.'
-            : 'High temperature expected ($temp°C). Check irrigation and avoid field work during peak heat.';
-      }
-    }
-    final advisory = weather.agriculturalAdvisory?.trim();
-    if (advisory != null &&
-        RegExp(r'warning|alert|heat|heavy rain|flood|drought',
-                caseSensitive: false)
-            .hasMatch(advisory)) {
-      return advisory;
-    }
-    return null;
+  String _formatSavedTimestamp(Object? raw) {
+    if (raw == null) return '';
+    final dt = raw is DateTime ? raw : DateTime.tryParse(raw.toString());
+    if (dt == null) return raw.toString();
+    final local = dt.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
   }
 
   @override
@@ -778,10 +798,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         .where((v) => v.isNotEmpty)
         .join(', ');
 
+    final activeAlert = resolveHighestWeatherAlert(_weatherData, ml: ml);
     final savedLocation =
         location.isEmpty ? AppState.userLocation.trim() : location;
     return Scaffold(
-      backgroundColor: const Color(0xFFF5FAF5),
+      backgroundColor: scaffoldTintForAlert(
+        activeAlert?.level ?? WeatherAlertLevel.none,
+      ),
       appBar: AppBar(
         elevation: 0,
         toolbarHeight: 56,
@@ -903,9 +926,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     const SizedBox(height: 2),
 
                     if (_savedAt != null || _weatherCached)
-                      Text(
-                          '${ml ? "സൂക്ഷിച്ച വിവരം" : "Saved data"} · ${_savedAt ?? _weatherData?.updatedAt ?? ""}',
-                          style: const TextStyle(color: Colors.brown)),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                            '${ml ? "സൂക്ഷിച്ച വിവരം" : "Saved data"} · ${_formatSavedTimestamp(_savedAt ?? _weatherData?.updatedAt)}',
+                            style: TextStyle(
+                                fontSize: 12, color: Colors.grey.shade700)),
+                      ),
 
                     /// Weather Video Banner
                     if (_weatherFarm == null &&
@@ -1029,7 +1056,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                           ].join(" · "),
                                           style: const TextStyle(
                                               color: Colors.white70,
-                                              fontSize: 12))
+                                              fontSize: 12)),
+                                      if (_weatherData!.feelsLike != null ||
+                                          _weatherData!.updatedAt != null)
+                                        Text(
+                                          [
+                                            if (_weatherData!.feelsLike != null)
+                                              '${ml ? "അനുഭവപ്പെടുന്നത്" : "Feels like"} ${_weatherData!.feelsLike!.round()}°C',
+                                            if (_weatherData!.updatedAt != null)
+                                              '${_weatherCached ? (ml ? "സൂക്ഷിച്ച വിവരം" : "Saved") : (ml ? "പുതുക്കിയത്" : "Updated")} ${_formatSavedTimestamp(_weatherData!.updatedAt!)}',
+                                            'Open-Meteo',
+                                          ].join(" · "),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              color: Colors.white60,
+                                              fontSize: 10.5),
+                                        ),
                                     ])),
                                 Container(
                                     width: 64,
@@ -1063,21 +1106,21 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             if (savedLocation.isNotEmpty) Text(savedLocation),
                             Text(ml ? 'കാലാവസ്ഥ' : 'Retry weather')
                           ])),
-                    const SizedBox(height: 18),
-                    ListTile(
-                      leading:
-                          const CircleAvatar(child: Icon(Icons.forum_outlined)),
-                      title: Text(ml ? 'നമുക്ക് സംസാരിക്കാം' : 'Let’s talk'),
-                      subtitle: Text(ml
-                          ? 'ചോദിക്കാം, എഴുതാം, മറുപടി കേൾക്കാം'
-                          : 'Talk or type, then ask a follow-up'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => Navigator.push(
+                    if (activeAlert != null) ...[
+                      const SizedBox(height: 12),
+                      WeatherAlertBanner(
+                        alert: activeAlert,
+                        ml: ml,
+                        onTap: () => Navigator.push(
                           context,
                           MaterialPageRoute(
-                              builder: (_) =>
-                                  AIAssistantScreen(plantedCrop: _planted))),
-                    ),
+                            builder: (_) => const AlertsScreen(),
+                          ),
+                        ),
+                        onListen: () => _read(activeAlert.spokenText),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
                     _buildHomeIncomeSection(languageCode),
                     if (_homeIsSowed && _homePrefsKey != null)
                       TextButton.icon(
@@ -1086,48 +1129,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           label: Text(ml
                               ? 'വിളവെടുപ്പ് പൂർത്തിയായി'
                               : 'Finish cycle without recording yield')),
-                    if (_weatherAlertMessage() != null) ...[
-                      const SizedBox(height: 14),
-                      Material(
-                        color: const Color(0xFFFFF8E8),
-                        borderRadius: BorderRadius.circular(16),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(16),
-                          onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                  builder: (_) => const AlertsScreen())),
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 11),
-                            decoration: BoxDecoration(
-                              border:
-                                  Border.all(color: const Color(0xFFFFD66B)),
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.warning_amber_rounded,
-                                    color: Color(0xFFB45309), size: 19),
-                                const SizedBox(width: 9),
-                                Expanded(
-                                  child: Text(
-                                    _weatherAlertMessage()!,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                        color: Color(0xFF7C3E00), fontSize: 12),
-                                  ),
-                                ),
-                                const Icon(Icons.chevron_right,
-                                    color: Color(0xFFB45309)),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
 
                     const SizedBox(height: 16),
                     Material(
@@ -1168,6 +1169,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             Icons.grid_view_rounded,
                             l10n.dashboardViewAllServices,
                             const AllServicesScreen()),
+                        _shortcut(
+                            Icons.forum_outlined,
+                            ml ? 'AI സഹായി (ചാറ്റ്)' : 'AI chat assistant',
+                            AIAssistantScreen(plantedCrop: _planted)),
                       ]),
                     ),
 
@@ -1312,37 +1317,134 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             },
           ),
           if (!_homeIsSowed && recommendations.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                        languageCode == 'ml'
-                            ? 'നിങ്ങളുടെ കൃഷിയിടത്തിന് യോജിച്ച വിളകൾ'
-                            : 'Crop ideas for your farm',
-                        style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 4),
-                    Text(languageCode == 'ml'
-                        ? 'മണ്ണ്, കാലാവസ്ഥ, വെള്ളം, ഇപ്പോഴത്തെ സീസൺ എന്നിവ പരിഗണിച്ച്'
-                        : 'Based on your farm, weather, water and current season'),
-                    for (final option in recommendations)
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(option.cropNameEn),
-                        subtitle: Text(option.rationaleLocal),
-                        trailing: const Icon(Icons.chevron_right),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0xFFD7E8DC)),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF1B5E20).withValues(alpha: 0.06),
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE8F5E9),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(Icons.eco_rounded,
+                            color: Color(0xFF1B5E20), size: 20),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              languageCode == 'ml'
+                                  ? 'നിങ്ങളുടെ കൃഷിയിടത്തിന് യോജിച്ച വിളകൾ'
+                                  : 'Crop ideas for your farm',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    color: const Color(0xFF12251D),
+                                  ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              languageCode == 'ml'
+                                  ? 'മണ്ണ്, കാലാവസ്ഥ, വെള്ളം, ഇപ്പോഴത്തെ സീസൺ എന്നിവ പരിഗണിച്ച്'
+                                  : 'Based on your farm, weather, water and current season',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: Colors.grey.shade700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  for (final option in recommendations)
+                    Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF5FAF5),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFE0EDE4)),
+                      ),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        borderRadius: BorderRadius.circular(14),
+                        clipBehavior: Clip.antiAlias,
+                        child: ListTile(
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 4),
+                        leading: Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1B5E20)
+                                .withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.agriculture_rounded,
+                              color: Color(0xFF1B5E20), size: 20),
+                        ),
+                        title: Text(
+                          option.cropNameEn,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF12251D),
+                          ),
+                        ),
+                        subtitle: Text(
+                          option.rationaleLocal,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: Colors.grey.shade700,
+                            height: 1.35,
+                          ),
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded,
+                            color: Color(0xFF1B5E20)),
                         onTap: () => _selectHomeCrop(option),
                       ),
-                  ],
-                ),
+                    ),
+                    ),
+                ],
               ),
             ),
           ],
           const SizedBox(height: 8),
-          _buildHomeDataCoverage(),
+          if (_homeDataStatus['soil'] is Map &&
+              _homeDataStatus['soil']['source_classification'] ==
+                  'SOILGRIDS_SPATIAL_ESTIMATE')
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                languageCode == 'ml'
+                    ? 'പ്രാദേശിക മണ്ണ്, വിപണി വിവരങ്ങളുടെ അടിസ്ഥാനത്തിലുള്ള അനുമാന കണക്ക് (SoilGrids v2.0, CC BY 4.0).'
+                    : 'Estimated using regional weather & SoilGrids v2.0 (CC BY 4.0) soil data.',
+                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+              ),
+            ),
           ExpansionTile(
             key: const PageStorageKey<String>('compare-farm-figures'),
             title: Text(languageCode == 'ml'
@@ -1364,136 +1466,336 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
 
     final ml = languageCode == 'ml';
-    final gaps = _homeDataStatus['missing_evidence'];
-    final missing = gaps is List
-        ? gaps
-            .whereType<String>()
-            .map((key) => switch (key) {
-                  'agmarknet' =>
-                    ml ? 'ഇന്നത്തെ വിപണി വില' : 'today’s local market prices',
-                  'omc_source' ||
-                  'diesel' =>
-                    ml ? 'ഔദ്യോഗിക ഡീസൽ വില' : 'today’s official diesel price',
-                  'soil_ph' ||
-                  'organic_carbon' ||
-                  'clay' =>
-                    ml ? 'മണ്ണ് വിവരങ്ങൾ' : 'soil readings',
-                  'temperature' ||
-                  'moisture' ||
-                  'rainfall' ||
-                  'et0' =>
-                    ml ? 'കാലാവസ്ഥാ വിവരങ്ങൾ' : 'weather readings',
-                  'sowing_window' =>
-                    ml ? 'നടീൽ സമയം' : 'a suitable sowing window',
-                  'crop_match' => ml
-                      ? 'കാലാവസ്ഥയ്ക്കും മണ്ണിനും വിപണിക്കും യോജിക്കുന്ന വിള'
-                      : 'a crop matching the season, soil, weather and market',
-                  'price_forecast' => ml
-                      ? 'സ്ഥിരീകരിച്ച വിളവെടുപ്പ് വില പ്രവചനം'
-                      : 'a validated harvest price forecast',
-                  'yield_forecast' => ml
-                      ? 'സ്ഥിരീകരിച്ച വിളവ് പ്രവചനം'
-                      : 'a validated yield forecast',
-                  'cost_coverage' =>
-                    ml ? 'പൂർണമായ ചെലവ് കണക്ക്' : 'complete cultivation costs',
-                  'budget_match' =>
-                    ml ? 'ബജറ്റിൽ ഒതുങ്ങുന്ന വിള' : 'a crop within your budget',
-                  'verified_crop_match' => ml
-                      ? 'ലാഭം സ്ഥിരീകരിക്കാവുന്ന വിള'
-                      : 'a feasible crop with verified positive returns',
-                  _ => key.replaceAll('_', ' '),
-                })
-            .toSet()
-            .join(', ')
-        : '';
-    return Column(children: [
-      Card(
-          child: ListTile(
-        title: Text(_planted == null
-            ? (ml ? 'വിള നിർദേശം' : 'Crop suggestion')
-            : (ml ? 'നട്ട വിള: $_planted' : 'Planted: $_planted')),
-        subtitle: Text(
-            missing.isNotEmpty && !_networkFailed && !_isHomeCropLoading
-                ? (ml ? 'ലഭ്യമല്ല: $missing' : 'Waiting for $missing.')
-                : _homeCropMessage ??
-                    (_isHomeCropLoading
-                        ? (ml ? 'പരിശോധിക്കുന്നു…' : 'Checking your farm…')
-                        : (ml
-                            ? 'സ്ഥിരീകരിച്ച പ്രവചനം ലഭ്യമല്ല.'
-                            : 'No verified forecast available.'))),
-        trailing: IconButton(
-            tooltip: ml
-                ? '\u0d2a\u0d41\u0d24\u0d41\u0d15\u0d4d\u0d15\u0d41\u0d15'
-                : 'Refresh crop suggestion',
-            icon: _isHomeCropLoading
-                ? const SizedBox.square(
-                    dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.refresh),
-            onPressed: _isHomeCropLoading ? null : _loadHomeCropEstimate),
-      )),
-      if (_homePrefsKey != null)
-        OutlinedButton.icon(
-            onPressed: _choosePlanting,
-            icon: const Icon(Icons.grass),
-            label: Text(_homeIsSowed
-                ? (ml ? 'നട്ട വിള തിരുത്തുക' : 'Correct planted crop')
-                : (ml ? 'ഇതിനകം നട്ടു' : 'I already planted'))),
-      _buildHomeDataCoverage(),
-      if (_homeDataStatus['soil'] is Map &&
-          _homeDataStatus['soil']['source_classification'] ==
-              'SOILGRIDS_SPATIAL_ESTIMATE')
-        const Text(
-            'Soil data: ISRIC — World Soil Information, SoilGrids v2.0 (CC BY 4.0) · Estimated',
-            style: TextStyle(fontSize: 12)),
-      ExpansionTile(
-          key: const PageStorageKey<String>('compare-farm-figures'),
-          title: Text(ml ? 'സ്വന്തം കണക്ക്' : 'Compare your own figures'),
-          children: [
-            ManualIncomePlan(
-                key: ValueKey(_store?.owner),
-                ml: ml,
-                store: _store,
-                initialCrop: _manualCrop,
-                onRead: _read)
-          ])
-    ]);
-  }
+    final telemetry = _homeDataStatus['telemetry'];
+    final seasonalRaw =
+        telemetry is Map ? telemetry['seasonal_candidates'] : null;
+    final seasonalCrops = seasonalRaw is List
+        ? seasonalRaw
+            .map((e) => e.toString().trim().toLowerCase())
+            .where((e) => e.isNotEmpty)
+            .toList()
+        : const <String>[];
+    String cropDisplayLabel(String id) {
+      switch (id) {
+        case 'paddy':
+          return ml ? 'നെല്ല്' : 'Paddy';
+        case 'banana':
+          return ml ? 'വാഴ' : 'Banana';
+        case 'groundnut':
+          return ml ? 'നിലക്കടല' : 'Groundnut';
+        case 'coconut':
+          return ml ? 'തെങ്ങ്' : 'Coconut';
+        case 'tapioca':
+          return ml ? 'കപ്പ' : 'Tapioca';
+        case 'ginger':
+          return ml ? 'ഇഞ്ചി' : 'Ginger';
+        case 'vegetables':
+          return ml ? 'പച്ചക്കറികൾ' : 'Vegetables';
+        default:
+          return id;
+      }
+    }
 
-  Widget _buildHomeDataCoverage() {
-    if (_homeDataStatus.isEmpty) return const SizedBox.shrink();
-    const labels = <String, String>{
-      'weather': 'Weather',
-      'soil': 'Soil',
-      'market': 'Market',
-      'water': 'Water',
-    };
-    return Wrap(
-      spacing: 8,
-      runSpacing: 6,
-      children: labels.entries
-          .where((entry) => _homeDataStatus[entry.key] is Map)
-          .map((entry) {
-        final raw = _homeDataStatus[entry.key];
-        final status = (raw['status'] ?? 'UNKNOWN').toString();
-        final quality = raw is Map ? raw['data_quality']?.toString() : null;
-        final available = status.toUpperCase() == 'AVAILABLE';
-        return Chip(
-          visualDensity: VisualDensity.compact,
-          avatar: Icon(
-            available ? Icons.check_circle_outline : Icons.info_outline,
-            size: 16,
-            color: available ? const Color(0xFF1B5E20) : Colors.orange.shade800,
+    final statusText = _isHomeCropLoading
+        ? (ml ? 'നിങ്ങളുടെ കൃഷിയിടം പരിശോധിക്കുന്നു…' : 'Checking your farm outlook…')
+        : _networkFailed
+            ? (_homeCropMessage ??
+                (ml
+                    ? 'ഇപ്പോൾ സെർവറുമായി ബന്ധപ്പെടാനായില്ല. വീണ്ടും ശ്രമിക്കാം.'
+                    : 'Couldn’t reach the server right now. Tap refresh to try again.'))
+            : _homeMeasuredPlot == null
+                ? (ml
+                    ? 'കൃത്യമായ ലാഭ കണക്കിനായി നിങ്ങളുടെ കൃഷിയിടത്തിന്റെ വിവരങ്ങൾ ചേർക്കുക.'
+                    : 'Add your farm location and plot size to unlock profit estimates.')
+                : (ml
+                    ? 'ലാഭ പ്രവചനത്തിന് പ്രാദേശിക ചെലവും വിലചരിത്രവും ആവശ്യമാണ്. ഇപ്പോൾ AI ഉപദേശം ചോദിക്കാം അല്ലെങ്കിൽ സ്വന്തം കണക്ക് ചേർക്കാം.'
+                    : 'Profit numbers need local costs and price history. Ask AI for live advice now, or enter your own figures below.');
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            colors: [Color(0xFF12251D), Color(0xFF1B4332)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
           ),
-          label: Text(
-            '${entry.value}: ${status.toLowerCase()}${quality != null ? ' · ${quality.toLowerCase()}' : ''}',
-          ),
-          backgroundColor:
-              available ? const Color(0xFFE8F5E9) : const Color(0xFFFFF3E0),
-          side: BorderSide.none,
-        );
-      }).toList(growable: false),
-    );
+          borderRadius: BorderRadius.circular(24),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF12251D).withValues(alpha: 0.18),
+              blurRadius: 16,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.spa_rounded,
+                            size: 14, color: Color(0xFFCCF5E5)),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            ml ? 'കൃഷി വിവരങ്ങൾ' : 'FARM FORECAST',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xFFCCF5E5),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: ml
+                      ? '\u0d2a\u0d41\u0d24\u0d41\u0d15\u0d4d\u0d15\u0d41\u0d15'
+                      : 'Refresh crop suggestion',
+                  style: IconButton.styleFrom(
+                    backgroundColor: Colors.white.withValues(alpha: 0.12),
+                  ),
+                  icon: _isHomeCropLoading
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.refresh_rounded, color: Colors.white),
+                  onPressed: _isHomeCropLoading ? null : _loadHomeCropEstimate,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              _planted == null
+                  ? (ml ? 'വിള നിർദേശം' : 'Crop suggestion')
+                  : (ml ? 'നട്ട വിള: $_planted' : 'Planted: $_planted'),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.2,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    _isHomeCropLoading
+                        ? Icons.sync_rounded
+                        : Icons.info_outline_rounded,
+                    size: 18,
+                    color: const Color(0xFFFFC107),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      statusText,
+                      style: const TextStyle(
+                        color: Color(0xFFEAF7F0),
+                        fontSize: 13.5,
+                        height: 1.38,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (seasonalCrops.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                ml ? 'ഈ സീസണിന് യോജിച്ച വിളകൾ' : 'Suitable for this season',
+                style: const TextStyle(
+                  color: Color(0xFFCCF5E5),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final id in seasonalCrops)
+                    ActionChip(
+                      backgroundColor: Colors.white.withValues(alpha: 0.14),
+                      side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.28)),
+                      label: Text(
+                        cropDisplayLabel(id),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      onPressed: () {
+                        final label = cropDisplayLabel(id);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => AIAssistantScreen(
+                              plantedCrop: label,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.45)),
+                      minimumSize: const Size(0, 42),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => AIAssistantScreen(
+                          plantedCrop: _planted,
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                    label: Text(
+                      ml ? 'AI ഉപദേശം' : 'Ask AI',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.45)),
+                      minimumSize: const Size(0, 42),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () => setState(() => _market = true),
+                    icon: const Icon(Icons.currency_rupee_rounded, size: 17),
+                    label: Text(
+                      ml ? 'വിലകൾ' : 'Prices',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (_homePrefsKey != null) ...[
+              const SizedBox(height: 10),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFFC107),
+                  foregroundColor: const Color(0xFF12251D),
+                  minimumSize: const Size(double.infinity, 46),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  elevation: 0,
+                ),
+                onPressed: _choosePlanting,
+                icon: const Icon(Icons.grass_rounded, size: 20),
+                label: Text(
+                  _homeIsSowed
+                      ? (ml ? 'നട്ട വിള തിരുത്തുക' : 'Correct planted crop')
+                      : (ml ? 'ഇതിനകം നട്ടു' : 'I already planted'),
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      const SizedBox(height: 10),
+      Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFFDCE9DF)),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          borderRadius: BorderRadius.circular(18),
+          clipBehavior: Clip.antiAlias,
+          child: ExpansionTile(
+            key: const PageStorageKey<String>('compare-farm-figures'),
+            shape: const Border(),
+            collapsedShape: const Border(),
+            leading: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE8F5E9),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.calculate_outlined,
+                  color: Color(0xFF1B5E20), size: 20),
+            ),
+            title: Text(
+              ml ? 'സ്വന്തം കണക്ക്' : 'Compare your own figures',
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF12251D),
+              ),
+            ),
+            children: [
+              ManualIncomePlan(
+                  key: ValueKey(_store?.owner),
+                  ml: ml,
+                  store: _store,
+                  initialCrop: _manualCrop,
+                  onRead: _read)
+            ]),
+        ),
+      )
+    ]);
   }
 
   Widget _shortcut(IconData icon, String title, Widget screen) {
@@ -1503,6 +1805,382 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       trailing: const Icon(Icons.chevron_right),
       onTap: () =>
           Navigator.push(context, MaterialPageRoute(builder: (_) => screen)),
+    );
+  }
+}
+
+class _SiriVoiceSheet extends StatelessWidget {
+  final bool ml;
+  final String screenName;
+  final String? plantedCrop;
+  final WidgetRef ref;
+
+  const _SiriVoiceSheet({
+    required this.ml,
+    required this.screenName,
+    required this.plantedCrop,
+    required this.ref,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<VoiceInteractionState>(
+      valueListenable: VoiceNavigationService.stateNotifier,
+      builder: (context, state, _) {
+        return ValueListenableBuilder<String>(
+          valueListenable: VoiceNavigationService.lastTranscriptNotifier,
+          builder: (context, transcript, _) {
+            return ValueListenableBuilder<String>(
+              valueListenable: VoiceNavigationService.lastResponseNotifier,
+              builder: (context, response, _) {
+                return ValueListenableBuilder<String?>(
+                  valueListenable: VoiceNavigationService.errorNotifier,
+                  builder: (context, error, _) {
+                    final isListening =
+                        state == VoiceInteractionState.listening;
+                    final isProcessing =
+                        state == VoiceInteractionState.processing;
+                    final isSpeaking = state == VoiceInteractionState.speaking;
+                    final isFailed = state == VoiceInteractionState.failed;
+
+                    final headline = isListening
+                        ? (ml ? 'കേൾക്കുന്നു… പറയൂ' : 'Listening… Speak now')
+                        : isProcessing
+                            ? (ml
+                                ? 'മറുപടി തയ്യാറാക്കുന്നു…'
+                                : 'Thinking…')
+                            : isSpeaking
+                                ? (ml ? 'സംസാരിക്കുന്നു…' : 'Speaking…')
+                                : isFailed
+                                    ? (ml
+                                        ? 'വ്യക്തമായില്ല, വീണ്ടും ശ്രമിക്കാം'
+                                        : 'Didn’t catch that')
+                                    : (ml
+                                        ? 'എന്താണ് സഹായം വേണ്ടത്?'
+                                        : 'How can I help?');
+
+                    final orbColor = isListening
+                        ? const Color(0xFF2E7D32)
+                        : isProcessing
+                            ? const Color(0xFFFFC107)
+                            : isSpeaking
+                                ? const Color(0xFF1E88E5)
+                                : const Color(0xFF1F4E37);
+
+                    return Container(
+                      padding: EdgeInsets.fromLTRB(
+                        20,
+                        12,
+                        20,
+                        20 + MediaQuery.of(context).viewInsets.bottom,
+                      ),
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [Color(0xFF102219), Color(0xFF1A3A2B)],
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                        ),
+                        borderRadius:
+                            BorderRadius.vertical(top: Radius.circular(28)),
+                      ),
+                      child: SafeArea(
+                        top: false,
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 40,
+                                height: 4,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.25),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                              const SizedBox(height: 18),
+                              GestureDetector(
+                                onTap: () {
+                                  if (isListening) {
+                                    VoiceNavigationService.stopListening();
+                                  } else if (isSpeaking) {
+                                    VoiceNavigationService.stopSpeaking();
+                                  } else if (!isProcessing) {
+                                    VoiceNavigationService.startListening(
+                                      context: context,
+                                      ref: ref,
+                                      currentScreenName: screenName,
+                                      stayInOverlay: true,
+                                    );
+                                  }
+                                },
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 250),
+                                  width: isListening ? 82 : 72,
+                                  height: isListening ? 82 : 72,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: orbColor,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: orbColor.withValues(alpha: 0.55),
+                                        blurRadius: isListening ? 24 : 12,
+                                        spreadRadius: isListening ? 4 : 1,
+                                      ),
+                                    ],
+                                    border: Border.all(
+                                      color:
+                                          Colors.white.withValues(alpha: 0.35),
+                                      width: 2,
+                                    ),
+                                  ),
+                                  child: Icon(
+                                    isListening
+                                        ? Icons.mic_rounded
+                                        : isProcessing
+                                            ? Icons.auto_awesome_rounded
+                                            : isSpeaking
+                                                ? Icons.stop_rounded
+                                                : Icons.mic_none_rounded,
+                                    color: isProcessing
+                                        ? const Color(0xFF12251D)
+                                        : Colors.white,
+                                    size: 34,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              Text(
+                                headline,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              if (transcript.isNotEmpty) ...[
+                                const SizedBox(height: 12),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 14, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        Colors.white.withValues(alpha: 0.10),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Text(
+                                    '“$transcript”',
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Color(0xFFCCF5E5),
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (response.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Text(
+                                    response,
+                                    style: const TextStyle(
+                                      color: Color(0xFF12251D),
+                                      fontSize: 14.5,
+                                      height: 1.45,
+                                    ),
+                                  ),
+                                ),
+                              ] else if (error != null &&
+                                  error.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                  error,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: Color(0xFFFFD54F),
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 14),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  _voiceSuggestionChip(
+                                    context,
+                                    label: ml ? 'വിപണി' : 'Open market',
+                                    command: VoiceCommand.openMarket,
+                                  ),
+                                  _voiceSuggestionChip(
+                                    context,
+                                    label: ml ? 'കാലാവസ്ഥ' : 'Weather',
+                                    command: VoiceCommand.openWeather,
+                                  ),
+                                  _voiceSuggestionChip(
+                                    context,
+                                    label: ml ? 'കൃഷി മാപ്പ്' : 'Farm map',
+                                    command: VoiceCommand.openFarmMap,
+                                  ),
+                                  _voiceSuggestionChip(
+                                    context,
+                                    label: ml ? 'വിള നിർദേശം' : 'Best crop?',
+                                    command: VoiceCommand.askAdvisor,
+                                    transcript: ml
+                                        ? 'ഇപ്പോൾ എന്റെ കൃഷിയിടത്തിൽ ഏത് വിളയാണ് നല്ലത്?'
+                                        : 'Which crop is best to grow on my farm now?',
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 16),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: Colors.white,
+                                        side: BorderSide(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.35),
+                                        ),
+                                        minimumSize: const Size(0, 44),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                        ),
+                                      ),
+                                      onPressed: () {
+                                        Navigator.pop(context);
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (_) => AIAssistantScreen(
+                                              plantedCrop: plantedCrop,
+                                              initialQuestion:
+                                                  transcript.isNotEmpty
+                                                      ? transcript
+                                                      : null,
+                                              initialAnswer: response.isNotEmpty
+                                                  ? response
+                                                  : null,
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                      icon: const Icon(
+                                          Icons.keyboard_alt_outlined,
+                                          size: 18),
+                                      label: Text(
+                                        ml ? 'ടൈപ്പ് ചെയ്യാം' : 'Type instead',
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor:
+                                            const Color(0xFFFFC107),
+                                        foregroundColor:
+                                            const Color(0xFF12251D),
+                                        minimumSize: const Size(0, 44),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                        ),
+                                        elevation: 0,
+                                      ),
+                                      onPressed: isProcessing
+                                          ? null
+                                          : () {
+                                              if (isListening) {
+                                                VoiceNavigationService
+                                                    .stopListening();
+                                              } else if (isSpeaking) {
+                                                VoiceNavigationService
+                                                    .stopSpeaking();
+                                              } else {
+                                                VoiceNavigationService
+                                                    .startListening(
+                                                  context: context,
+                                                  ref: ref,
+                                                  currentScreenName: screenName,
+                                                  stayInOverlay: true,
+                                                );
+                                              }
+                                            },
+                                      icon: Icon(
+                                        isListening || isSpeaking
+                                            ? Icons.stop_rounded
+                                            : Icons.mic_rounded,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        isListening || isSpeaking
+                                            ? (ml ? 'നിർത്തുക' : 'Stop')
+                                            : (ml ? 'വീണ്ടും ചോദിക്കൂ' : 'Ask'),
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w800),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _voiceSuggestionChip(
+    BuildContext context, {
+    required String label,
+    required VoiceCommand command,
+    String? transcript,
+  }) {
+    return ActionChip(
+      backgroundColor: Colors.white.withValues(alpha: 0.12),
+      side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      label: Text(
+        label,
+        style: const TextStyle(
+          color: Color(0xFFEAF7F0),
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      onPressed: () {
+        if (transcript != null) {
+          VoiceNavigationService.lastTranscriptNotifier.value = transcript;
+        }
+        VoiceNavigationService.executeCommand(
+          context: context,
+          command: command,
+          transcript: transcript,
+          ref: ref,
+          currentScreenName: screenName,
+          stayInOverlay: true,
+        );
+      },
     );
   }
 }

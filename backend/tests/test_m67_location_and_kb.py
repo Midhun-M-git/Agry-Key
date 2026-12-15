@@ -492,3 +492,56 @@ def test_missing_forecasts_block_recommendations_with_and_without_budget(db_sess
         assert unbounded_body["data_collection_status"]["missing_evidence"] == body["data_collection_status"]["missing_evidence"]
     finally:
         app.dependency_overrides.clear()
+
+
+def test_run_soil_spatial_job_commits_cached_estimate(monkeypatch):
+    """Scheduler job must commit the SAVEPOINT-flushed SoilGrids row before closing its session."""
+    from unittest.mock import patch
+    from app.core.database import SessionLocal
+    from app.intelligence.ingestion.scheduler import DataIngestionScheduler
+    from app.intelligence.ingestion.soil_ingestor import soil_ingestor
+    from app.models.soil import SoilSpatialEstimate
+
+    sched = DataIngestionScheduler()
+    monkeypatch.setattr(sched, "_priority_districts", lambda: ["palakkad"])
+
+    sample_payload = {
+        "properties": {
+            "layers": [
+                {"name": "phh2o", "depths": [{"values": {"mean": 57}}]},
+                {"name": "soc", "depths": [{"values": {"mean": 355}}]},
+                {"name": "nitrogen", "depths": [{"values": {"mean": 360}}]},
+                {"name": "clay", "depths": [{"values": {"mean": 257}}]},
+                {"name": "sand", "depths": [{"values": {"mean": 481}}]},
+            ]
+        }
+    }
+    check_db = SessionLocal()
+    try:
+        check_db.query(SoilSpatialEstimate).filter(SoilSpatialEstimate.district == "Palakkad").delete()
+        check_db.commit()
+
+        with patch.object(soil_ingestor.adapter, "fetch_point", return_value=sample_payload):
+            results = sched.run_soil_spatial_job()
+
+        assert results == [{"district": "Palakkad", "cached": True}]
+
+        # Verify from a brand-new session that the row survived db.close()
+        fresh_db = SessionLocal()
+        try:
+            saved = (
+                fresh_db.query(SoilSpatialEstimate)
+                .filter(SoilSpatialEstimate.district == "Palakkad")
+                .first()
+            )
+            assert saved is not None
+            assert saved.ph_level == 5.7
+            assert saved.total_nitrogen_cg_per_kg == 360.0
+            assert saved.total_nitrogen_unit == "cg/kg"
+            assert saved.data_quality == "ESTIMATED"
+            fresh_db.delete(saved)
+            fresh_db.commit()
+        finally:
+            fresh_db.close()
+    finally:
+        check_db.close()

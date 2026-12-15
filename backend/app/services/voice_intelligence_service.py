@@ -12,10 +12,12 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.agents.llm_client import llm_client
 from app.intelligence.constants import DataQuality, ValidationStatus
+from app.intelligence.processing.normalizer import normalize_commodity_name
 from app.models.economics import MarketPriceTrend
 from app.models.scheme import Scheme
 from app.services.agmarknet_fetcher import agmarknet_fetcher
@@ -96,27 +98,27 @@ _INTENT_KEYWORDS: Dict[str, List[str]] = {
     ],
 }
 
-_COMMON_CROPS = [
-    "paddy", "rice", "banana", "plantain", "coconut", "rubber", "pepper",
-    "black pepper", "pineapple", "ginger", "turmeric", "tapioca", "yams",
-    "vegetable", "vegetables", "tomato", "onion", "maize", "corn", "ragi",
-    "finger millet", "sugarcane", "cowpea", "greengram", "pulses", "cotton",
-    "coffee", "tea", "cardamom", "arecanut", "cocoa", "cashew", "millet",
-]
-
 # Priority order for tie-breaking when several intents score.
 _INTENT_ORDER = [
     "market_price", "price_forecast", "best_crop", "land_suitability",
     "weather", "scheme",
 ]
 
+# Multi-word names MUST come before single words so e.g. "black pepper" wins over "pepper"
+# and "cluster beans" wins over "beans". ASCII entries use whole-word regex matching so
+# e.g. "rice" never matches inside "price".
 _COMMON_CROPS = [
-    "paddy", "rice", "banana", "plantain", "coconut", "rubber", "pepper",
-    "black pepper", "pineapple", "ginger", "turmeric", "tapioca", "yams",
-    "vegetable", "vegetables", "tomato", "onion", "maize", "corn", "ragi",
-    "finger millet", "sugarcane", "cowpea", "greengram", "pulses", "cotton",
-    "coffee", "tea", "cardamom", "arecanut", "cocoa", "cashew", "millet",
-    " разно", "-html",
+    "cluster beans", "black pepper", "finger millet", "ladies finger",
+    "bottle gourd", "bitter gourd", "snake gourd", "elephant yam",
+    "green chilli", "bengal gram", "black gram", "green gram", "red gram",
+    "paddy", "rice", "banana", "plantain", "coconut", "copra", "rubber",
+    "pepper", "pineapple", "ginger", "turmeric", "tapioca", "yams",
+    "vegetables", "vegetable", "tomato", "onion", "potato", "bhindi",
+    "brinjal", "cabbage", "carrot", "cucumber", "pumpkin", "drumstick",
+    "beans", "maize", "corn", "ragi", "jowar", "bajra", "wheat", "barley",
+    "sugarcane", "cowpea", "greengram", "pulses", "cotton", "groundnut",
+    "mustard", "sesamum", "coffee", "tea", "cardamom", "arecanut", "cocoa",
+    "cashew", "millet", "papaya", "lemon",
     # Indic crop names
     "padippura", "padippu", "vaazhai", "thengu", "paruthi", "milagu",
     "nellikai", "panchamirtham", "valli", "keppai",
@@ -146,12 +148,21 @@ def extract_crop(question: str) -> Optional[str]:
     """Best-effort crop/commodity extraction from the question text."""
     t = question.lower()
     for crop in _COMMON_CROPS:
-        if crop in t:
+        if crop.isascii():
+            if re.search(rf"\b{re.escape(crop)}\b", t):
+                return crop
+        elif crop in t:
             return crop
-    # fall back: word after "price of|rate of|market of|விலை|വില of"
-    m = re.search(r"(?:price|rate|market|cost)\s+(?:of|for)\s+([a-zA-Z]+)", t)
+    # Fall back: commodity phrase after "price/rate/market/cost of|for ..."
+    m = re.search(
+        r"(?:price|prices|rate|rates|market|cost)\s+(?:of|for)\s+([a-zA-Z][a-zA-Z\s-]{1,40}?)"
+        r"(?:\s+(?:in|at|near|from|today|tomorrow|right\s+now)\b|[?.!,]|$)",
+        t,
+    )
     if m:
-        return m.group(1)
+        candidate = " ".join(m.group(1).split()).strip("-")
+        if candidate:
+            return candidate
     return None
 
 
@@ -169,7 +180,16 @@ def _latest_mandi_prices(db: Session, district: str, state: str, crop: Optional[
     if state:
         query = query.filter(MarketPriceTrend.state.ilike(f"%{state}%"))
     if crop:
-        query = query.filter(MarketPriceTrend.commodity_name.ilike(f"%{crop}%"))
+        norm_crop = normalize_commodity_name(crop)
+        if norm_crop and norm_crop.lower() != crop.lower():
+            query = query.filter(
+                or_(
+                    MarketPriceTrend.commodity_name.ilike(f"%{crop}%"),
+                    MarketPriceTrend.commodity_name.ilike(f"%{norm_crop}%"),
+                )
+            )
+        else:
+            query = query.filter(MarketPriceTrend.commodity_name.ilike(f"%{crop}%"))
 
     rows = query.order_by(
         MarketPriceTrend.observation_date.desc(),
@@ -244,7 +264,7 @@ def _fetch_optimizer_facts(db: Session, state: str, district: str, lat: Optional
     try:
         result = financial_crop_optimizer.optimize(
             state=state or "", district=district or "", acreage=1.0,
-            soil_type="RED_LOAMY", water_source="BOREWELL",
+            soil_type="UNSPECIFIED", water_source="UNSPECIFIED",
             latitude=lat or 0.0, longitude=lng or 0.0, db=db,
         )
         return {"recommendations": result, "data_quality": "ok" if result else "unavailable"}

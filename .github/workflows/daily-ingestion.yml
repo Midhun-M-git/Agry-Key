@@ -62,12 +62,13 @@ jobs:
           CORS_ORIGINS: ${{ vars.CORS_ORIGINS || 'https://agry-key.onrender.com' }}
           OTP_PROVIDER: twilio
           TWILIO_VERIFY_SERVICE_SID: ${{ secrets.TWILIO_VERIFY_SERVICE_SID }}
-          INGEST_MODE: ${{ inputs.mode || 'learn' }}
+          INGEST_MODE: ${{ inputs.mode || 'daily' }}
           DISTRICTS: ${{ inputs.districts || vars.PRIORITY_DISTRICTS || 'Palakkad,Thrissur,Ernakulam' }}
           DAYS_BACK: ${{ inputs.days_back || '30' }}
           OMP_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
           DATA_GOV_IN_API_KEY: ${{ secrets.DATA_GOV_IN_API_KEY }}
+          DATA_GOV_IN_TIMEOUT_SECONDS: "20.0"
         run: |
           : "${DATABASE_URL:?Set DATABASE_URL to the persistent application database}"
           if [ "$INGEST_MODE" = learn ]; then

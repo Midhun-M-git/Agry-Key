@@ -27,6 +27,7 @@ def main() -> int:
     parser.add_argument("--reviewed-version", type=int, help="Validated price model ID for manual publication")
     parser.add_argument("--districts", type=str, default=None, help="Comma-separated priority districts")
     parser.add_argument("--days-back", type=int, default=30, help="Lookback days for weather backfill mode")
+    parser.add_argument("--market-csv", type=str, default=None, help="Path to AGMARKNET market CSV export")
     parser.add_argument("--fuel-csv", type=str, default=None)
     parser.add_argument("--production-csv", type=str, default=None)
     parser.add_argument("--cost-csv", type=str, default=None)
@@ -38,6 +39,9 @@ def main() -> int:
     if args.districts:
         os.environ["PRIORITY_DISTRICTS"] = args.districts
         settings.PRIORITY_DISTRICTS = args.districts
+    if args.market_csv:
+        os.environ["MARKET_HISTORY_CSV_PATH"] = args.market_csv
+        settings.MARKET_HISTORY_CSV_PATH = args.market_csv
 
     if args.dry_run:
         print(

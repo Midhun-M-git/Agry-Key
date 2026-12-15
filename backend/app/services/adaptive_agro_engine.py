@@ -4,7 +4,7 @@ from hashlib import sha256
 import math
 from statistics import median
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.models.economics import MarketPriceTrend
 from app.models.learning import LearningObservation, OnlineModel
@@ -61,8 +61,11 @@ def harvest_scope(profile_id, plot_id, crop_id):
 
 def learn_live_prices(db, districts):
     """One robust district median per crop, unit and trading date, never archived fixtures."""
+    lower_districts = [d.strip().lower() for d in districts if d and d.strip()]
+    if not lower_districts:
+        return 0
     rows = db.query(MarketPriceTrend).filter(
-        *market_evidence(), MarketPriceTrend.district.in_(districts),
+        *market_evidence(), func.lower(MarketPriceTrend.district).in_(lower_districts),
         MarketPriceTrend.source_id.like("data_gov_in:%"),
         MarketPriceTrend.official_source == "Agmarknet Live API (data.gov.in)",
         MarketPriceTrend.is_live.is_(True), MarketPriceTrend.data_quality == "LIVE",

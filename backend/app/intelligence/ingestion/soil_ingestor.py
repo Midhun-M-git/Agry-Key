@@ -55,7 +55,7 @@ def _infer_texture(clay_pct: Optional[float], sand_pct: Optional[float]) -> Opti
 class SoilGridsAdapter(BaseSourceAdapter):
     """ISRIC SoilGrids v2.0 250m spatial soil property adapter (estimated spatial fallback only)."""
 
-    def __init__(self, timeout_seconds: float = 5.0):
+    def __init__(self, timeout_seconds: float = 8.0):
         self.timeout_seconds = timeout_seconds
 
     def get_metadata(self) -> SourceAdapterMetadata:

@@ -47,6 +47,13 @@ def test_extract_crop():
     assert extract_crop("hello") is None
 
 
+def test_extract_crop_word_boundaries_no_false_substring_match():
+    assert extract_crop("What is the mandi price for Cluster beans in Palakkad?") == "cluster beans"
+    assert extract_crop("What is the current market price in Palakkad?") is None
+    assert extract_crop("Wait at the corner store") is None
+    assert extract_crop("What is the mandi price for Drumstick in Thrissur?") == "drumstick"
+
+
 def test_answer_voice_query_general_always_answers():
     db = SessionLocal()
     try:

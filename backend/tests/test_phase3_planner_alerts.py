@@ -318,3 +318,54 @@ def test_crop_planner_fixture_with_two_crops_traceable_numbers():
     assert profile["soil_ph"]["entered_by_farmer"] is True
     assert profile["soil_ph"]["value"] == 5.8
     assert profile["soil_ph"]["source_label"] == "Farmer Entry"
+
+
+def test_crop_planner_db_loader_skips_crop_without_verified_market_price():
+    """Missing MarketPriceTrend must never become ₹0/quintal and fake a negative profit."""
+    from decimal import Decimal
+    from app.models.economics import CropCost, CropSuitability
+
+    db = SessionLocal()
+    suit = None
+    cost = None
+    try:
+        district = "PriceMissingGuardDistrict"
+        crop_name = "PriceMissingGuardCrop"
+        suit = CropSuitability(
+            crop_name=crop_name,
+            state="Kerala",
+            district=district,
+            soil_type="LATERITE",
+            water_source="BOREWELL",
+            growing_season="kharif",
+            min_ph=Decimal("5.5"),
+            max_ph=Decimal("7.0"),
+        )
+        cost = CropCost(
+            crop_name=crop_name,
+            state="Kerala",
+            district=district,
+            expected_yield_quintals_per_acre=Decimal("20.0"),
+            seed_cost_per_acre=Decimal("1000.0"),
+            fertilizer_cost_per_acre=Decimal("2000.0"),
+            labor_cost_per_acre=Decimal("5000.0"),
+        )
+        db.add_all([suit, cost])
+        db.commit()
+
+        res = financial_crop_optimizer.optimize(
+            state="Kerala",
+            district=district,
+            acreage=1.0,
+            db=db,
+        )
+        assert res["status"] == "unavailable"
+        assert res["all_ranked_crops"] == []
+    finally:
+        db.rollback()
+        if cost is not None and cost.id is not None:
+            db.delete(cost)
+        if suit is not None and suit.id is not None:
+            db.delete(suit)
+        db.commit()
+        db.close()

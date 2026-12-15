@@ -6,8 +6,10 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.intelligence.constants import DataQuality, ValidationStatus
+from app.intelligence.processing.evidence import today_ist
 from app.models.climate import WeatherObservation
 from app.services.data_fetcher import data_fetcher_service
+from app.services.official_weather_alerts import fetch_official_weather_alerts
 
 router = APIRouter(prefix="/weather", tags=["Weather"])
 
@@ -39,6 +41,15 @@ def get_weather(
     }
 
 
+@router.get("/alerts")
+async def get_official_alerts(
+    state: str = Query(default="Kerala", max_length=80, description="State name"),
+    district: str = Query(default="", max_length=80, description="District name"),
+):
+    """Return active official NDMA SACHET / IMD-SDMA CAP 1.2 weather alerts for the district."""
+    return await fetch_official_weather_alerts(state=state, district=district)
+
+
 @router.get("/history")
 def get_weather_history(
     district: str = Query(..., min_length=1, description="District name"),
@@ -51,6 +62,9 @@ def get_weather_history(
         .filter(
             WeatherObservation.district.ilike(district.strip()),
             WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+            WeatherObservation.observation_type == "HISTORICAL_DAILY",
+            WeatherObservation.data_quality == DataQuality.HISTORICAL.value,
+            WeatherObservation.observation_date <= today_ist(),
         )
         .order_by(WeatherObservation.observation_date.desc())
         .limit(limit)

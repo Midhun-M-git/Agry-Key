@@ -37,6 +37,18 @@ void main() {
       expect(VoiceNavigationService.parseCommand('മലയാളം'), VoiceCommand.changeLanguage);
     });
 
+    test('Parses extended Siri navigation commands in English and Malayalam', () {
+      expect(VoiceNavigationService.parseCommand('open farm map'), VoiceCommand.openFarmMap);
+      expect(VoiceNavigationService.parseCommand('കൃഷിയിടത്തിന്റെ മാപ്പ്'), VoiceCommand.openFarmMap);
+      expect(VoiceNavigationService.parseCommand('open profit planner'), VoiceCommand.openProfitPlanner);
+      expect(VoiceNavigationService.parseCommand('ലാഭം കണക്കാക്കുക'), VoiceCommand.openProfitPlanner);
+      expect(VoiceNavigationService.parseCommand('open my products'), VoiceCommand.openProducts);
+      expect(VoiceNavigationService.parseCommand('open my orders'), VoiceCommand.openOrders);
+      expect(VoiceNavigationService.parseCommand('open profile'), VoiceCommand.openProfile);
+      expect(VoiceNavigationService.parseCommand('പ്രൊഫൈൽ'), VoiceCommand.openProfile);
+      expect(VoiceNavigationService.parseCommand('open ai chat'), VoiceCommand.openAssistant);
+    });
+
     test('Strictly rejects non-allowlisted and dangerous input', () {
       expect(VoiceNavigationService.parseCommand(''), isNull);
       expect(VoiceNavigationService.parseCommand('   '), isNull);

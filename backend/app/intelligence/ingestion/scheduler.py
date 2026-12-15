@@ -228,13 +228,21 @@ class DataIngestionScheduler:
         results = []
         try:
             for district in self._priority_districts():
-                if district not in DISTRICT_CENTROIDS:
+                key = district.strip().title()
+                if key not in DISTRICT_CENTROIDS:
                     continue
-                state, lat, lng = DISTRICT_CENTROIDS[district]
-                row = soil_ingestor.get_or_fetch_soilgrids(
-                    db, latitude=lat, longitude=lng, state=state, district=district, allow_remote=True
-                )
-                results.append({"district": district, "cached": row is not None})
+                state, lat, lng = DISTRICT_CENTROIDS[key]
+                try:
+                    row = soil_ingestor.get_or_fetch_soilgrids(
+                        db, latitude=lat, longitude=lng, state=state, district=key, allow_remote=True
+                    )
+                    if row is not None:
+                        db.commit()
+                    results.append({"district": key, "cached": row is not None})
+                except Exception:
+                    db.rollback()
+                    logger.exception("[DataIngestionScheduler] SoilGrids cache commit failed for %s", key)
+                    results.append({"district": key, "cached": False, "status": "FAILED"})
         finally:
             db.close()
         return results

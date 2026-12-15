@@ -273,7 +273,7 @@ def resolve_farmer_soil_with_provenance(
             eff_lon = None
             coord_source = None
 
-    return soil_ingestor.resolve_soil_with_provenance(
+    result = soil_ingestor.resolve_soil_with_provenance(
         db,
         farmer_profile_id=profile.id,
         plot_id=plot_id,
@@ -286,3 +286,6 @@ def resolve_farmer_soil_with_provenance(
         coordinate_source=coord_source,
         allow_remote_soilgrids=allow_remote_soilgrids,
     )
+    if allow_remote_soilgrids and result.get("data_quality") == "ESTIMATED":
+        db.commit()
+    return result

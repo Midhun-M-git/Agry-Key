@@ -1,3 +1,104 @@
+enum WeatherAlertLevel {
+  none(-1),
+  advisory(0),
+  yellow(1),
+  orange(2),
+  heatStroke(3),
+  red(4);
+
+  const WeatherAlertLevel(this.priority);
+  final int priority;
+
+  static WeatherAlertLevel fromApi(String? raw) {
+    switch ((raw ?? '').trim().toUpperCase()) {
+      case 'RED':
+        return WeatherAlertLevel.red;
+      case 'HEAT_STROKE':
+      case 'HEATSTROKE':
+        return WeatherAlertLevel.heatStroke;
+      case 'ORANGE':
+        return WeatherAlertLevel.orange;
+      case 'YELLOW':
+        return WeatherAlertLevel.yellow;
+      case 'ADVISORY':
+        return WeatherAlertLevel.advisory;
+      default:
+        return WeatherAlertLevel.none;
+    }
+  }
+
+  String toApi() {
+    switch (this) {
+      case WeatherAlertLevel.red:
+        return 'RED';
+      case WeatherAlertLevel.heatStroke:
+        return 'HEAT_STROKE';
+      case WeatherAlertLevel.orange:
+        return 'ORANGE';
+      case WeatherAlertLevel.yellow:
+        return 'YELLOW';
+      case WeatherAlertLevel.advisory:
+        return 'ADVISORY';
+      case WeatherAlertLevel.none:
+        return 'NONE';
+    }
+  }
+}
+
+class WeatherAlert {
+  final WeatherAlertLevel level;
+  final String event;
+  final String headlineEn;
+  final String headlineMl;
+  final String? instruction;
+  final String? areaDesc;
+  final String? expires;
+  final String source;
+  final bool isOfficial;
+
+  const WeatherAlert({
+    required this.level,
+    required this.event,
+    required this.headlineEn,
+    this.headlineMl = '',
+    this.instruction,
+    this.areaDesc,
+    this.expires,
+    this.source = 'NDMA SACHET / IMD-SDMA CAP 1.2',
+    this.isOfficial = true,
+  });
+
+  factory WeatherAlert.fromJson(Map<String, dynamic> json) {
+    return WeatherAlert(
+      level: WeatherAlertLevel.fromApi(json['alert_level'] as String?),
+      event: json['event'] as String? ?? 'Weather Alert',
+      headlineEn: json['headline_en'] as String? ?? '',
+      headlineMl: json['headline_ml'] as String? ?? '',
+      instruction: json['instruction'] as String?,
+      areaDesc: json['area_desc'] as String?,
+      expires: json['expires'] as String?,
+      source: json['official_source'] as String? ??
+          json['source'] as String? ??
+          'NDMA SACHET / IMD-SDMA CAP 1.2',
+      isOfficial: json['is_official'] as bool? ?? true,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'alert_level': level.toApi(),
+      'event': event,
+      'headline_en': headlineEn,
+      'headline_ml': headlineMl,
+      if (instruction != null) 'instruction': instruction,
+      if (areaDesc != null) 'area_desc': areaDesc,
+      if (expires != null) 'expires': expires,
+      'official_source': source,
+      'is_official': isOfficial,
+    };
+  }
+}
+
 class ForecastDay {
   final double? precipitationMm;
   final String date;
@@ -56,6 +157,7 @@ class WeatherData {
   final double rainfallMm;
   final double? topsoilMoistureM3M3;
   final List<ForecastDay> forecast;
+  final List<WeatherAlert> officialAlerts;
   final String? agriculturalAdvisory;
   final DateTime? updatedAt;
 
@@ -75,12 +177,14 @@ class WeatherData {
     this.rainfallMm = 0.0,
     this.topsoilMoistureM3M3,
     this.forecast = const [],
+    this.officialAlerts = const [],
     this.agriculturalAdvisory,
     this.updatedAt,
   });
 
   factory WeatherData.fromJson(Map<String, dynamic> json) {
     final rawForecast = json['forecast'] as List<dynamic>? ?? [];
+    final rawAlerts = json['official_alerts'] as List<dynamic>? ?? [];
     return WeatherData(
       latitude: (json['latitude'] as num?)?.toDouble(),
       longitude: (json['longitude'] as num?)?.toDouble(),
@@ -99,6 +203,10 @@ class WeatherData {
           (json['soil_moisture_0_to_1cm_m3_m3'] as num?)?.toDouble(),
       forecast: rawForecast
           .map((f) => ForecastDay.fromJson(f as Map<String, dynamic>))
+          .toList(),
+      officialAlerts: rawAlerts
+          .whereType<Map<String, dynamic>>()
+          .map(WeatherAlert.fromJson)
           .toList(),
       agriculturalAdvisory: json['agricultural_advisory'] as String?,
       updatedAt: json['updated_at'] != null
@@ -125,6 +233,8 @@ class WeatherData {
       if (topsoilMoistureM3M3 != null)
         'soil_moisture_0_to_1cm_m3_m3': topsoilMoistureM3M3,
       'forecast': forecast.map((f) => f.toJson()).toList(),
+      if (officialAlerts.isNotEmpty)
+        'official_alerts': officialAlerts.map((a) => a.toJson()).toList(),
       if (agriculturalAdvisory != null)
         'agricultural_advisory': agriculturalAdvisory,
       if (updatedAt != null) 'updated_at': updatedAt!.toIso8601String(),

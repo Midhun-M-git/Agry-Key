@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import '../core/app_state.dart';
 import '../l10n/app_localizations.dart';
+import '../models/farm.dart';
 import '../models/notification.dart';
 import '../services/alerts_service.dart';
 import '../widgets/error_widget.dart';
@@ -89,9 +91,26 @@ class _AlertsScreenState extends State<AlertsScreen> {
             icon: const Icon(Icons.cloud_sync, color: Colors.white),
             tooltip: l10n.actionSyncWeather,
             onPressed: () async {
+              final farm = AppState.activeFarm;
+              final lat = farm.latitude;
+              final lng = farm.longitude;
+              if (!SavedFarmProfile.validCoordinates(lat, lng)) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        l10n.isMalayalam
+                            ? 'കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ ലഭിക്കാൻ ആദ്യം കൃഷിയിടത്തിന്റെ സ്ഥലം നൽകുക.'
+                            : 'Set your farm location first to sync weather alerts.',
+                      ),
+                    ),
+                  );
+                }
+                return;
+              }
               final count = await AlertsService.syncWeatherAlerts(
-                lat: 10.7867,
-                lng: 76.6547,
+                lat: lat,
+                lng: lng,
               );
               if (mounted) {
                 final msg = "${l10n.alertsWeatherSynced} ($count)";

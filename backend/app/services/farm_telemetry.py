@@ -126,23 +126,38 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
         profile.canonical_market_name.casefold() for name in market or ()
         if (profile := agricultural_data_service.get_crop_profile(name))
     }
-    eligible, excluded = [], {}
+    eligible, seasonal_candidates, excluded = [], [], {}
     for crop in agricultural_data_service.list_supported_crops():
         windows = KAU_ICAR_SUPPLEMENTAL_METADATA.get(crop.crop_id, {}).get("seasons", [])
-        compatible = {"KHARIF": {"KHARIF", "VIRIPPU"}, "RABI": {"RABI", "MUNDAKAN"},
-                      "ZAID": {"ZAID", "SUMMER", "PUNCHA"}}[season]
-        if not any(w.season_name in compatible and day.month in (w.planting_months or ())
-                   and w.region.casefold() == state.casefold() for w in windows):
+        compatible = {
+            "KHARIF": {"KHARIF", "VIRIPPU"},
+            "RABI": {"RABI", "MUNDAKAN", "PUNCHA"},
+            "ZAID": {"ZAID", "SUMMER", "PUNCHA"},
+        }[season]
+        matches_season = any(
+            state.casefold() in w.region.casefold()
+            and (
+                (w.season_name in compatible and day.month in (w.planting_months or ()))
+                or (w.season_name == "ALL_SEASON" and (not w.planting_months or day.month in w.planting_months))
+            )
+            for w in windows
+        )
+        if not matches_season:
             excluded[crop.crop_id] = "sowing_window"
         elif checks["soil_ph"] and not crop.ph_tolerable[0] <= soil["ph_level"] <= crop.ph_tolerable[1]:
             excluded[crop.crop_id] = "soil_ph"
         elif checks["temperature"] and not crop.temp_tolerable_c[0] <= weather["temperature_c"] <= crop.temp_tolerable_c[1]:
             excluded[crop.crop_id] = "temperature"
-        elif not (market_names & {crop.crop_name.casefold(), crop.canonical_market_name.casefold()}):
-            excluded[crop.crop_id] = "agmarknet"
-        elif not missing:
-            eligible.append(crop.crop_id)
-    return dict(season=season, missing=missing, eligible=eligible, excluded=excluded,
+        else:
+            # Agronomically suitable for this season/soil/temp even when profit
+            # forecast inputs (fuel/cost/24-mo price model) are still incomplete.
+            seasonal_candidates.append(crop.crop_id)
+            if not (market_names & {crop.crop_name.casefold(), crop.canonical_market_name.casefold()}):
+                excluded[crop.crop_id] = "agmarknet"
+            elif not missing:
+                eligible.append(crop.crop_id)
+    return dict(season=season, missing=missing, eligible=eligible,
+                seasonal_candidates=seasonal_candidates, excluded=excluded,
                 soilgrids=soil, open_meteo=weather, nasa_power=nasa, fuel=fuel, agmarknet=market or [])
 
 

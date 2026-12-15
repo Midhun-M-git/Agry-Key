@@ -243,44 +243,84 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   Widget _chatBubble(Map<String, dynamic> msg) {
     final isUser = msg['isUser'] as bool;
-    return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 5),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        constraints:
-            BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.8),
-        decoration: BoxDecoration(
-          color: isUser ? Colors.green : Colors.white,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(16),
-            topRight: const Radius.circular(16),
-            bottomLeft: Radius.circular(isUser ? 16 : 4),
-            bottomRight: Radius.circular(isUser ? 4 : 16),
-          ),
-          border: isUser ? null : Border.all(color: Colors.green.shade200),
-          boxShadow: [
-            BoxShadow(
-                color: Colors.black.withValues(alpha: 0.05),
-                blurRadius: 4,
-                offset: const Offset(0, 2)),
-          ],
+    final bubble = Container(
+      margin: const EdgeInsets.symmetric(vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.of(context).size.width * (isUser ? 0.78 : 0.76),
+      ),
+      decoration: BoxDecoration(
+        gradient: isUser
+            ? const LinearGradient(
+                colors: [Color(0xFF142A20), Color(0xFF1E5638)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              )
+            : null,
+        color: isUser ? null : Colors.white,
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(18),
+          topRight: const Radius.circular(18),
+          bottomLeft: Radius.circular(isUser ? 18 : 6),
+          bottomRight: Radius.circular(isUser ? 6 : 18),
         ),
-        child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(msg['text'] as String,
-                  style: TextStyle(
-                      color: isUser ? Colors.white : Colors.black87,
-                      fontSize: 15,
-                      height: 1.4)),
-              if (msg['retry'] != null)
-                TextButton(
-                    onPressed:
-                        _isLoading ? null : () => _sendQuestion(msg['retry']),
-                    child: const Text('Retry')),
-            ]),
+        border: isUser ? null : Border.all(color: const Color(0xFFD7E8DC)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isUser ? 0.10 : 0.04),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(msg['text'] as String,
+                style: TextStyle(
+                    color: isUser ? Colors.white : const Color(0xFF15291E),
+                    fontSize: 14.5,
+                    height: 1.45)),
+            if (msg['retry'] != null) ...[
+              const SizedBox(height: 6),
+              TextButton.icon(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    backgroundColor: const Color(0xFFE8F5E9),
+                    foregroundColor: const Color(0xFF1B5E20),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed:
+                      _isLoading ? null : () => _sendQuestion(msg['retry']),
+                  icon: const Icon(Icons.refresh_rounded, size: 15),
+                  label: const Text('Retry', style: TextStyle(fontWeight: FontWeight.w700))),
+            ],
+          ]),
+    );
+
+    if (isUser) {
+      return Align(alignment: Alignment.centerRight, child: bubble);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Container(
+            width: 30,
+            height: 30,
+            margin: const EdgeInsets.only(right: 8, bottom: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFF12251D),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.eco_rounded, size: 16, color: Color(0xFFFFC107)),
+          ),
+          Flexible(child: bubble),
+        ],
       ),
     );
   }
@@ -289,9 +329,16 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: ActionChip(
-        backgroundColor: Colors.green.shade100,
+        elevation: 0,
+        backgroundColor: Colors.white,
+        side: const BorderSide(color: Color(0xFFCDE2D3)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        avatar: const Icon(Icons.auto_awesome, size: 14, color: Color(0xFF1B5E20)),
         label: Text(title,
-            style: TextStyle(color: Colors.green.shade900, fontSize: 13)),
+            style: const TextStyle(
+                color: Color(0xFF12251D),
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600)),
         onPressed: () => _sendQuestion(question),
       ),
     );
@@ -300,20 +347,61 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   @override
   Widget build(BuildContext context) {
     AppState.watchAll(ref);
+    final farmDistrict = AppState.activeFarm.district.trim();
+    final planted = widget.plantedCrop?.trim();
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF5FAF5),
+      backgroundColor: const Color(0xFFF4F9F5),
       appBar: AppBar(
-        backgroundColor: Colors.green,
-        title: Text(
-          L10n.get('AI Assistant', 'AI സഹായി', 'AI सहायक', 'AI உதவியாளர்'),
-          style:
-              const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        backgroundColor: const Color(0xFF12251D),
+        foregroundColor: Colors.white,
+        elevation: 0,
+        title: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFC107),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.eco_rounded,
+                  size: 18, color: Color(0xFF12251D)),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    L10n.get('AI Assistant', 'AI സഹായി', 'AI सहायक', 'AI உதவியாளர்'),
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w800),
+                  ),
+                  if (farmDistrict.isNotEmpty || (planted?.isNotEmpty ?? false))
+                    Text(
+                      [
+                        if (farmDistrict.isNotEmpty) farmDistrict,
+                        if (planted != null && planted.isNotEmpty) planted,
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: Color(0xFFCCF5E5),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ),
         actions: [
           IconButton(
               tooltip: 'Speak replies',
-              icon: Icon(_speak ? Icons.volume_up : Icons.volume_off,
+              icon: Icon(_speak ? Icons.volume_up_rounded : Icons.volume_off_rounded,
                   color: Colors.white),
               onPressed: () {
                 setState(() => _speak = !_speak);
@@ -323,7 +411,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 }
               }),
           IconButton(
-              icon: const Icon(Icons.delete_outline, color: Colors.white),
+              icon: const Icon(Icons.delete_outline_rounded, color: Colors.white),
               tooltip: 'Clear chat',
               onPressed: () {
                 _endVoice();
@@ -339,40 +427,78 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       ),
       body: Column(
         children: [
-          SwitchListTile(
-            dense: true,
-            secondary: Icon(
-                isListening ? Icons.mic : Icons.record_voice_over_outlined),
-            title: Text(isListening
-                ? L10n.get('Listening…', 'കേൾക്കുന്നു…')
-                : L10n.get('Hands-free conversation', 'സംസാരിക്കാം')),
-            subtitle: Text(L10n.get('Listen again after each spoken reply',
-                'ഓരോ മറുപടിക്കു ശേഷവും വീണ്ടും കേൾക്കും')),
-            value: _handsFree,
-            onChanged: (value) {
-              if (!value) {
-                _endVoice();
-                return;
-              }
-              if (TTSService.isMuted ||
-                  _isLoading ||
-                  questionController.text.isNotEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                    content: Text(
-                        'Unmute audio and finish the current message first.')));
-                return;
-              }
-              setState(() {
-                _handsFree = true;
-                _speak = true;
-              });
-              startListening();
-            },
+          Container(
+            margin: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: isListening
+                    ? const Color(0xFF1B5E20)
+                    : const Color(0xFFDCE9DF),
+              ),
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: SwitchListTile(
+              dense: true,
+              activeTrackColor: const Color(0xFF1B5E20),
+              secondary: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: isListening
+                      ? const Color(0xFFE8F5E9)
+                      : const Color(0xFFF3F8F4),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  isListening ? Icons.mic_rounded : Icons.record_voice_over_outlined,
+                  color: const Color(0xFF1B5E20),
+                  size: 20,
+                ),
+              ),
+              title: Text(
+                isListening
+                    ? L10n.get('Listening…', 'കേൾക്കുന്നു…')
+                    : L10n.get('Hands-free conversation', 'സംസാരിക്കാം'),
+                style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13.5,
+                    color: Color(0xFF12251D)),
+              ),
+              subtitle: Text(
+                L10n.get('Listen again after each spoken reply',
+                    'ഓരോ മറുപടിക്കു ശേഷവും വീണ്ടും കേൾക്കും'),
+                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+              ),
+              value: _handsFree,
+              onChanged: (value) {
+                if (!value) {
+                  _endVoice();
+                  return;
+                }
+                if (TTSService.isMuted ||
+                    _isLoading ||
+                    questionController.text.isNotEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                      content: Text(
+                          'Unmute audio and finish the current message first.')));
+                  return;
+                }
+                setState(() {
+                  _handsFree = true;
+                  _speak = true;
+                });
+                startListening();
+              },
+            ),
+            ),
           ),
           // Quick action chips
-          Container(
-            color: Colors.green.shade50,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -406,41 +532,55 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           Expanded(
             child: ListView.builder(
               controller: _scrollController,
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
               itemCount: _messages.length + (_isLoading ? 1 : 0),
               itemBuilder: (context, index) {
                 if (_isLoading && index == _messages.length) {
-                  return Align(
-                    alignment: Alignment.centerLeft,
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(vertical: 6),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: Colors.green.shade200),
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Container(
+                        width: 30,
+                        height: 30,
+                        margin: const EdgeInsets.only(right: 8, bottom: 6),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF12251D),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(Icons.eco_rounded,
+                            size: 16, color: Color(0xFFFFC107)),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.green.shade700,
+                      Container(
+                        margin: const EdgeInsets.symmetric(vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0xFFD7E8DC)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Color(0xFF1B5E20),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          Text(
-                            L10n.get('Thinking...', 'ചിന്തിക്കുന്നു...',
-                                'सोच रहा है...', 'யோசிக்கிறது...'),
-                            style: TextStyle(
-                                color: Colors.grey.shade600, fontSize: 14),
-                          ),
-                        ],
+                            const SizedBox(width: 10),
+                            Text(
+                              L10n.get('Thinking...', 'ചിന്തിക്കുന്നു...',
+                                  'सोच रहा है...', 'யோசிக்கிறது...'),
+                              style: TextStyle(
+                                  color: Colors.grey.shade700, fontSize: 13.5),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
                   );
                 }
                 return _chatBubble(_messages[index]);
@@ -450,8 +590,18 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
           // Input area
           Container(
-            color: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              border: const Border(top: BorderSide(color: Color(0xFFE0EDE4))),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 10,
+                  offset: const Offset(0, -3),
+                ),
+              ],
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -470,25 +620,25 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                         'உங்கள் கேள்வி கேளுங்கள்...',
                       ),
                       hintStyle:
-                          TextStyle(color: Colors.grey.shade400, fontSize: 14),
-                      prefixIcon: const Icon(Icons.chat_bubble_outline,
-                          color: Colors.green),
+                          TextStyle(color: Colors.grey.shade500, fontSize: 14),
+                      prefixIcon: const Icon(Icons.chat_bubble_outline_rounded,
+                          color: Color(0xFF1B5E20), size: 20),
                       filled: true,
-                      fillColor: Colors.grey.shade50,
+                      fillColor: const Color(0xFFF5FAF6),
                       contentPadding: const EdgeInsets.symmetric(
                           horizontal: 16, vertical: 10),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide(color: Colors.green.shade200),
+                        borderSide: const BorderSide(color: Color(0xFFD2E4D7)),
                       ),
                       enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide(color: Colors.green.shade200),
+                        borderSide: const BorderSide(color: Color(0xFFD2E4D7)),
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(24),
                         borderSide:
-                            const BorderSide(color: Colors.green, width: 2),
+                            const BorderSide(color: Color(0xFF1B5E20), width: 1.8),
                       ),
                     ),
                   ),
@@ -496,11 +646,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 const SizedBox(width: 8),
                 CircleAvatar(
                   backgroundColor:
-                      isListening ? Colors.red : Colors.green.shade100,
+                      isListening ? Colors.red : const Color(0xFFE8F5E9),
                   child: IconButton(
                     icon: Icon(
-                      isListening ? Icons.mic_off : Icons.mic,
-                      color: isListening ? Colors.white : Colors.green,
+                      isListening ? Icons.mic_off : Icons.mic_rounded,
+                      color: isListening ? Colors.white : const Color(0xFF1B5E20),
                     ),
                     onPressed: () async {
                       if (isListening) {
@@ -513,7 +663,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 ),
                 const SizedBox(width: 6),
                 CircleAvatar(
-                  backgroundColor: Colors.green,
+                  backgroundColor: const Color(0xFF12251D),
                   child: IconButton(
                     icon: const Icon(Icons.send, color: Colors.white),
                     onPressed: _isLoading

@@ -736,7 +736,14 @@ class MarketIngestor:
         with open(csv_path, "r", encoding="utf-8-sig") as fp:
             reader = csv.DictReader(fp)
             rows: List[Dict[str, Any]] = []
+            skipped_summary_rows = 0
             for row in reader:
+                record_type = (row.get("Record_Type") or row.get("record_type") or "").strip().lower()
+                # National aggregate "Season Report" rows in combined AGMARKNET exports carry
+                # yearly MSP/Kharif/Rabi totals without district, mandi, or daily date; skip cleanly.
+                if record_type and record_type != "daily mandi price":
+                    skipped_summary_rows += 1
+                    continue
                 mapped = self.fetcher.adapter.map_record(
                     row,
                     fetched_at=datetime.now(timezone.utc),
@@ -746,12 +753,24 @@ class MarketIngestor:
                 mapped["is_live"] = False
                 mapped["data_quality"] = DataQuality.HISTORICAL.value
                 rows.append(mapped)
-        return self.ingest_records(
+        run = self.ingest_records(
             db,
             rows,
             job_name="market_historical_csv_ingestion",
             resource_id="historical_csv",
         )
+        if skipped_summary_rows > 0:
+            details: Dict[str, Any] = {}
+            if run.details_json:
+                try:
+                    details = json.loads(run.details_json)
+                except Exception:
+                    details = {}
+            details["skipped_summary_rows"] = skipped_summary_rows
+            run.details_json = json.dumps(details)
+            db.commit()
+            db.refresh(run)
+        return run
 
 
 market_ingestor = MarketIngestor()

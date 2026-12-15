@@ -216,3 +216,102 @@ def test_readiness_fails_if_demo_seed_in_deployed():
             verify_startup_provenance(db=db, force=True)
         db.close()
         settings.ENVIRONMENT = prev
+
+
+def test_weather_preserves_none_for_null_optional_provider_fields():
+    """Explicit null optional fields must stay None instead of crashing or becoming 0.0."""
+    service = DataFetcherService()
+    payload = {
+        "current": {
+            "temperature_2m": 31.2,
+            "relative_humidity_2m": 62,
+            "wind_speed_10m": None,
+            "precipitation": None,
+            "weather_code": None,
+        },
+        "daily": {
+            "time": ["2026-12-15"],
+            "temperature_2m_max": [33.0],
+            "temperature_2m_min": [24.0],
+            "precipitation_sum": [None],
+        },
+    }
+    with patch("httpx.Client") as mock_client:
+        mock_instance = MagicMock()
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = payload
+        mock_instance.__enter__.return_value.get.return_value = mock_resp
+        mock_client.return_value = mock_instance
+
+        result = service.fetch_climate_baseline(10.7867, 76.6547)
+
+    assert result["is_live"] is True
+    assert result["current"]["wind_speed_kmh"] is None
+    assert result["current"]["precipitation_mm"] is None
+    assert result["current"]["weather_code"] is None
+    assert result["total_precipitation_mm"] is None
+    assert result["forecast"][0]["precipitation_mm"] is None
+
+
+def test_weather_history_excludes_future_forecast_rows():
+    """GET /api/v1/weather/history must not return FORECAST_DAILY/ESTIMATED rows as HISTORICAL."""
+    from datetime import date, timedelta
+    from app.intelligence.processing.evidence import today_ist
+    from app.models.climate import WeatherObservation
+    from app.routers.weather import get_weather_history
+
+    db = SessionLocal()
+    created = []
+    try:
+        district = "WeatherHistoryGuardTest"
+        today = today_ist()
+        hist_date = today - timedelta(days=2)
+        fc_date = today + timedelta(days=3)
+        hist = WeatherObservation(
+            state="Kerala",
+            district=district,
+            latitude=10.7867,
+            longitude=76.6547,
+            spatial_precision="DISTRICT_CENTROID",
+            observation_date=hist_date,
+            observation_type="HISTORICAL_DAILY",
+            rainfall_mm=4.2,
+            temp_max_c=31.0,
+            temp_min_c=23.0,
+            temp_mean_c=27.0,
+            source_name="Open-Meteo Historical Archive",
+            data_quality="HISTORICAL",
+            validation_status="VALID",
+            dedupe_key=f"guard_hist_{hist_date.isoformat()}",
+        )
+        fc = WeatherObservation(
+            state="Kerala",
+            district=district,
+            latitude=10.7867,
+            longitude=76.6547,
+            spatial_precision="DISTRICT_CENTROID",
+            observation_date=fc_date,
+            observation_type="FORECAST_DAILY",
+            rainfall_mm=0.0,
+            temp_max_c=34.0,
+            temp_min_c=24.0,
+            temp_mean_c=29.0,
+            source_name="Open-Meteo Forecast",
+            data_quality="ESTIMATED",
+            validation_status="VALID",
+            dedupe_key=f"guard_fc_{fc_date.isoformat()}",
+        )
+        db.add_all([hist, fc])
+        db.commit()
+        created = [hist, fc]
+
+        res = get_weather_history(district=district, limit=10, db=db)
+        assert res["status"] == "available"
+        assert res["data_quality"] == "HISTORICAL"
+        assert [o["date"] for o in res["observations"]] == [hist_date.isoformat()]
+    finally:
+        for row in created:
+            db.delete(row)
+        db.commit()
+        db.close()
