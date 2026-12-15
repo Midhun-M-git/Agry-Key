@@ -5,6 +5,7 @@ import json
 import math
 from typing import Any, Dict, List, Optional
 import numpy as np
+from sqlalchemy import case
 from sqlalchemy.orm import Session
 
 from app.intelligence.constants import DataQuality
@@ -271,7 +272,12 @@ class MarketPriceForecasterService:
                 ForecastModelVersion.passed_validation_gate.is_(True),
                 ForecastModelVersion.deployment_status.in_(allowed_statuses),
             )
-            .order_by(ForecastModelVersion.created_at.desc(), ForecastModelVersion.rmse.asc())
+            .order_by(
+                case((ForecastModelVersion.deployment_status == "PROMOTED", 0), else_=1),
+                ForecastModelVersion.rmse.asc(),
+                ForecastModelVersion.mae.asc(),
+                ForecastModelVersion.created_at.desc(),
+            )
             .first()
         )
         if mv is None:

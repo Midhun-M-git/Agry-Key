@@ -742,7 +742,7 @@ class MarketIngestor:
                     fetched_at=datetime.now(timezone.utc),
                     resource_id="historical_csv",
                 )
-                mapped["official_source"] = row.get("official_source") or source_name
+                mapped["official_source"] = (row.get("official_source") or "").strip() or source_name
                 mapped["is_live"] = False
                 mapped["data_quality"] = DataQuality.HISTORICAL.value
                 rows.append(mapped)

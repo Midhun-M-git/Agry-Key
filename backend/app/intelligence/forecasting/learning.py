@@ -1,7 +1,7 @@
 """Re-evaluate changed district price series without publishing unreviewed models."""
 import logging
 
-from sqlalchemy import func
+from sqlalchemy import extract, func
 
 from app.intelligence.forecasting.price_forecaster import price_forecaster_service
 from app.intelligence.processing.evidence import market_evidence
@@ -10,19 +10,82 @@ from app.models.economics import MarketPriceTrend as M
 from app.models.forecasting import ForecastModelVersion as Version
 
 logger = logging.getLogger(__name__)
+MIN_MONTHS = 24
+MAX_GAP = 0.20
 
 
-def refresh_price_candidates(db, districts, *, horizons=(1, 3, 4, 5, 6, 9, 12), max_jobs=8):
-    scopes = (db.query(M.district, M.commodity_name, M.price_unit)
-              .filter(M.district.in_(districts), *market_evidence())
-              .group_by(M.district, M.commodity_name, M.price_unit)
-              .having(func.count(func.distinct(M.observation_date)) >= 24)
-              .order_by(M.district, M.commodity_name, M.price_unit).all())
-    summary = dict(eligible_series=0, evaluated=0, unchanged=0, failed=0, deferred=0)
+def market_readiness(db, districts):
+    """Count distinct trading months without combining crops, units or districts."""
+    clean = [d.strip() for d in districts if d and d.strip()]
+    if not clean:
+        return
+    lower_set = [d.lower() for d in clean]
+    month = extract("year", M.observation_date) * 12 + extract("month", M.observation_date)
+    rows = (db.query(M.district, M.commodity_name, M.price_unit,
+                     func.count(func.distinct(month)), func.min(month), func.max(month))
+            .filter(func.lower(M.district).in_(lower_set), *market_evidence())
+            .group_by(M.district, M.commodity_name, M.price_unit)
+            .order_by(M.district, M.commodity_name, M.price_unit).all())
+    for district, commodity, unit, observed, first, last in rows:
+        obs_int = int(observed)
+        span = int(last - first) + 1
+        yield {"district": district, "commodity": commodity, "unit": unit,
+               "months": obs_int, "span": span,
+               "ready": obs_int >= MIN_MONTHS and span - obs_int <= MAX_GAP * span}
+
+
+def training_report(db, districts):
+    clean = [d.strip() for d in districts if d and d.strip()]
+    lower_to_key = {d.lower(): d for d in clean}
+    report = {d: {"series": 0, "ready_series": 0, "longest_observed_months": 0,
+                  "versions": {}} for d in clean}
+    for scope in market_readiness(db, clean):
+        key = lower_to_key.get(str(scope["district"]).strip().lower())
+        if key is None:
+            continue
+        entry = report[key]
+        entry["series"] += 1
+        entry["ready_series"] += int(scope["ready"])
+        entry["longest_observed_months"] = max(entry["longest_observed_months"], scope["months"])
+    if lower_to_key:
+        for district, status, count in (db.query(Version.district, Version.deployment_status, func.count())
+                                        .filter(func.lower(Version.district).in_(list(lower_to_key)), Version.frequency == "monthly")
+                                        .group_by(Version.district, Version.deployment_status)):
+            key = lower_to_key.get(str(district).strip().lower())
+            if key is not None:
+                report[key]["versions"][status] = report[key]["versions"].get(status, 0) + int(count)
+    return {"minimum_observed_months": MIN_MONTHS, "maximum_missing_fraction": MAX_GAP, "districts": report}
+
+
+def publish_reviewed_price_model(db, version_id):
+    """Activate an explicitly reviewed version only while its training data still matches."""
+    version = db.get(Version, version_id)
+    if not version or version.deployment_status != "VALIDATED" or not version.passed_validation_gate:
+        raise ValueError("Select a validated candidate that passed the backtest.")
+    series = load_market_series(
+        db, commodity=version.commodity_name, district=version.district,
+        market=version.market_name, price_unit=version.price_unit, frequency=version.frequency)
+    if (not series or not version.training_dataset_hash or series.dataset_hash != version.training_dataset_hash
+            or version.frequency != "monthly" or series.observed_count < MIN_MONTHS
+            or series.missing_ratio > MAX_GAP):
+        raise ValueError("History is insufficient or changed since evaluation. Run training again.")
+    return price_forecaster_service.promote_model_version(db, version_id)
+
+
+def refresh_price_candidates(db, districts, *, horizons=range(1, 13), max_jobs=8):
+    summary = dict(eligible_series=0, evaluated=0, unchanged=0, failed=0, deferred=0,
+                   insufficient_history=0, passed=0, rejected=0, unavailable=0,
+                   review_ids=[], recommended_review_ids=[])
+    passing_ranked = []
     jobs = []
-    for district, commodity, unit in scopes:
+    for scope in market_readiness(db, districts):
+        if not scope["ready"]:
+            summary["insufficient_history"] += 1
+            continue
+        district, commodity, unit = scope["district"], scope["commodity"], scope["unit"]
         series = load_market_series(db, commodity=commodity, district=district, price_unit=unit)
-        if not series or series.observed_count < 24 or series.missing_ratio > 0.2:
+        if not series or series.observed_count < MIN_MONTHS or series.missing_ratio > MAX_GAP:
+            summary["insufficient_history"] += 1
             continue
         summary["eligible_series"] += 1
         versions = (db.query(Version.horizon, Version.training_dataset_hash, Version.id)
@@ -43,15 +106,29 @@ def refresh_price_candidates(db, districts, *, horizons=(1, 3, 4, 5, 6, 9, 12), 
         try:
             result = price_forecaster_service.evaluate_and_register_models(
                 db, commodity=commodity, district=district, price_unit=unit, horizon=horizon,
-                candidate_models=["naive", "seasonal_naive", "moving_average", "ets", "xgboost"],
+                candidate_models=["naive", "seasonal_naive", "moving_average", "ets", "sarima", "xgboost", "ensemble"],
                 include_flagged=False,
             )
             if result["status"] == "evaluated":
                 summary["evaluated"] += 1
+                job_passing = []
+                for model in result["models_registered"]:
+                    summary["passed" if model["passed_validation_gate"] else "rejected"] += 1
+                    if model["passed_validation_gate"]:
+                        rmse_v = float(model["rmse"]) if model.get("rmse") is not None else float("inf")
+                        mae_v = float(model["mae"]) if model.get("mae") is not None else float("inf")
+                        entry = (rmse_v, mae_v, model["id"])
+                        passing_ranked.append(entry)
+                        job_passing.append(entry)
+                if job_passing:
+                    summary["recommended_review_ids"].append(min(job_passing)[2])
+            elif result["status"] == "unavailable":
+                summary["unavailable"] += 1
             else:
                 summary["failed"] += 1
         except Exception:
             db.rollback()
             summary["failed"] += 1
             logger.exception("Backtest failed for %s / %s / %s / %s months", district, commodity, unit, horizon)
+    summary["review_ids"] = [mid for _, _, mid in sorted(passing_ranked)]
     return summary

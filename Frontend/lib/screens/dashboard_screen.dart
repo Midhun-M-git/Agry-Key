@@ -1385,6 +1385,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     ml ? 'കാലാവസ്ഥാ വിവരങ്ങൾ' : 'weather readings',
                   'sowing_window' =>
                     ml ? 'നടീൽ സമയം' : 'a suitable sowing window',
+                  'crop_match' => ml
+                      ? 'കാലാവസ്ഥയ്ക്കും മണ്ണിനും വിപണിക്കും യോജിക്കുന്ന വിള'
+                      : 'a crop matching the season, soil, weather and market',
+                  'price_forecast' => ml
+                      ? 'സ്ഥിരീകരിച്ച വിളവെടുപ്പ് വില പ്രവചനം'
+                      : 'a validated harvest price forecast',
+                  'yield_forecast' => ml
+                      ? 'സ്ഥിരീകരിച്ച വിളവ് പ്രവചനം'
+                      : 'a validated yield forecast',
+                  'cost_coverage' =>
+                    ml ? 'പൂർണമായ ചെലവ് കണക്ക്' : 'complete cultivation costs',
+                  'budget_match' =>
+                    ml ? 'ബജറ്റിൽ ഒതുങ്ങുന്ന വിള' : 'a crop within your budget',
+                  'verified_crop_match' => ml
+                      ? 'ലാഭം സ്ഥിരീകരിക്കാവുന്ന വിള'
+                      : 'a feasible crop with verified positive returns',
                   _ => key.replaceAll('_', ' '),
                 })
             .toSet()
