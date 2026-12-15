@@ -67,9 +67,56 @@ class DataIngestionScheduler:
         path = getattr(settings, "MARKET_HISTORY_CSV_PATH", None)
         if not path:
             return {"status": "SKIPPED", "reason": "No historical market export configured"}
-        with SessionLocal() as db:
-            run = market_ingestor.ingest_historical_csv(db, path)
-            return {"status": run.status, "inserted": run.records_inserted, "rejected": run.records_rejected}
+        if not os.path.exists(path):
+            return {"status": "FAILED", "error": "FileNotFoundError"}
+        try:
+            with SessionLocal() as db:
+                run = market_ingestor.ingest_historical_csv(db, path)
+                return {"status": run.status, "inserted": run.records_inserted, "rejected": run.records_rejected}
+        except Exception as exc:
+            logger.exception("[DataIngestionScheduler] Historical market CSV import failed")
+            return {"status": "FAILED", "error": type(exc).__name__}
+
+    def run_training_cycle(self) -> Dict[str, Any]:
+        """Run in an external worker, including when the web instance sleeps."""
+        from app.intelligence.forecasting.learning import training_report
+
+        if not self._lock.acquire(blocking=False):
+            return {"status": "SKIPPED"}
+        try:
+            districts = self._priority_districts()
+            history = self.run_history_job()
+            markets = []
+            for district in districts:
+                try:
+                    with SessionLocal() as db:
+                        run = market_ingestor.ingest_paginated_from_data_gov(
+                            db, district=district, resume=False)
+                        markets.append({"district": district, "status": run.status,
+                                        "inserted": run.records_inserted})
+                except Exception as exc:
+                    markets.append({"district": district, "status": "FAILED", "error": type(exc).__name__})
+            # Continue evaluating existing observations after an upstream outage.
+            try:
+                learning = self.run_learning_job()
+            except Exception as exc:
+                logger.exception("[DataIngestionScheduler] Learning step failed")
+                learning = {"failed": 1, "error": type(exc).__name__}
+            try:
+                maturity = self._matured()
+            except Exception as exc:
+                logger.exception("[DataIngestionScheduler] Matured forecast evaluation failed")
+                maturity = {"status": "FAILED", "error": type(exc).__name__}
+            with SessionLocal() as db:
+                report = training_report(db, districts)
+            complete = (history["status"] in {"SKIPPED", "SUCCESS"} and bool(markets)
+                        and all(m["status"] == "SUCCESS" for m in markets)
+                        and maturity.get("status") != "FAILED")
+            return {"status": "COMPLETED" if complete and not learning.get("failed", 0) else "PARTIAL",
+                    "market": markets, "historical_market": history, "learning": learning, "evaluation": maturity,
+                    "readiness": report}
+        finally:
+            self._lock.release()
 
     def run_learning_job(self) -> Dict[str, Any]:
         from app.intelligence.forecasting.learning import refresh_price_candidates

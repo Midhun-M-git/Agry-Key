@@ -1,0 +1,251 @@
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.intelligence.forecasting.learning import (
+    publish_reviewed_price_model, refresh_price_candidates, training_report,
+)
+from app.intelligence.ingestion import scheduler
+from app.models.economics import MarketPriceTrend
+from app.models.climate import WeatherObservation
+from app.models.forecasting import ForecastModelVersion
+
+
+@pytest.fixture
+def database():
+    engine = create_engine("sqlite://")
+    MarketPriceTrend.__table__.create(engine)
+    WeatherObservation.__table__.create(engine)
+    ForecastModelVersion.__table__.create(engine)
+    with Session(engine) as db:
+        yield db
+    engine.dispose()
+
+
+def quote(month, day=1, unit="quintal", source="AGMARKNET Historical Export"):
+    return MarketPriceTrend(
+        state="Kerala", district="Thrissur", mandi_name="Market", sector="CROP",
+        commodity_name="Banana", price_unit=unit, official_source=source,
+        observation_date=date(2020 + month // 12, month % 12 + 1, day),
+        modal_price=100 + month, min_price=90 + month, max_price=110 + month,
+        validation_status="VALID",
+    )
+
+
+def test_training_needs_distinct_months_and_homogeneous_evidence(database):
+    database.add_all([quote(0, d) for d in range(1, 26)])
+    database.add_all([quote(m) for m in range(1, 23)])
+    database.add_all([quote(23, source="synthetic"), quote(23, unit="kg")])
+    database.flush()
+    report = training_report(database, ["Thrissur", "Ernakulam"])["districts"]
+    assert report["Thrissur"]["longest_observed_months"] == 23
+    assert report["Thrissur"]["ready_series"] == 0
+    assert report["Ernakulam"]["series"] == 0
+    database.add(quote(23))
+    database.flush()
+    assert training_report(database, ["Thrissur"])["districts"]["Thrissur"]["ready_series"] == 1
+
+
+def test_training_persists_versions_and_skips_unchanged_series(database):
+    database.add_all([quote(m) for m in range(24)])
+    database.commit()
+    first = refresh_price_candidates(database, ["Thrissur"], horizons=(1, 2), max_jobs=1)
+    assert first["evaluated"] == first["deferred"] == 1
+    assert first["failed"] == 0
+    versions = database.query(ForecastModelVersion).all()
+    assert versions and all(v.deployment_status in {"VALIDATED", "REJECTED"} for v in versions)
+    second = refresh_price_candidates(database, ["Thrissur"], horizons=(1,))
+    assert second["unchanged"] == 1 and second["evaluated"] == 0
+    candidate = versions[0]
+    candidate.passed_validation_gate = False
+    with pytest.raises(ValueError, match="backtest"):
+        publish_reviewed_price_model(database, candidate.id)
+    candidate.passed_validation_gate = True
+    candidate.deployment_status = "VALIDATED"
+    database.add(quote(24))
+    database.flush()
+    with pytest.raises(ValueError, match="changed"):
+        publish_reviewed_price_model(database, candidate.id)
+    database.rollback()
+    candidate.passed_validation_gate = True
+    candidate.deployment_status = "VALIDATED"
+    assert publish_reviewed_price_model(database, candidate.id).deployment_status == "PROMOTED"
+
+
+def test_worker_reports_partial_run_and_releases_lock(database, monkeypatch):
+    worker = scheduler.DataIngestionScheduler()
+    monkeypatch.setattr(worker, "_priority_districts", lambda: ["Thrissur", "Ernakulam"])
+    monkeypatch.setattr(worker, "run_history_job", lambda: {"status": "SKIPPED"})
+    monkeypatch.setattr(worker, "run_learning_job", lambda: {"failed": 0})
+    monkeypatch.setattr(worker, "_matured", lambda: {"new_actuals": 0})
+    monkeypatch.setattr(scheduler, "SessionLocal", lambda: Session(database.get_bind()))
+
+    def ingest(db, district, resume):
+        if district == "Thrissur":
+            raise TimeoutError("private provider details")
+        return SimpleNamespace(status="SUCCESS", records_inserted=1)
+
+    monkeypatch.setattr(scheduler.market_ingestor, "ingest_paginated_from_data_gov", ingest)
+    result = worker.run_training_cycle()
+    assert result["status"] == "PARTIAL" and result["market"][1]["inserted"] == 1
+    assert "private provider details" not in str(result)
+    assert not worker._lock.locked()
+
+
+def test_case_insensitive_district_readiness_and_missing_history_csv(database, monkeypatch, tmp_path):
+    database.add(quote(0))
+    database.flush()
+    report = training_report(database, ["thrissur", "Ernakulam"])
+    assert report["districts"]["thrissur"]["longest_observed_months"] == 1
+    assert report["districts"]["Ernakulam"]["series"] == 0
+
+    worker = scheduler.DataIngestionScheduler()
+    missing_csv = str(tmp_path / "does_not_exist_agmarknet.csv")
+    monkeypatch.setattr(scheduler.settings, "MARKET_HISTORY_CSV_PATH", missing_csv)
+    hist_res = worker.run_history_job()
+    assert hist_res["status"] == "FAILED"
+    assert missing_csv not in str(hist_res)
+
+
+def test_historical_csv_ingestion_preserves_historical_quality(database, tmp_path):
+    from app.intelligence.ingestion.market_ingestor import market_ingestor
+    from app.models.economics import MarketPriceRawRecord
+    from app.models.ingestion import DataQualityReport, IngestionRun
+
+    DataQualityReport.__table__.create(database.get_bind(), checkfirst=True)
+    IngestionRun.__table__.create(database.get_bind(), checkfirst=True)
+    MarketPriceRawRecord.__table__.create(database.get_bind(), checkfirst=True)
+
+    csv_file = tmp_path / "agmarknet_export.csv"
+    csv_file.write_text(
+        "state,district,market,commodity,arrival_date,modal_price,min_price,max_price,price_unit,official_source\n"
+        "Kerala,Palakkad,Palakkad APMC,Banana,2024-01-15,3800,3500,4100,quintal,   \n",
+        encoding="utf-8",
+    )
+    run = market_ingestor.ingest_historical_csv(database, str(csv_file))
+    assert run.status == "SUCCESS"
+    assert run.records_inserted == 1
+    row = database.query(MarketPriceTrend).one()
+    assert row.data_quality == "HISTORICAL"
+    assert row.is_live is False
+    assert row.official_source == "AGMARKNET Historical Export"
+
+
+def test_cli_exit_codes_for_readiness_learn_daily_and_publish(database, monkeypatch, capsys):
+    import json
+    import sys
+    from scripts import run_daily_ingestion
+
+    database.add_all([quote(m) for m in range(24)])
+    database.commit()
+    engine = database.get_bind()
+    monkeypatch.setattr(run_daily_ingestion, "SessionLocal", lambda: Session(engine))
+
+    # readiness exits 0 and writes JSON without changing DB rows
+    monkeypatch.setattr(sys, "argv", ["run_daily_ingestion.py", "--mode", "readiness", "--districts", "Thrissur"])
+    assert run_daily_ingestion.main() == 0
+    readiness_out = json.loads(capsys.readouterr().out)
+    assert readiness_out["districts"]["Thrissur"]["ready_series"] == 1
+
+    # learn exits 1 on PARTIAL, 0 on COMPLETED
+    monkeypatch.setattr(run_daily_ingestion.ingestion_scheduler, "run_training_cycle", lambda: {"status": "PARTIAL"})
+    monkeypatch.setattr(sys, "argv", ["run_daily_ingestion.py", "--mode", "learn"])
+    assert run_daily_ingestion.main() == 1
+    capsys.readouterr()
+
+    monkeypatch.setattr(run_daily_ingestion.ingestion_scheduler, "run_training_cycle", lambda: {"status": "COMPLETED"})
+    assert run_daily_ingestion.main() == 0
+    capsys.readouterr()
+
+    # daily exits 1 when a step fails, 0 when skipped/success
+    monkeypatch.setattr(
+        run_daily_ingestion.ingestion_scheduler,
+        "run_full_cycle",
+        lambda **_: {"status": "COMPLETED", "fuel": {"status": "FAILED"}},
+    )
+    monkeypatch.setattr(sys, "argv", ["run_daily_ingestion.py", "--mode", "daily"])
+    assert run_daily_ingestion.main() == 1
+    capsys.readouterr()
+
+    monkeypatch.setattr(
+        run_daily_ingestion.ingestion_scheduler,
+        "run_full_cycle",
+        lambda **_: {"status": "COMPLETED", "fuel": {"status": "SKIPPED"}},
+    )
+    assert run_daily_ingestion.main() == 0
+    capsys.readouterr()
+
+    # publish rejects invalid candidate with nonzero exit 1 and promotes valid candidate with exit 0
+    refresh_price_candidates(database, ["Thrissur"], horizons=(1,), max_jobs=1)
+    candidate = database.query(ForecastModelVersion).first()
+    assert candidate is not None
+    candidate.passed_validation_gate = False
+    database.commit()
+
+    monkeypatch.setattr(
+        sys, "argv", ["run_daily_ingestion.py", "--mode", "publish", "--reviewed-version", str(candidate.id)]
+    )
+    assert run_daily_ingestion.main() == 1
+    capsys.readouterr()
+
+    candidate.passed_validation_gate = True
+    candidate.deployment_status = "VALIDATED"
+    database.commit()
+    assert run_daily_ingestion.main() == 0
+    pub_out = json.loads(capsys.readouterr().out)
+    assert pub_out["status"] == "PROMOTED"
+
+
+def test_review_ids_and_validated_selection_prioritize_lowest_rmse(database):
+    from app.intelligence.forecasting.price_forecaster import price_forecaster_service
+
+    # Seasonal + upward trend over 36 months so seasonal/ML models differ in RMSE from naive
+    database.add_all(
+        [
+            MarketPriceTrend(
+                state="Kerala",
+                district="Palakkad",
+                mandi_name="Market",
+                sector="CROP",
+                commodity_name="Banana",
+                price_unit="quintal",
+                official_source="AGMARKNET Historical Export",
+                observation_date=date(2021 + m // 12, m % 12 + 1, 1),
+                modal_price=3000 + 25 * m + (400 if (m % 12) in (3, 4, 8, 9) else -200),
+                min_price=2800 + 25 * m,
+                max_price=3500 + 25 * m,
+                validation_status="VALID",
+            )
+            for m in range(36)
+        ]
+    )
+    database.commit()
+
+    res = refresh_price_candidates(database, ["Palakkad"], horizons=(1,), max_jobs=1)
+    assert res["evaluated"] == 1
+    assert res["passed"] >= 1
+    assert res["recommended_review_ids"]
+    assert res["review_ids"][0] == res["recommended_review_ids"][0]
+
+    rmses = [
+        float(database.get(ForecastModelVersion, vid).rmse)
+        for vid in res["review_ids"]
+    ]
+    assert rmses == sorted(rmses)
+
+    best_id = res["recommended_review_ids"][0]
+    best_model = database.get(ForecastModelVersion, best_id)
+    fc = price_forecaster_service.forecast_harvest_price(
+        database,
+        commodity="Banana",
+        district="Palakkad",
+        frequency="monthly",
+        horizon=1,
+        allow_validated_candidate=True,
+        persist_history=False,
+    )
+    assert fc["status"] == "available"
+    assert fc["model_version"] == best_model.model_version

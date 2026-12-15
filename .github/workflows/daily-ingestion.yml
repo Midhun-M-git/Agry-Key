@@ -1,16 +1,18 @@
-name: Daily Agricultural Knowledge Base Ingestion (Disabled by Default)
+name: Agricultural ingestion and opt-in daily price training
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Ingestion mode (daily or backfill)"
+        description: "Ingestion mode"
         required: true
         default: "daily"
         type: choice
         options:
           - daily
           - backfill
+          - learn
+          - readiness
       districts:
         description: "Comma-separated priority districts"
         required: false
@@ -19,15 +21,22 @@ on:
         description: "Lookback days for backfill mode"
         required: false
         default: "30"
-  # Production schedule remains disabled until owner approval:
-  # schedule:
-  #   - cron: "30 0 * * *" # 06:00 IST (Asia/Kolkata) daily
+  schedule:
+    - cron: "47 14 * * *" # 20:17 IST, after market reporting
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agricultural-ingestion
+  cancel-in-progress: false
 
 jobs:
   run-ingestion:
     name: Run M6.7 Agricultural Ingestion Worker
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_DAILY_TRAINING == 'true'
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: backend
@@ -53,11 +62,17 @@ jobs:
           CORS_ORIGINS: ${{ vars.CORS_ORIGINS || 'https://agry-key.onrender.com' }}
           OTP_PROVIDER: twilio
           TWILIO_VERIFY_SERVICE_SID: ${{ secrets.TWILIO_VERIFY_SERVICE_SID }}
-          INGEST_MODE: ${{ inputs.mode }}
-          DISTRICTS: ${{ inputs.districts }}
-          DAYS_BACK: ${{ inputs.days_back }}
+          INGEST_MODE: ${{ inputs.mode || 'learn' }}
+          DISTRICTS: ${{ inputs.districts || vars.PRIORITY_DISTRICTS || 'Palakkad,Thrissur,Ernakulam' }}
+          DAYS_BACK: ${{ inputs.days_back || '30' }}
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
           DATA_GOV_IN_API_KEY: ${{ secrets.DATA_GOV_IN_API_KEY }}
         run: |
+          : "${DATABASE_URL:?Set DATABASE_URL to the persistent application database}"
+          if [ "$INGEST_MODE" = learn ]; then
+            : "${DATA_GOV_IN_API_KEY:?Set DATA_GOV_IN_API_KEY for market ingestion}"
+          fi
           python scripts/run_daily_ingestion.py \
             --mode "$INGEST_MODE" \
             --districts "$DISTRICTS" \

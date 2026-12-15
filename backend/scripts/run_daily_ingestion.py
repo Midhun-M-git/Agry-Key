@@ -23,7 +23,8 @@ IST_TZ = ZoneInfo("Asia/Kolkata")
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Agry-Key M6.7 Agricultural Knowledge Base Ingestion Worker")
-    parser.add_argument("--mode", choices=["daily", "backfill"], default="daily")
+    parser.add_argument("--mode", choices=["daily", "backfill", "learn", "readiness", "publish"], default="daily")
+    parser.add_argument("--reviewed-version", type=int, help="Validated price model ID for manual publication")
     parser.add_argument("--districts", type=str, default=None, help="Comma-separated priority districts")
     parser.add_argument("--days-back", type=int, default=30, help="Lookback days for weather backfill mode")
     parser.add_argument("--fuel-csv", type=str, default=None)
@@ -31,6 +32,8 @@ def main() -> int:
     parser.add_argument("--cost-csv", type=str, default=None)
     parser.add_argument("--dry-run", action="store_true", help="Print plan without writing to database")
     args = parser.parse_args()
+    if (args.mode == "publish") != (args.reviewed_version is not None):
+        parser.error("Use --mode publish and --reviewed-version together.")
 
     if args.districts:
         os.environ["PRIORITY_DISTRICTS"] = args.districts
@@ -51,6 +54,28 @@ def main() -> int:
         )
         return 0
 
+    if args.mode == "publish":
+        from app.intelligence.forecasting.learning import publish_reviewed_price_model
+        with SessionLocal() as db:
+            try:
+                model = publish_reviewed_price_model(db, args.reviewed_version)
+            except ValueError as exc:
+                print(json.dumps({"status": "REJECTED", "detail": str(exc)}), file=sys.stderr)
+                return 1
+            print(json.dumps({"id": model.id, "status": model.deployment_status}))
+        return 0
+
+    if args.mode == "readiness":
+        from app.intelligence.forecasting.learning import training_report
+        with SessionLocal() as db:
+            print(json.dumps(training_report(db, ingestion_scheduler._priority_districts()), indent=2))
+        return 0
+
+    if args.mode == "learn":
+        result = ingestion_scheduler.run_training_cycle()
+        print(json.dumps(result, indent=2, default=str))
+        return 0 if result["status"] == "COMPLETED" else 1
+
     if args.mode == "daily":
         summary = ingestion_scheduler.run_full_cycle(
             fuel_csv_path=args.fuel_csv,
@@ -58,7 +83,12 @@ def main() -> int:
             cost_csv_path=args.cost_csv,
         )
         print(json.dumps(summary, indent=2, default=str))
-        return 0
+        has_failure = any(
+            (isinstance(v, dict) and v.get("status") == "FAILED")
+            or (isinstance(v, list) and any(isinstance(i, dict) and i.get("status") == "FAILED" for i in v))
+            for v in summary.values()
+        )
+        return 1 if summary.get("status") in ("FAILED", "PARTIAL") or has_failure else 0
 
     # Backfill mode: resumable historical weather + market/soil/cost/fuel/production cycle
     from datetime import datetime

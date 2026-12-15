@@ -235,7 +235,8 @@ async def auto_recommend_crops_endpoint(
     evidence["fuel"] = telemetry["fuel"] or loc_ctx["fuel"]
     missing = list(telemetry["missing"])
     if not telemetry["eligible"] and not missing:
-        missing.append("sowing_window")
+        exclusions = set((telemetry.get("excluded") or {}).values())
+        missing.append("sowing_window" if exclusions == {"sowing_window"} else "crop_match")
     if not eff_state or not eff_district or resolved_loc.get("nearest_reference_district_km") is not None:
         missing.append("location")
     if not eff_area or eff_area <= 0:
@@ -379,8 +380,16 @@ async def auto_recommend_crops_endpoint(
     # Keep the risk-aware ranking. Do not show provisional scores or spot-price
     # scenarios as an actionable harvest forecast.
     ranked_items = []
+    evidence_gaps = set()
     for item in plan_resp.ranking.primary_ranked_crops:
         fin = item.financial_summary
+        if item.crop_id in telemetry["eligible"] and item.feasibility_status.value == "FEASIBLE":
+            if fin.cost_coverage_status != "COMPLETE_COSTS":
+                evidence_gaps.add("cost_coverage")
+            if fin.forecast_status != "VALIDATED_FORECAST" or not fin.forecast_model_version:
+                evidence_gaps.add("price_forecast")
+            if fin.yield_model_status != "ML_VALIDATED":
+                evidence_gaps.add("yield_forecast")
         if (item.crop_id in telemetry["eligible"] and item.meets_evidence_threshold
                 and fin.cost_coverage_status == "COMPLETE_COSTS"
                 and item.feasibility_status.value == "FEASIBLE" and item.evidence_quality in {"HIGH", "MEDIUM"}
@@ -440,6 +449,12 @@ async def auto_recommend_crops_endpoint(
         )
         alt_items.append(alt_obj)
 
+    if not alt_items:
+        if ranked_items and request.budget_inr is not None:
+            missing = ["budget_match"]
+        else:
+            missing = sorted(evidence_gaps) or ["verified_crop_match"]
+
     last_updated_candidates = [
         loc_ctx["weather"].get("last_updated_at"),
         loc_ctx["market"].get("last_updated_at"),
@@ -493,7 +508,7 @@ async def auto_recommend_crops_endpoint(
             "district_yield_history": evidence["district_yield_history"],
             "district_cropping_intensity": evidence["district_cropping_intensity"],
             "telemetry": telemetry,
-            "missing_evidence": telemetry["missing"],
+            "missing_evidence": missing,
             "advisory_gaps": evidence.get("advisory_gaps", []),
             "recommendation_status": "EVIDENCE_INSUFFICIENT" if not alt_items else "VALIDATED_FORECAST",
             "fuel": evidence["fuel"],
