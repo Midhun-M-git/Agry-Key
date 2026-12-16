@@ -242,6 +242,10 @@ class ApiService {
           return await client
               .put(uri, headers: headers, body: encodedBody)
               .timeout(timeout);
+        case 'PATCH':
+          return await client
+              .patch(uri, headers: headers, body: encodedBody)
+              .timeout(timeout);
         case 'DELETE':
           return await client
               .delete(uri, headers: headers, body: encodedBody)

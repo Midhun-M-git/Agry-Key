@@ -70,14 +70,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   Map<String, dynamic> _homeDataStatus = const {};
   bool _isHomeCropLoading = false;
   String? _homeCropMessage;
+  bool? _cropSowed;
+  bool _savingPlanting = false;
   String? _planted;
   bool get _homeIsSowed => _planted != null;
 
-  void _restorePlanting(String? key, String? reported) {
+  void _restorePlanting(String? key, String? reported, [bool? sowed]) {
+    _cropSowed = sowed;
     _homePrefsKey = key;
-    _planted = key == null || _store == null
-        ? reported
-        : plantedCrop(_store!.prefs, key, reported);
+    _planted = sowed == false
+        ? null
+        : sowed == true || key == null || _store == null
+            ? reported
+            : plantedCrop(_store!.prefs, key, reported);
     final kb = _homeKnowledgeBase;
     _activeHomeCrop = _planted == null
         ? kb?.recommendedCrop
@@ -161,7 +166,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _homeMeasuredPlot = plot;
         _homeDataStatus = result['data_collection_status'] ?? {};
         _homeKnowledgeBase = kb;
-        _restorePlanting(key, snap['reported'] as String?);
+        _restorePlanting(
+            key, snap['reported'] as String?, snap['cropSowed'] as bool?);
         _savedAt = saved.toLocal().toString().substring(0, 16);
         AppState.activeFarm = LocationState(
             district: district,
@@ -202,8 +208,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       onPressed: () => Navigator.pop(ctx, true),
                       child: Text(ml ? 'പൂർത്തിയായി' : 'Finish cycle')),
                 ]));
-    if (done != true || !mounted || key != _homePrefsKey || crop != _planted)
+    if (done != true || !mounted || key != _homePrefsKey || crop != _planted) {
       return;
+    }
     await _savePlanting(key, null);
     if (mounted && !_homeIsSowed) await _loadHomeCropEstimate();
   }
@@ -298,7 +305,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             _homePlotId = plot.id;
             _restorePlanting(
                 'agrykey_home_sowed_${profile.farmerProfileId}_${plot.id}',
-                plot.cropsCurrentlyGrown.firstOrNull);
+                plot.currentCrop ?? plot.cropsCurrentlyGrown.firstOrNull,
+                plot.cropSowed);
           });
         }
       } catch (_) {
@@ -353,7 +361,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final profileKey = plot == null
           ? null
           : 'agrykey_home_sowed_${profile.farmerProfileId}_${plot.id}';
-      final reported = plot?.cropsCurrentlyGrown.firstOrNull;
+      final reported =
+          plot?.currentCrop ?? plot?.cropsCurrentlyGrown.firstOrNull;
       final areaAcres =
           plot?.areaSqM != null && plot!.areaSqM! > 0 && plot.farmerConfirmed
               ? plot.areaSqM! / 4046.8564224
@@ -376,7 +385,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         await _store?.prefs.remove(_store!.key('home'));
       }
       if (!mounted) return;
-      setState(() => _restorePlanting(profileKey, reported));
+      setState(() => _restorePlanting(profileKey, reported, plot?.cropSowed));
       _fetchLiveWeather();
       if (areaAcres == null || areaAcres <= 0) {
         if (!mounted) return;
@@ -438,7 +447,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         debugPrint('Crop service unavailable: $e');
         if (!mounted) return;
         if (e is ApiException &&
-            (e.isNetworkError || (e.statusCode ?? 0) >= 500)) _deferRefresh();
+            (e.isNetworkError || (e.statusCode ?? 0) >= 500)) {
+          _deferRefresh();
+        }
         setState(() => _homeCropMessage = ml
             ? 'വിള നിർദേശം ഇപ്പോൾ ലഭ്യമല്ല. വീണ്ടും ശ്രമിക്കുക.'
             : 'Crop service unavailable. Retry for a live suggestion.');
@@ -459,6 +470,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           'id': pid,
           'profileId': profile.farmerProfileId,
           'reported': reported,
+          'cropSowed': plot?.cropSowed,
           'acres': areaAcres,
           'lat': latitude,
           'lng': longitude,
@@ -478,7 +490,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _retryFarm = null;
         _homeKnowledgeBase = knowledgeBase;
         _homeMeasuredPlot = measuredPlot;
-        _restorePlanting(profileKey, reported);
+        _restorePlanting(profileKey, reported, plot?.cropSowed);
         _homeDataStatus = dataStatus;
         _homeCropMessage = knowledgeBase == null
             ? (ml
@@ -616,13 +628,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   void _voicePlanting() {
     final name = VoiceNavigationService.plantingRequest.value;
-    if (mounted && name != null && ModalRoute.of(context)?.isCurrent == true)
+    if (mounted && name != null && ModalRoute.of(context)?.isCurrent == true) {
       _choosePlanting(name);
+    }
   }
 
   Future<void> _choosePlanting([String? name]) async {
     final key = _homePrefsKey;
-    if (key == null || _store == null) return;
+    if (key == null || _savingPlanting) return;
     final ml = context.l10n.isMalayalam;
     final pid = _homePlotId;
 
@@ -630,7 +643,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final options = <String, String>{
       for (final c in _homeKnowledgeBase?.allCrops ?? <CropIncomePrediction>[])
         c.cropId: c.cropNameEn,
-      for (final c in (_store!.read('catalog_$pid')?['crops'] as List? ?? [])
+      for (final c in (_store?.read('catalog_$pid')?['crops'] as List? ?? [])
           .whereType<Map>())
         if (c['id'] != null && c['name'] != null)
           c['id'].toString(): c['name'].toString(),
@@ -645,16 +658,30 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   Future<void> _savePlanting(String key, String? choice) async {
-    final prefs = _store!.prefs;
-    final saved = choice == null
-        ? await prefs.setBool(key, false)
-        : await prefs.setString(key, choice);
-    if (!mounted || key != _homePrefsKey) return;
-    if (saved) {
-      setState(() => _restorePlanting(key, null));
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not save planting status.')));
+    final id = _homePlotId;
+    if (id == null || key != _homePrefsKey || _savingPlanting) return;
+    setState(() => _savingPlanting = true);
+    try {
+      final saved = await ref
+          .read(decisionServiceProvider)
+          .updatePlotCropStatus(id,
+              cropSowed: choice != null, currentCrop: choice);
+      if (!mounted || key != _homePrefsKey) return;
+      setState(() => _restorePlanting(key, saved.currentCrop, saved.cropSowed));
+      final snapshot = _store?.read('home');
+      if (snapshot != null && snapshot['id'] == id) {
+        await _store?.save('home', {
+          ...snapshot,
+          'reported': saved.currentCrop,
+          'cropSowed': saved.cropSowed
+        });
+      }
+    } catch (_) {
+      if (!mounted || key != _homePrefsKey) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not save planting status. Please retry.')));
+    } finally {
+      if (mounted) setState(() => _savingPlanting = false);
     }
   }
 
@@ -1122,6 +1149,38 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       ),
                     ],
                     const SizedBox(height: 16),
+                    if (_homePlotId != null &&
+                        _homePrefsKey != null &&
+                        _cropSowed == null &&
+                        !_homeIsSowed &&
+                        !_networkFailed)
+                      Card(
+                        key: const Key('plot_crop_status_prompt_card'),
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(children: [
+                            Text(ml
+                                ? 'ഈ സ്ഥലത്ത് വിള നട്ടിട്ടുണ്ടോ?'
+                                : 'Have you planted this plot?'),
+                            Wrap(spacing: 8, children: [
+                              OutlinedButton(
+                                  key: const Key('plot_not_grown_btn'),
+                                  onPressed: _savingPlanting || _refreshing
+                                      ? null
+                                      : () =>
+                                          _savePlanting(_homePrefsKey!, null),
+                                  child: Text(ml ? 'ഇല്ല' : 'Not yet')),
+                              FilledButton(
+                                  key: const Key('plot_already_grown_btn'),
+                                  onPressed: _savingPlanting || _refreshing
+                                      ? null
+                                      : _choosePlanting,
+                                  child:
+                                      Text(ml ? 'നട്ടു' : 'Yes, select crop')),
+                            ]),
+                          ]),
+                        ),
+                      ),
                     _buildHomeIncomeSection(languageCode),
                     if (_homeIsSowed && _homePrefsKey != null)
                       TextButton.icon(
@@ -1396,41 +1455,41 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         borderRadius: BorderRadius.circular(14),
                         clipBehavior: Clip.antiAlias,
                         child: ListTile(
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
-                        contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 4),
-                        leading: Container(
-                          width: 36,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF1B5E20)
-                                .withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(10),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 4),
+                          leading: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1B5E20)
+                                  .withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(Icons.agriculture_rounded,
+                                color: Color(0xFF1B5E20), size: 20),
                           ),
-                          child: const Icon(Icons.agriculture_rounded,
-                              color: Color(0xFF1B5E20), size: 20),
-                        ),
-                        title: Text(
-                          option.cropNameEn,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF12251D),
+                          title: Text(
+                            option.cropNameEn,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF12251D),
+                            ),
                           ),
-                        ),
-                        subtitle: Text(
-                          option.rationaleLocal,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: Colors.grey.shade700,
-                            height: 1.35,
+                          subtitle: Text(
+                            option.rationaleLocal,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: Colors.grey.shade700,
+                              height: 1.35,
+                            ),
                           ),
+                          trailing: const Icon(Icons.chevron_right_rounded,
+                              color: Color(0xFF1B5E20)),
+                          onTap: () => _selectHomeCrop(option),
                         ),
-                        trailing: const Icon(Icons.chevron_right_rounded,
-                            color: Color(0xFF1B5E20)),
-                        onTap: () => _selectHomeCrop(option),
                       ),
-                    ),
                     ),
                 ],
               ),
@@ -1501,7 +1560,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
 
     final statusText = _isHomeCropLoading
-        ? (ml ? 'നിങ്ങളുടെ കൃഷിയിടം പരിശോധിക്കുന്നു…' : 'Checking your farm outlook…')
+        ? (ml
+            ? 'നിങ്ങളുടെ കൃഷിയിടം പരിശോധിക്കുന്നു…'
+            : 'Checking your farm outlook…')
         : _networkFailed
             ? (_homeCropMessage ??
                 (ml
@@ -1770,33 +1831,33 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           borderRadius: BorderRadius.circular(18),
           clipBehavior: Clip.antiAlias,
           child: ExpansionTile(
-            key: const PageStorageKey<String>('compare-farm-figures'),
-            shape: const Border(),
-            collapsedShape: const Border(),
-            leading: Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFE8F5E9),
-                borderRadius: BorderRadius.circular(10),
+              key: const PageStorageKey<String>('compare-farm-figures'),
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5E9),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.calculate_outlined,
+                    color: Color(0xFF1B5E20), size: 20),
               ),
-              child: const Icon(Icons.calculate_outlined,
-                  color: Color(0xFF1B5E20), size: 20),
-            ),
-            title: Text(
-              ml ? 'സ്വന്തം കണക്ക്' : 'Compare your own figures',
-              style: const TextStyle(
-                fontWeight: FontWeight.w700,
-                color: Color(0xFF12251D),
+              title: Text(
+                ml ? 'സ്വന്തം കണക്ക്' : 'Compare your own figures',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF12251D),
+                ),
               ),
-            ),
-            children: [
-              ManualIncomePlan(
-                  key: ValueKey(_store?.owner),
-                  ml: ml,
-                  store: _store,
-                  initialCrop: _manualCrop,
-                  onRead: _read)
-            ]),
+              children: [
+                ManualIncomePlan(
+                    key: ValueKey(_store?.owner),
+                    ml: ml,
+                    store: _store,
+                    initialCrop: _manualCrop,
+                    onRead: _read)
+              ]),
         ),
       )
     ]);
@@ -1850,9 +1911,7 @@ class _SiriVoiceSheet extends StatelessWidget {
                     final headline = isListening
                         ? (ml ? 'കേൾക്കുന്നു… പറയൂ' : 'Listening… Speak now')
                         : isProcessing
-                            ? (ml
-                                ? 'മറുപടി തയ്യാറാക്കുന്നു…'
-                                : 'Thinking…')
+                            ? (ml ? 'മറുപടി തയ്യാറാക്കുന്നു…' : 'Thinking…')
                             : isSpeaking
                                 ? (ml ? 'സംസാരിക്കുന്നു…' : 'Speaking…')
                                 : isFailed
@@ -1969,8 +2028,7 @@ class _SiriVoiceSheet extends StatelessWidget {
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 14, vertical: 10),
                                   decoration: BoxDecoration(
-                                    color:
-                                        Colors.white.withValues(alpha: 0.10),
+                                    color: Colors.white.withValues(alpha: 0.10),
                                     borderRadius: BorderRadius.circular(14),
                                   ),
                                   child: Text(
@@ -2002,8 +2060,7 @@ class _SiriVoiceSheet extends StatelessWidget {
                                     ),
                                   ),
                                 ),
-                              ] else if (error != null &&
-                                  error.isNotEmpty) ...[
+                              ] else if (error != null && error.isNotEmpty) ...[
                                 const SizedBox(height: 10),
                                 Text(
                                   error,

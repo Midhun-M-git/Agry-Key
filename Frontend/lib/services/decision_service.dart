@@ -178,6 +178,25 @@ class DecisionService {
     return Plot.fromJson(json);
   }
 
+  /// Persists whether a crop has already been sowed/grown on an owned plot.
+  Future<Plot> updatePlotCropStatus(
+    int plotId, {
+    required bool cropSowed,
+    String? currentCrop,
+  }) async {
+    final json = await ApiService.requestJson(
+      method: 'PATCH',
+      endpoint: '/api/v1/onboarding/plots/$plotId/crop-status',
+      body: {
+        'crop_sowed': cropSowed,
+        if (cropSowed && currentCrop != null && currentCrop.trim().isNotEmpty)
+          'current_crop': currentCrop.trim(),
+      },
+      timeout: ApiService.defaultTimeout,
+    );
+    return Plot.fromJson(json);
+  }
+
   /// Recalculates area/perimeter from the saved boundary geometry on the backend.
   Future<Plot> recalculatePlotBoundary(int plotId,
       {bool persist = true}) async {
