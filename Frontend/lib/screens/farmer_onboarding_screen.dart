@@ -25,6 +25,7 @@ class _PlotFormEntry {
   final TextEditingController soilTypeController;
   final TextEditingController waterSourceController;
   final TextEditingController cropController;
+  bool? cropSowed;
   Map<String, dynamic>? boundaryGeoJson;
   String? measurementMethod;
   String? measurementSource;
@@ -43,6 +44,7 @@ class _PlotFormEntry {
     String soilType = '',
     String waterSource = '',
     String crop = '',
+    this.cropSowed,
     this.boundaryGeoJson,
     this.measurementMethod,
     this.measurementSource,
@@ -137,7 +139,7 @@ class FarmerOnboardingScreen extends ConsumerStatefulWidget {
   });
 
   @override
-  _FarmerOnboardingScreenState createState() =>
+  ConsumerState<FarmerOnboardingScreen> createState() =>
       _FarmerOnboardingScreenState();
 }
 
@@ -317,6 +319,7 @@ class _FarmerOnboardingScreenState
               soilType: p.soilType ?? '',
               waterSource: p.waterSource ?? '',
               crop: p.cropsCurrentlyGrown.join(', '),
+              cropSowed: p.cropSowed ?? (p.cropsCurrentlyGrown.isNotEmpty ? true : null),
               boundaryGeoJson: p.boundaryGeoJson,
               measurementMethod: p.measurementMethod,
               measurementSource: p.measurementSource,
@@ -515,11 +518,21 @@ class _FarmerOnboardingScreenState
         return;
       }
 
-      final crops = cropText
-          .split(',')
-          .map((c) => c.trim())
-          .where((c) => c.isNotEmpty)
-          .toList();
+      final crops = entry.cropSowed == false
+          ? <String>[]
+          : cropText
+              .split(',')
+              .map((c) => c.trim())
+              .where((c) => c.isNotEmpty)
+              .toList();
+
+      if (entry.cropSowed == true && crops.isEmpty) {
+        setState(() {
+          _submitError =
+              'Plot "$plotName": Specify the crop already grown on this plot, or switch to Not grown yet.';
+        });
+        return;
+      }
 
       validatedPlots.add(
         Plot(
@@ -529,6 +542,8 @@ class _FarmerOnboardingScreenState
           soilType: soilType,
           waterSource: waterSource,
           cropsCurrentlyGrown: crops,
+          cropSowed: entry.cropSowed,
+          currentCrop: entry.cropSowed == true && crops.isNotEmpty ? crops.first : null,
           latitude: entry.latitude,
           longitude: entry.longitude,
           boundaryGeoJson: entry.boundaryGeoJson,
@@ -718,25 +733,25 @@ class _FarmerOnboardingScreenState
       Extract farm details from this spoken text and respond ONLY with a JSON object.
       If a field is not mentioned, use an empty string or 0.
 
-      Spoken text: \"$transcript\"
+      Spoken text: "$transcript"
 
       Required JSON format:
       {
-        \"state\": \"\",
-        \"district\": \"\",
-        \"farm_name\": \"\",
-        \"crop\": \"\",
-        \"acreage\": \"\",
-        \"soil_type\": \"\",
-        \"water_source\": \"\",
-        \"animal_type\": \"\",
-        \"breed\": \"\",
-        \"head_count\": \"\",
-        \"bird_type\": \"\",
-        \"bird_count\": \"\",
-        \"pond_name\": \"\",
-        \"pond_size\": \"\",
-        \"fish_species\": \"\"
+        "state": "",
+        "district": "",
+        "farm_name": "",
+        "crop": "",
+        "acreage": "",
+        "soil_type": "",
+        "water_source": "",
+        "animal_type": "",
+        "breed": "",
+        "head_count": "",
+        "bird_type": "",
+        "bird_count": "",
+        "pond_name": "",
+        "pond_size": "",
+        "fish_species": ""
       }
       """;
 
@@ -769,21 +784,24 @@ class _FarmerOnboardingScreenState
     if (parsedData.isNotEmpty) {
       setState(() {
         _setIfNotEmpty(stateController, parsedData!['state']);
-        _setIfNotEmpty(districtController, parsedData!['district']);
-        _setIfNotEmpty(farmNameController, parsedData!['farm_name']);
+        _setIfNotEmpty(districtController, parsedData['district']);
+        _setIfNotEmpty(farmNameController, parsedData['farm_name']);
         final planting=declaredPlanting(transcript);
-        if(planting!=null) _setIfNotEmpty(cropController,planting);
-        _setIfNotEmpty(acreageController, parsedData!['acreage']);
-        _setIfNotEmpty(soilTypeController, parsedData!['soil_type']);
-        _setIfNotEmpty(waterSourceController, parsedData!['water_source']);
-        _setIfNotEmpty(animalTypeController, parsedData!['animal_type']);
-        _setIfNotEmpty(breedController, parsedData!['breed']);
-        _setIfNotEmpty(headCountController, parsedData!['head_count']);
-        _setIfNotEmpty(birdTypeController, parsedData!['bird_type']);
-        _setIfNotEmpty(birdCountController, parsedData!['bird_count']);
-        _setIfNotEmpty(pondNameController, parsedData!['pond_name']);
-        _setIfNotEmpty(pondSizeController, parsedData!['pond_size']);
-        _setIfNotEmpty(fishSpeciesController, parsedData!['fish_species']);
+        if (planting != null) {
+          _plotEntries.first.cropSowed = true;
+          _setIfNotEmpty(cropController, planting);
+        }
+        _setIfNotEmpty(acreageController, parsedData['acreage']);
+        _setIfNotEmpty(soilTypeController, parsedData['soil_type']);
+        _setIfNotEmpty(waterSourceController, parsedData['water_source']);
+        _setIfNotEmpty(animalTypeController, parsedData['animal_type']);
+        _setIfNotEmpty(breedController, parsedData['breed']);
+        _setIfNotEmpty(headCountController, parsedData['head_count']);
+        _setIfNotEmpty(birdTypeController, parsedData['bird_type']);
+        _setIfNotEmpty(birdCountController, parsedData['bird_count']);
+        _setIfNotEmpty(pondNameController, parsedData['pond_name']);
+        _setIfNotEmpty(pondSizeController, parsedData['pond_size']);
+        _setIfNotEmpty(fishSpeciesController, parsedData['fish_species']);
       });
 
       if (mounted) {
@@ -844,20 +862,34 @@ class _FarmerOnboardingScreenState
     }
 
     // Soil
-    if (t.contains("red")) data['soil_type'] = "Red Loamy";
-    else if (t.contains("black")) data['soil_type'] = "Black Clay";
-    else if (t.contains("alluvial")) data['soil_type'] = "Alluvial";
-    else if (t.contains("sandy")) data['soil_type'] = "Sandy Loam";
-    else if (t.contains("laterite")) data['soil_type'] = "Laterite";
-    else if (t.contains("clay")) data['soil_type'] = "Clayey Soil";
+    if (t.contains("red")) {
+      data['soil_type'] = "Red Loamy";
+    } else if (t.contains("black")) {
+      data['soil_type'] = "Black Clay";
+    } else if (t.contains("alluvial")) {
+      data['soil_type'] = "Alluvial";
+    } else if (t.contains("sandy")) {
+      data['soil_type'] = "Sandy Loam";
+    } else if (t.contains("laterite")) {
+      data['soil_type'] = "Laterite";
+    } else if (t.contains("clay")) {
+      data['soil_type'] = "Clayey Soil";
+    }
 
     // Water
-    if (t.contains("borewell") || t.contains("bore well")) data['water_source'] = "Borewell";
-    else if (t.contains("canal")) data['water_source'] = "Canal Irrigation";
-    else if (t.contains("well")) data['water_source'] = "Open Well";
-    else if (t.contains("river")) data['water_source'] = "River Water";
-    else if (t.contains("rain")) data['water_source'] = "Rainfed";
-    else if (t.contains("drip")) data['water_source'] = "Drip Irrigation";
+    if (t.contains("borewell") || t.contains("bore well")) {
+      data['water_source'] = "Borewell";
+    } else if (t.contains("canal")) {
+      data['water_source'] = "Canal Irrigation";
+    } else if (t.contains("well")) {
+      data['water_source'] = "Open Well";
+    } else if (t.contains("river")) {
+      data['water_source'] = "River Water";
+    } else if (t.contains("rain")) {
+      data['water_source'] = "Rainfed";
+    } else if (t.contains("drip")) {
+      data['water_source'] = "Drip Irrigation";
+    }
 
     // Livestock
     final cowMatch = RegExp(r'(\d+)\s*(?:cows?|cattle|buffalos?|goats?)').firstMatch(t);
@@ -1208,16 +1240,42 @@ class _FarmerOnboardingScreenState
                               ),
                             ),
                             const SizedBox(height: 12),
-                            ExpansionTile(
-                              initiallyExpanded: _plotEntries[i].cropController.text.isNotEmpty,
-                              title: const Text('I already planted'),
-                              children:[TextField(
-                              controller: _plotEntries[i].cropController,
-                              decoration: const InputDecoration(
-                                labelText: "Planted crops (comma-separated)",
-                                border: OutlineInputBorder(),
+                            const Text(
+                              "Have you already grown a crop on this plot?",
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                ChoiceChip(
+                                  label: const Text("No — Suggest alternate crops"),
+                                  selected: _plotEntries[i].cropSowed == false,
+                                  onSelected: (_) => setState(() {
+                                    _plotEntries[i].cropSowed = false;
+                                    _plotEntries[i].cropController.clear();
+                                  }),
+                                ),
+                                ChoiceChip(
+                                  label: const Text("Yes — Already planted"),
+                                  selected: _plotEntries[i].cropSowed == true,
+                                  onSelected: (_) => setState(() {
+                                    _plotEntries[i].cropSowed = true;
+                                  }),
+                                ),
+                              ],
+                            ),
+                            if (_plotEntries[i].cropSowed == true) ...[
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _plotEntries[i].cropController,
+                                decoration: const InputDecoration(
+                                  labelText: "Crop Currently Grown *",
+                                  border: OutlineInputBorder(),
+                                ),
                               ),
-                            )]),
+                            ],
                           ],
                         ),
                       ),
@@ -1496,9 +1554,9 @@ class _VoiceInterviewDialogState extends State<_VoiceInterviewDialog> {
           });
         }
       },
-      listenFor: const Duration(seconds: 45),
-      pauseFor: const Duration(seconds: 4),
       listenOptions: stt.SpeechListenOptions(
+        listenFor: const Duration(seconds: 45),
+        pauseFor: const Duration(seconds: 4),
         partialResults: true,
         cancelOnError: false,
       ),
@@ -1570,7 +1628,7 @@ class _VoiceInterviewDialogState extends State<_VoiceInterviewDialog> {
                 color: _isListening ? Colors.red : Colors.green,
                 boxShadow: [
                   BoxShadow(
-                    color: (_isListening ? Colors.red : Colors.green).withOpacity(0.3),
+                    color: (_isListening ? Colors.red : Colors.green).withValues(alpha: 0.3),
                     blurRadius: 12,
                     spreadRadius: 2,
                   ),

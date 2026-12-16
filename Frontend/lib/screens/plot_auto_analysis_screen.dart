@@ -7,6 +7,9 @@ import '../core/app_state.dart';
 import '../utils/localization.dart';
 
 class PlotAutoAnalysisScreen extends ConsumerStatefulWidget {
+  final int? plotId;
+  final bool? initialCropSowed;
+  final String? initialCurrentCrop;
   final double centroidLat;
   final double centroidLon;
   final double areaAcres;
@@ -18,6 +21,9 @@ class PlotAutoAnalysisScreen extends ConsumerStatefulWidget {
 
   const PlotAutoAnalysisScreen({
     super.key,
+    this.plotId,
+    this.initialCropSowed,
+    this.initialCurrentCrop,
     required this.centroidLat,
     required this.centroidLon,
     required this.areaAcres,
@@ -35,14 +41,42 @@ class PlotAutoAnalysisScreen extends ConsumerStatefulWidget {
 
 class _PlotAutoAnalysisScreenState
     extends ConsumerState<PlotAutoAnalysisScreen> {
+  static const List<String> _sowedCropChoices = [
+    'Paddy',
+    'Coconut',
+    'Banana',
+    'Vegetables',
+    'Tapioca',
+    'Ginger',
+    'Groundnut',
+  ];
+
   bool _loading = true;
   PlotAutoAnalyseResult? _result;
   String? _error;
+  late bool? _cropSowed;
+  String? _selectedSowedCrop;
+  final TextEditingController _customCropController = TextEditingController();
+  bool _savingCropStatus = false;
+  String? _cropStatusError;
 
   @override
   void initState() {
     super.initState();
+    _cropSowed = widget.initialCropSowed;
+    _selectedSowedCrop = widget.initialCurrentCrop;
+    if (widget.initialCurrentCrop != null &&
+        !_sowedCropChoices.any((c) =>
+            c.toLowerCase() == widget.initialCurrentCrop!.toLowerCase())) {
+      _customCropController.text = widget.initialCurrentCrop!;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _runAnalysis());
+  }
+
+  @override
+  void dispose() {
+    _customCropController.dispose();
+    super.dispose();
   }
 
   Future<void> _runAnalysis() async {
@@ -71,7 +105,47 @@ class _PlotAutoAnalysisScreenState
     }
   }
 
-  void _confirmAndContinue() {
+  Future<void> _confirmAndContinue() async {
+    final customCrop = _customCropController.text.trim();
+    final effectiveCrop =
+        customCrop.isNotEmpty ? customCrop : _selectedSowedCrop;
+    if (_cropSowed == true &&
+        (effectiveCrop == null || effectiveCrop.trim().isEmpty)) {
+      setState(() {
+        _cropStatusError = L10n.get(
+          'Please choose which crop is currently grown on this plot.',
+          'ഈ സ്ഥലത്ത് നിലവിൽ കൃഷി ചെയ്യുന്ന വിള തിരഞ്ഞെടുക്കുക.',
+        );
+      });
+      return;
+    }
+
+    if (widget.plotId != null && _cropSowed != null) {
+      setState(() {
+        _savingCropStatus = true;
+        _cropStatusError = null;
+      });
+      try {
+        await ref.read(decisionServiceProvider).updatePlotCropStatus(
+              widget.plotId!,
+              cropSowed: _cropSowed!,
+              currentCrop: _cropSowed! ? effectiveCrop : null,
+            );
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          _savingCropStatus = false;
+          _cropStatusError = L10n.get(
+            'Plot saved. Crop status was not saved. Please retry.',
+            'സ്ഥലം സംരക്ഷിച്ചു. വിളയുടെ വിവരം വീണ്ടും നൽകുക.',
+          );
+        });
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _savingCropStatus = false);
+    }
+
     // This page was opened with Navigator.push. Pop it with a result so the
     // map and then the onboarding caller can unwind their own pushed routes.
     Navigator.of(context).pop(true);
@@ -110,7 +184,7 @@ class _PlotAutoAnalysisScreenState
               key: const Key('confirm_save_plot_analysis'),
               // The boundary is already saved before analysis starts. Let the
               // farmer continue even if an upstream data service is slow.
-              onPressed: _confirmAndContinue,
+              onPressed: _savingCropStatus ? null : _confirmAndContinue,
               icon: const Icon(Icons.check_circle_outline),
               label: Text(
                 _loading
@@ -167,6 +241,126 @@ class _PlotAutoAnalysisScreenState
                 ),
               ),
             ),
+            const SizedBox(height: 16),
+            // --- Crop grown vs not grown branching card ---
+            if (widget.plotId != null)
+              Card(
+                key: const Key('plot_analysis_crop_status_card'),
+                elevation: 2,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16)),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        L10n.get(
+                          'Have you already grown a crop on this plot?',
+                          'ഈ സ്ഥലത്ത് നിലവിൽ വിള വിതച്ചിട്ടുണ്ടോ?',
+                        ),
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF1B5E20),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        L10n.get(
+                          'Choose planning for alternate crop suggestions, or already grown to track your active crop.',
+                          'ഇതുവരെ വിതച്ചിട്ടില്ലെങ്കിൽ ലാഭകരമായ ഇതര വിളകൾ നിർദ്ദേശിക്കാം.',
+                        ),
+                        style: const TextStyle(
+                            fontSize: 12.5, color: Colors.black54),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          ChoiceChip(
+                            key: const Key('analysis_not_grown_chip'),
+                            selected: _cropSowed == false,
+                            label: Text(L10n.get(
+                              'No — Suggest alternate crops',
+                              'ഇല്ല — ഇതര വിളകൾ നിർദ്ദേശിക്കുക',
+                            )),
+                            onSelected: (_) => setState(() {
+                              _cropSowed = false;
+                              _cropStatusError = null;
+                            }),
+                          ),
+                          ChoiceChip(
+                            key: const Key('analysis_already_grown_chip'),
+                            selected: _cropSowed == true,
+                            label: Text(L10n.get(
+                              'Yes — Already grown / sowed',
+                              'അതെ — വിള വിതച്ചു',
+                            )),
+                            onSelected: (_) => setState(() {
+                              _cropSowed = true;
+                              _cropStatusError = null;
+                            }),
+                          ),
+                        ],
+                      ),
+                      if (_cropSowed == true) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          L10n.get(
+                            'Select the crop growing on this plot:',
+                            'ഈ സ്ഥലത്ത് കൃഷി ചെയ്യുന്ന വിള തിരഞ്ഞെടുക്കുക:',
+                          ),
+                          style: const TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: _sowedCropChoices.map((c) {
+                            final sel = _selectedSowedCrop?.toLowerCase() ==
+                                    c.toLowerCase() &&
+                                _customCropController.text.trim().isEmpty;
+                            return ChoiceChip(
+                              label: Text(c),
+                              selected: sel,
+                              onSelected: (_) => setState(() {
+                                _selectedSowedCrop = c;
+                                _customCropController.clear();
+                                _cropStatusError = null;
+                              }),
+                            );
+                          }).toList(),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _customCropController,
+                          decoration: InputDecoration(
+                            labelText: L10n.get(
+                              'Or enter another crop',
+                              'അല്ലെങ്കിൽ മറ്റൊരു വിള നൽകുക',
+                            ),
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          onChanged: (_) =>
+                              setState(() => _cropStatusError = null),
+                        ),
+                      ],
+                      if (_cropStatusError != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          _cropStatusError!,
+                          style:
+                              const TextStyle(color: Colors.red, fontSize: 12),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
             const SizedBox(height: 24),
             // --- Analysis section ---
             if (_loading)
@@ -230,7 +424,8 @@ class _PlotAutoAnalysisScreenState
                           label: L10n.get('Soil Type', 'മണ്ണ്'),
                           value: _result!.soilType ?? 'Not detected'),
                       if (_result!.soilSource == 'SOILGRIDS_SPATIAL_ESTIMATE')
-                        const Text('ESTIMATED · 250 m grid · 0–5 cm. Soil data: ISRIC — World Soil Information, SoilGrids v2.0 (CC BY 4.0)'),
+                        const Text(
+                            'ESTIMATED · 250 m grid · 0–5 cm. Soil data: ISRIC — World Soil Information, SoilGrids v2.0 (CC BY 4.0)'),
                       _DataRow(
                           icon: Icons.water_drop,
                           label: L10n.get('Water Source', 'വെള്ളം'),

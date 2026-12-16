@@ -491,7 +491,9 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
         state: farm.state,
         geoType: overrideGeoType,
         locationSource: plot?.measurementSource ?? 'SAVED_FARM_PROFILE',
-        originalCrop: AppState.mainCrop.isNotEmpty ? AppState.mainCrop : null,
+        originalCrop: plot?.cropSowed == false
+            ? null
+            : plot?.currentCrop ?? (AppState.mainCrop.isNotEmpty ? AppState.mainCrop : null),
         season: _selectedSeason,
         farmArea: _parseOptionalDouble(_farmAreaController, 'Farm area'),
         areaUnit: _areaUnit,
@@ -883,7 +885,10 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             for (final raw in alts.take(3))
               Builder(builder: (_) {
                 final item = raw as Map<String, dynamic>;
-                final diff = item['profit_difference_vs_original_inr'];
+                final verified = item['forecast_verified'] == true &&
+                    item['expected_net_profit_inr'] is num &&
+                    (item['total_cultivation_cost_inr'] as num? ?? 0) > 0;
+                final diff = verified ? item['profit_difference_vs_original_inr'] : null;
                 final risks = (item['main_risks'] as List<dynamic>?) ?? const [];
                 final suitability = '${item['suitability_status'] ?? 'UNKNOWN'}';
                 final isSuitable = suitability.toUpperCase() == 'SUITABLE';
@@ -951,7 +956,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    item['expected_net_profit_inr'] != null
+                                    verified
                                         ? '₹${item['expected_net_profit_inr']}'
                                         : 'N/A',
                                     style: const TextStyle(
@@ -1434,7 +1439,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: DropdownButtonFormField<String>(
-                      value: _areaUnit,
+                      initialValue: _areaUnit,
                       decoration: const InputDecoration(labelText: 'Unit', border: OutlineInputBorder()),
                       items: const [
                         DropdownMenuItem(value: 'acres', child: Text('acres')),
@@ -1450,7 +1455,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             ],
 
             DropdownButtonFormField<String?>(
-              value: _selectedSeason,
+              initialValue: _selectedSeason,
               decoration: const InputDecoration(labelText: 'Season (Optional)', border: OutlineInputBorder()),
               items: [
                 const DropdownMenuItem<String?>(value: null, child: Text('Not specified')),
@@ -1544,7 +1549,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: DropdownButtonFormField<String>(
-                    value: _waterUnit,
+                    initialValue: _waterUnit,
                     decoration: const InputDecoration(labelText: 'Unit', border: OutlineInputBorder()),
                     items: const [
                       DropdownMenuItem(value: 'm3', child: Text('m3')),
@@ -1559,7 +1564,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             if (_waterUnit == 'm3/ha' || _waterUnit == 'mm') ...[
               const SizedBox(height: 10),
               DropdownButtonFormField<String>(
-                value: _waterAreaScope == 'unspecified' ? null : _waterAreaScope,
+                initialValue: _waterAreaScope == 'unspecified' ? null : _waterAreaScope,
                 decoration: const InputDecoration(
                   labelText: 'Water Area Scope * (required for per-ha / mm)',
                   border: OutlineInputBorder(),
@@ -1611,7 +1616,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: DropdownButtonFormField<String>(
-                      value: _budgetUnit,
+                      initialValue: _budgetUnit,
                       decoration: const InputDecoration(labelText: 'Unit', border: OutlineInputBorder()),
                       items: const [
                         DropdownMenuItem(value: 'INR', child: Text('INR')),
@@ -1625,7 +1630,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               if (_budgetUnit == 'INR/ha') ...[
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
-                  value: _budgetAreaScope == 'unspecified' ? null : _budgetAreaScope,
+                  initialValue: _budgetAreaScope == 'unspecified' ? null : _budgetAreaScope,
                   decoration: const InputDecoration(
                     labelText: 'Budget Area Scope *',
                     border: OutlineInputBorder(),
@@ -1664,7 +1669,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String?>(
-                  value: _selectedDrainage,
+                  initialValue: _selectedDrainage,
                   decoration: const InputDecoration(labelText: 'Drainage', border: OutlineInputBorder()),
                   items: const [
                     DropdownMenuItem<String?>(value: null, child: Text('Not specified')),
@@ -1709,7 +1714,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String?>(
-                  value: _boundCrop,
+                  initialValue: _boundCrop,
                   decoration: const InputDecoration(labelText: 'Optional Crop Area Bound', border: OutlineInputBorder()),
                   items: [
                     const DropdownMenuItem<String?>(value: null, child: Text('None')),
@@ -1739,7 +1744,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: DropdownButtonFormField<String>(
-                          value: _boundUnit,
+                          initialValue: _boundUnit,
                           decoration: const InputDecoration(labelText: 'Unit', border: OutlineInputBorder()),
                           items: const [
                             DropdownMenuItem(value: 'ha', child: Text('ha')),
@@ -1758,7 +1763,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   ),
                 ],
                 DropdownButtonFormField<String>(
-                  value: _riskPreference,
+                  initialValue: _riskPreference,
                   decoration: const InputDecoration(labelText: 'Risk Preference', border: OutlineInputBorder()),
                   items: const [
                     DropdownMenuItem(value: 'CONSERVATIVE', child: Text('CONSERVATIVE')),
