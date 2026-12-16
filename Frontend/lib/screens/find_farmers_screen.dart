@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import '../services/api_service.dart';
 import '../core/api_config.dart';
 import '../utils/localization.dart';
 import '../widgets/voice_text_field.dart';
@@ -43,9 +43,11 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
         uriString += '?crop=${Uri.encodeComponent(q)}';
       }
 
-      final response = await http
-          .get(Uri.parse(uriString))
-          .timeout(const Duration(seconds: 10));
+      final response = await ApiService.requestWithAuth(
+        method: 'GET',
+        uri: Uri.parse(uriString),
+        timeout: const Duration(seconds: 10),
+      );
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         final decoded = decodeJsonUtf8(response) as List<dynamic>;
