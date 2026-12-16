@@ -2,7 +2,7 @@
 
 from datetime import date
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -12,7 +12,7 @@ from app.core.database import get_db
 from app.models.order import Order, OrderReview, OrderStatus
 from app.models.service import VeterinaryService
 from app.models.user import User
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_user, get_optional_user
 from app.services.irrigation_energy_estimator import (
     DEFAULT_DIESEL_LITERS_PER_KWH,
     DEFAULT_EFFECTIVE_RAINFALL_RATIO,
@@ -136,6 +136,8 @@ def get_equipment_rentals(
 
 @router.get("/farmers")
 def get_farmers_directory(
+    response: Response,
+    current_user: Optional[User] = Depends(get_optional_user),
     district: Optional[str] = Query(default=None),
     crop: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
@@ -143,6 +145,9 @@ def get_farmers_directory(
     """Returns verified farmers and producer organizations registered on the platform."""
     from app.models.user import FarmerProfile, User, UserRole
     from app.models.marketplace import Product
+
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Vary"] = "Authorization"
 
     query = (
         db.query(User, FarmerProfile)
@@ -161,7 +166,7 @@ def get_farmers_directory(
             Product.is_active.is_(True),
         ).all()
         listed_crops = sorted({product.crop_type for product in products if product.crop_type})
-        raw_phone = (user.phone_number or "").strip()
+        raw_phone = (user.phone_number or "").strip() if current_user else ""
         phone_masked = f"+91 {raw_phone[-10:-4]}****" if len(raw_phone) >= 10 else None
         results.append({
             "farmer_id": user.id,

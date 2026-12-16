@@ -212,7 +212,24 @@ def test_farmers_directory_returns_active_farmers_and_filters_crop():
         f1 = by_name["Test Directory Farmer"]
         assert f1["crop"] == "Banana"
         assert f1["village"] == "Kavassery"
-        assert f1["phone_masked"] == f"+91 9988{suffix[:2]}****"
+        assert f1["phone_masked"] is None
+        assert phone_full not in resp.text
+
+        from app.core.security import create_access_token
+        path = "/api/v1/services/farmers?district=TestDirDistrict"
+        invalid = client.get(path, headers={"Authorization": "Bearer invalid"})
+        assert invalid.status_code == 200
+        assert all(row["phone_masked"] is None for row in invalid.json())
+
+        token = create_access_token(subject=str(farmer.id))
+        signed_in = client.get(path, headers={"Authorization": f"Bearer {token}"})
+        assert signed_in.status_code == 200
+        assert "no-store" in signed_in.headers["cache-control"]
+        assert "Authorization" in signed_in.headers["vary"]
+        masked = {row["farmer_name"]: row["phone_masked"] for row in signed_in.json()}
+        assert masked["Test Directory Farmer"] == f"+91 9988{suffix[:2]}****"
+        assert masked["Short Phone Farmer"] is None
+        assert phone_full not in signed_in.text
 
         f2 = by_name["Short Phone Farmer"]
         assert f2["phone_masked"] is None
