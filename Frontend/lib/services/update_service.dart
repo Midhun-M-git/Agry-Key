@@ -28,8 +28,6 @@ class UpdateInfo {
 }
 
 class UpdateService {
-  static bool _hasPromptedThisSession = false;
-
   /// Compares two version strings (e.g. "v1.0.10" vs "v1.0.9").
   /// Returns true if latest > current.
   static bool isNewerVersion(String latestRaw, String currentRaw) {
@@ -72,7 +70,7 @@ class UpdateService {
     return nums.isNotEmpty ? nums : [0];
   }
 
-  /// Fetches update metadata using both zero-rate-limit GitHub redirect and backend/API proxy.
+  /// Reads release version and APK from the same published GitHub release.
   static Future<UpdateInfo?> checkUpdate() async {
     // In Google Play Store builds, direct APK download/self-updating is disabled
     if (ApiConfig.isPlayStore) {
@@ -107,18 +105,35 @@ class UpdateService {
       }
     } catch (_) {}
 
-    // Determine the truly latest tag among redirect and backend
-    String latest = redirectLatestTag ?? '';
-    if (backendData != null) {
-      final backendTag =
-          (backendData['latest_version'] as String? ?? '').trim();
-      if (latest.isEmpty || isNewerVersion(backendTag, latest)) {
-        latest = backendTag;
+    // Read the release asset from GitHub so a stale API cache cannot combine
+    // a new version tag with an APK from an older release.
+    Map<String, dynamic>? releaseData;
+    try {
+      final response = await http.get(
+        Uri.parse(
+            'https://api.github.com/repos/Midhun-M-git/Agry-Key/releases/latest'),
+        headers: {
+          'Accept': 'application/vnd.github+json',
+          'Cache-Control': 'no-cache',
+        },
+      ).timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final decoded = decodeJsonUtf8(response);
+        if (decoded is Map<String, dynamic> &&
+            decoded['draft'] != true &&
+            decoded['prerelease'] != true) {
+          releaseData = decoded;
+        }
       }
-    }
+    } catch (_) {}
 
-    // 3. Fallback to GitHub Releases API if we still don't have a newer version
-    if (latest.isEmpty || !isNewerVersion(latest, currentVersion)) {
+    final githubTag = releaseData?['tag_name'] as String?;
+    var latest = githubTag != null &&
+            (redirectLatestTag == null ||
+                !isNewerVersion(redirectLatestTag, githubTag))
+        ? githubTag
+        : redirectLatestTag ?? '';
+    if (latest.isEmpty) {
       try {
         final ghUri = Uri.parse(
             'https://api.github.com/repos/Midhun-M-git/Agry-Key/releases/latest');
@@ -139,16 +154,30 @@ class UpdateService {
 
     if (latest.isNotEmpty) {
       final hasUpdate = isNewerVersion(latest, currentVersion);
-      final downloadUrl = backendData?['download_url'] as String?;
+      String? downloadUrl = _githubApkForTag(releaseData, latest);
+      if (downloadUrl == null && backendData?['latest_version'] == latest) {
+        downloadUrl = backendData?['download_url'] as String?;
+      }
       if (downloadUrl == null ||
           downloadUrl.trim().isEmpty ||
           !downloadUrl.toLowerCase().split('?').first.endsWith('.apk')) {
         return null;
       }
-      final title =
-          backendData?['release_title'] as String? ?? 'AgriKey Release $latest';
-      final notes = backendData?['release_notes'] as String? ??
-          'No release notes were published.';
+      final releaseMatches = releaseData?['tag_name'] == latest;
+      final backendMatches = backendData?['latest_version'] == latest;
+      final title = releaseMatches
+          ? releaseData!['name'] as String? ?? 'AgriKey Release $latest'
+          : backendMatches
+              ? backendData!['release_title'] as String? ??
+                  'AgriKey Release $latest'
+              : 'AgriKey Release $latest';
+      final notes = releaseMatches
+          ? releaseData!['body'] as String? ??
+              'No release notes were published.'
+          : backendMatches
+              ? backendData!['release_notes'] as String? ??
+                  'No release notes were published.'
+              : 'No release notes were published.';
 
       return UpdateInfo(
         hasUpdate: hasUpdate,
@@ -163,6 +192,20 @@ class UpdateService {
     return null;
   }
 
+  static String? _githubApkForTag(Map<String, dynamic>? release, String tag) {
+    if (release?['tag_name'] != tag || release?['assets'] is! List) return null;
+    final assets = (release!['assets'] as List).whereType<Map>();
+    final urls = <String, String>{};
+    for (final asset in assets) {
+      final name = asset['name'];
+      final url = asset['browser_download_url'];
+      if (name is String && url is String) urls[name] = url;
+    }
+    return urls['agrikey-$tag.apk'] ??
+        urls['agrikey-latest.apk'] ??
+        urls['app-release.apk'];
+  }
+
   /// Automatically or manually checks and prompts the user with the update popup.
   static Future<void> checkForUpdate(
     BuildContext context, {
@@ -175,12 +218,7 @@ class UpdateService {
     // A manual check from Settings is still allowed.
     if (kDebugMode && !manual) return;
 
-    // Auto check: skip if already prompted this session
-    if (!manual && _hasPromptedThisSession) return;
-
     if (manual) {
-      // Reset session flag so manual check always works
-      _hasPromptedThisSession = false;
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -195,7 +233,6 @@ class UpdateService {
     if (!context.mounted) return;
 
     if (info != null && info.hasUpdate) {
-      _hasPromptedThisSession = true;
       showDialog(
         context: context,
         barrierDismissible: true,

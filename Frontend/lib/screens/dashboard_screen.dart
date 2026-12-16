@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import '../l10n/app_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/app_state.dart';
+import '../core/api_config.dart';
 import '../core/locale_provider.dart';
 import '../models/farm.dart';
 import '../models/farm_models.dart';
@@ -895,31 +896,53 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             },
           ),
           if (compactHeader)
-            IconButton(
-              tooltip: languageCode == 'ml' ? 'Switch to English' : 'മലയാളം',
-              onPressed: () => ref.read(localeProvider.notifier).setLocale(
-                    Locale(languageCode == 'ml' ? 'en' : 'ml'),
-                  ),
-              icon: const Icon(Icons.language, size: 20),
-              color: Colors.white,
-            )
-          else
-            Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: OutlinedButton.icon(
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              if (ApiConfig.isGitHubDistribution)
+                IconButton(
+                  key: const Key('home_check_updates'),
+                  tooltip: 'Check for updates',
+                  onPressed: () =>
+                      UpdateService.checkForUpdate(context, manual: true),
+                  icon: const Icon(Icons.system_update_alt, size: 20),
+                  color: Colors.white,
+                ),
+              IconButton(
+                tooltip: languageCode == 'ml' ? 'Switch to English' : 'മലയാളം',
                 onPressed: () => ref.read(localeProvider.notifier).setLocale(
                       Locale(languageCode == 'ml' ? 'en' : 'ml'),
                     ),
-                icon: const Icon(Icons.language, size: 16),
-                label: Text(languageCode == 'ml' ? 'English' : 'മലയാളം'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  side: const BorderSide(color: Colors.white38),
-                  padding: const EdgeInsets.symmetric(horizontal: 9),
-                  visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.language, size: 20),
+                color: Colors.white,
+              )
+            ])
+          else
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              if (ApiConfig.isGitHubDistribution)
+                IconButton(
+                  key: const Key('home_check_updates'),
+                  tooltip: 'Check for updates',
+                  onPressed: () =>
+                      UpdateService.checkForUpdate(context, manual: true),
+                  icon: const Icon(Icons.system_update_alt, size: 20),
+                  color: Colors.white,
                 ),
-              ),
-            ),
+              Padding(
+                padding: const EdgeInsets.only(right: 10),
+                child: OutlinedButton.icon(
+                  onPressed: () => ref.read(localeProvider.notifier).setLocale(
+                        Locale(languageCode == 'ml' ? 'en' : 'ml'),
+                      ),
+                  icon: const Icon(Icons.language, size: 16),
+                  label: Text(languageCode == 'ml' ? 'English' : 'മലയാളം'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white38),
+                    padding: const EdgeInsets.symmetric(horizontal: 9),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ),
+              )
+            ]),
         ],
       ),
       bottomSheet: _reading == null
