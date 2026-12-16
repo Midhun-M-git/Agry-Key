@@ -5,7 +5,10 @@ from sqlalchemy import extract, func
 
 from app.intelligence.forecasting.price_forecaster import price_forecaster_service
 from app.intelligence.processing.evidence import market_evidence
-from app.intelligence.processing.feature_builder import load_market_series
+from app.intelligence.processing.feature_builder import (
+    load_market_series,
+    select_latest_dense_window_mask,
+)
 from app.models.economics import MarketPriceTrend as M
 from app.models.forecasting import ForecastModelVersion as Version
 
@@ -15,20 +18,31 @@ MAX_GAP = 0.20
 
 
 def market_readiness(db, districts):
-    """Count distinct trading months without combining crops, units or districts."""
+    """Count distinct trading months using the same trailing dense window as load_market_series."""
     clean = [d.strip() for d in districts if d and d.strip()]
     if not clean:
         return
     lower_set = [d.lower() for d in clean]
     month = extract("year", M.observation_date) * 12 + extract("month", M.observation_date)
-    rows = (db.query(M.district, M.commodity_name, M.price_unit,
-                     func.count(func.distinct(month)), func.min(month), func.max(month))
+    rows = (db.query(M.district, M.commodity_name, M.price_unit, month)
             .filter(func.lower(M.district).in_(lower_set), *market_evidence())
-            .group_by(M.district, M.commodity_name, M.price_unit)
-            .order_by(M.district, M.commodity_name, M.price_unit).all())
-    for district, commodity, unit, observed, first, last in rows:
-        obs_int = int(observed)
-        span = int(last - first) + 1
+            .distinct()
+            .order_by(M.district, M.commodity_name, M.price_unit, month).all())
+    grouped = {}
+    for district, commodity, unit, m_idx in rows:
+        grouped.setdefault((district, commodity, unit), []).append(int(m_idx))
+    for (district, commodity, unit), months in sorted(grouped.items()):
+        first, last = months[0], months[-1]
+        month_set = set(months)
+        flags = [(m in month_set) for m in range(first, last + 1)]
+        start_idx = select_latest_dense_window_mask(
+            flags,
+            min_observations=MIN_MONTHS,
+            max_missing_ratio=MAX_GAP,
+        )
+        window_flags = flags[start_idx:]
+        obs_int = sum(1 for flag in window_flags if flag)
+        span = len(window_flags)
         yield {"district": district, "commodity": commodity, "unit": unit,
                "months": obs_int, "span": span,
                "ready": obs_int >= MIN_MONTHS and span - obs_int <= MAX_GAP * span}
@@ -106,7 +120,7 @@ def refresh_price_candidates(db, districts, *, horizons=range(1, 13), max_jobs=8
         try:
             result = price_forecaster_service.evaluate_and_register_models(
                 db, commodity=commodity, district=district, price_unit=unit, horizon=horizon,
-                candidate_models=["naive", "seasonal_naive", "moving_average", "ets", "sarima", "xgboost", "ensemble"],
+                candidate_models=["naive", "seasonal_naive", "moving_average", "ets", "log_ets", "sarima", "xgboost", "ensemble"],
                 include_flagged=False,
             )
             if result["status"] == "evaluated":

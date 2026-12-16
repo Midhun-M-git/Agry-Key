@@ -171,7 +171,66 @@ class ETSForecaster(BasePriceForecaster):
                 fit = model.fit(optimized=True)
                 preds = fit.forecast(horizon)
                 val = float(preds[-1])
-                if math.isfinite(val):
+                last_obs = float(arr[-1])
+                if math.isfinite(val) and last_obs > 0 and (0.1 * last_obs <= val <= 5.0 * last_obs):
+                    return max(0.0, val)
+            except Exception:
+                return None
+        return None
+
+
+class LogETSForecaster(BasePriceForecaster):
+    """Log-space Holt-Winters / damped-trend ETS with training-only AIC selection."""
+    name = "log_ets"
+    min_observations = 12
+
+    def fit_predict(
+        self,
+        series_df: pd.DataFrame,
+        train_features_df: pd.DataFrame,
+        origin_feature_row: pd.Series,
+        frequency: str,
+        horizon: int,
+    ) -> Optional[float]:
+        if ExponentialSmoothing is None:
+            return None
+        observed = series_df["modal_price"].dropna().astype(float)
+        observed = observed[observed > 0]
+        if len(observed) < self.min_observations:
+            return None
+        s = SEASONAL_PERIOD.get(frequency, 12)
+        log_arr = np.log(observed.to_numpy(dtype=float))
+        last_obs = float(observed.iloc[-1])
+
+        configs = [(False, False), (True, False)]
+        if len(log_arr) >= 2 * s and series_df["modal_price"].isna().mean() <= 0.10:
+            configs.extend([(True, True), (False, True)])
+
+        best_fit = None
+        best_aic = float("inf")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for use_trend, use_seasonal in configs:
+                try:
+                    model = ExponentialSmoothing(
+                        log_arr,
+                        trend="add" if use_trend else None,
+                        damped_trend=True if use_trend else False,
+                        seasonal="add" if use_seasonal else None,
+                        seasonal_periods=s if use_seasonal else None,
+                        initialization_method="estimated",
+                    )
+                    fit = model.fit(optimized=True)
+                    if math.isfinite(fit.aic) and fit.aic < best_aic:
+                        best_aic = fit.aic
+                        best_fit = fit
+                except Exception:
+                    continue
+            if best_fit is None:
+                return None
+            try:
+                val = float(np.exp(best_fit.forecast(horizon)[-1]))
+                if math.isfinite(val) and last_obs > 0 and (0.1 * last_obs <= val <= 5.0 * last_obs):
                     return max(0.0, val)
             except Exception:
                 return None
@@ -223,9 +282,33 @@ class SARIMAForecaster(BasePriceForecaster):
 
 
 class XGBoostForecaster(BasePriceForecaster):
-    """Direct multi-horizon XGBoost Regressor trained strictly on causal past target pairs."""
+    """Direct multi-horizon XGBoost predicting stationary log-returns from causal relative features.
+
+    Predicting log(P_{t+h} / P_t) avoids the tree extrapolation ceiling when market prices
+    exceed historical highs seen during training.
+    """
     name = "xgboost"
-    min_observations = 10
+    min_observations = 18
+
+    @staticmethod
+    def _build_relative_features(
+        frame: pd.DataFrame,
+        candidate_cols: List[str],
+    ) -> pd.DataFrame:
+        p0 = frame["price_lag_0"].astype(float)
+        rel = pd.DataFrame(index=frame.index)
+        for col in candidate_cols:
+            if col == "price_lag_0":
+                continue
+            vals = frame[col].astype(float)
+            if col.startswith("price_lag_") or col.startswith("rolling_mean_") or col.startswith("rolling_median_"):
+                ratio = vals.where(vals > 0) / p0.where(p0 > 0)
+                rel[f"{col}_logrel"] = np.log(ratio.where(ratio > 0))
+            elif col == "rolling_std_3":
+                rel[col] = vals / p0.where(p0 > 0)
+            else:
+                rel[col] = vals
+        return rel
 
     def fit_predict(
         self,
@@ -239,35 +322,54 @@ class XGBoostForecaster(BasePriceForecaster):
             return None
 
         valid_train = train_features_df.dropna(subset=["target_price", "price_lag_0"]).copy()
-        if len(valid_train) < self.min_observations:
+        valid_train = valid_train[(valid_train["target_price"] > 0) & (valid_train["price_lag_0"] > 0)]
+        origin_p0 = origin_feature_row.get("price_lag_0")
+        if len(valid_train) < self.min_observations or pd.isna(origin_p0) or float(origin_p0) <= 0:
             return None
 
-        candidate_cols = [c for c in FEATURE_COLUMNS_BASE + WEATHER_FEATURE_COLUMNS if c in valid_train.columns and c in origin_feature_row.index]
-        if not candidate_cols or pd.isna(origin_feature_row.get("price_lag_0")):
+        candidate_cols = [
+            c for c in FEATURE_COLUMNS_BASE + WEATHER_FEATURE_COLUMNS
+            if c in valid_train.columns and c in origin_feature_row.index
+        ]
+        if not candidate_cols:
             return None
 
-        X_train = valid_train[candidate_cols].astype(float)
-        y_train = valid_train["target_price"].astype(float).to_numpy()
+        X_train = self._build_relative_features(valid_train, candidate_cols)
+        if X_train.empty:
+            return None
 
-        # Impute missing lag/weather columns in X_train using strictly training-set medians (zero leakage)
+        # Impute missing lag/weather columns strictly with training-set medians (zero leakage)
         train_medians = X_train.median().fillna(0.0)
         X_train = X_train.fillna(train_medians)
 
-        x_pred_df = pd.DataFrame([origin_feature_row[candidate_cols].astype(float)]).fillna(train_medians)
+        origin_df = pd.DataFrame([origin_feature_row[candidate_cols]])
+        x_pred_df = self._build_relative_features(origin_df, candidate_cols).reindex(columns=X_train.columns).fillna(train_medians)
+
+        y_log_ret = np.log(
+            valid_train["target_price"].astype(float).to_numpy()
+            / valid_train["price_lag_0"].astype(float).to_numpy()
+        )
+        origin_price = float(origin_p0)
 
         try:
             model = XGBRegressor(
-                n_estimators=60,
-                max_depth=3,
-                learning_rate=0.08,
-                subsample=0.9,
-                colsample_bytree=0.9,
+                n_estimators=80,
+                max_depth=2,
+                learning_rate=0.05,
+                min_child_weight=5,
+                reg_lambda=10.0,
+                subsample=0.8,
+                colsample_bytree=0.8,
                 objective="reg:squarederror",
                 random_state=42,
                 n_jobs=1,
             )
-            model.fit(X_train.to_numpy(), y_train)
-            pred = float(model.predict(x_pred_df.to_numpy())[0])
+            model.fit(X_train.to_numpy(), y_log_ret)
+            pred_log_ret = float(model.predict(x_pred_df.to_numpy())[0])
+            if not math.isfinite(pred_log_ret):
+                return None
+            # Bound extreme single-step log returns symmetrically (exp(-1)=0.37x .. exp(1)=2.72x).
+            pred = origin_price * math.exp(max(-1.0, min(1.0, pred_log_ret)))
             if math.isfinite(pred):
                 return max(0.0, pred)
         except Exception:
@@ -276,9 +378,9 @@ class XGBoostForecaster(BasePriceForecaster):
 
 
 class ValidatedEnsembleForecaster(BasePriceForecaster):
-    """Inverse-error weighted ensemble combining ETS, SARIMA, and XGBoost when available."""
+    """Median ensemble combining Log-ETS, SARIMA, and log-return XGBoost when available."""
     name = "ensemble"
-    min_observations = 10
+    min_observations = 12
 
     def fit_predict(
         self,
@@ -288,7 +390,7 @@ class ValidatedEnsembleForecaster(BasePriceForecaster):
         frequency: str,
         horizon: int,
     ) -> Optional[float]:
-        candidates = [ETSForecaster(), SARIMAForecaster(), XGBoostForecaster()]
+        candidates = [LogETSForecaster(), SARIMAForecaster(), XGBoostForecaster()]
         preds: List[float] = []
         for c in candidates:
             p = c.fit_predict(series_df, train_features_df, origin_feature_row, frequency, horizon)
@@ -304,6 +406,7 @@ MODEL_REGISTRY: Dict[str, BasePriceForecaster] = {
     "seasonal_naive": SeasonalNaiveForecaster(),
     "moving_average": MovingAverageForecaster(window=3),
     "ets": ETSForecaster(),
+    "log_ets": LogETSForecaster(),
     "sarima": SARIMAForecaster(),
     "xgboost": XGBoostForecaster(),
     "ensemble": ValidatedEnsembleForecaster(),
