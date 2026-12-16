@@ -3,6 +3,7 @@
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import case
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -38,20 +39,40 @@ def _require_admin(current_user: User = Depends(get_current_user)) -> User:
 def get_models_status(
     commodity: Optional[str] = Query(default=None),
     district: Optional[str] = Query(default=None),
+    deployment_status: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Lists registered forecasting model versions and their validation gate / deployment statuses."""
+    """Lists registered forecasting model versions and accurate aggregate deployment counts."""
     query = db.query(ForecastModelVersion)
     if commodity and commodity.strip():
         query = query.filter(ForecastModelVersion.commodity_name.ilike(f"%{commodity.strip()}%"))
     if district and district.strip():
         query = query.filter(ForecastModelVersion.district.ilike(f"%{district.strip()}%"))
+    if deployment_status and deployment_status.strip():
+        query = query.filter(
+            ForecastModelVersion.deployment_status == deployment_status.strip().upper()
+        )
 
-    rows = query.order_by(ForecastModelVersion.created_at.desc()).limit(50).all()
+    total_count = query.count()
+    promoted_count = query.filter(ForecastModelVersion.deployment_status == "PROMOTED").count()
+    validated_count = query.filter(ForecastModelVersion.deployment_status == "VALIDATED").count()
+
+    status_rank = case(
+        (ForecastModelVersion.deployment_status == "PROMOTED", 0),
+        (ForecastModelVersion.deployment_status == "VALIDATED", 1),
+        else_=2,
+    )
+    rows = (
+        query.order_by(status_rank, ForecastModelVersion.created_at.desc())
+        .limit(limit)
+        .all()
+    )
     return {
-        "count": len(rows),
-        "promoted_count": sum(1 for r in rows if r.deployment_status == "PROMOTED"),
-        "validated_count": sum(1 for r in rows if r.deployment_status == "VALIDATED"),
+        "count": total_count,
+        "returned_count": len(rows),
+        "promoted_count": promoted_count,
+        "validated_count": validated_count,
         "models": [
             {
                 "id": r.id,
