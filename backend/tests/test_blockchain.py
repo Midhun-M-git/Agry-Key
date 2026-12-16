@@ -5,6 +5,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.core.database import SessionLocal
 from app.models.blockchain import OfficialFertilizerMRP, BlockchainLedgerBlock
+from app.models.marketplace import Product
+from app.models.order import Order, OrderStatus
+from app.models.payment import Payment, PaymentStatus
 from app.models.user import User, FarmerProfile, UserRole
 from app.routers.auth import get_current_user
 from app.services.blockchain_service import BlockchainService
@@ -138,19 +141,57 @@ def test_register_and_verify_produce_stock():
     assert v_data["produce_type"] == "Palakkad Matta Rice"
     assert v_data["anti_hoarding_verified"] is True
 
-    # Record sale under PLATFORM_VERIFIED tier
+    endpoint = "/api/v1/blockchain/record-sale"
+    sale = {
+        "produce_batch_id": batch_id,
+        "quantity_sold": 150.0,
+        "sale_price_total": 7500.0,
+        "verification_tier": "PLATFORM_VERIFIED",
+    }
     app.dependency_overrides[get_current_user] = lambda: farmer
-    sale_resp = client.post(
-        "/api/v1/blockchain/record-sale",
-        json={
-            "produce_batch_id": batch_id,
-            "quantity_sold": 150.0,
-            "sale_price_total": 7500.0,
-            "verification_tier": "PLATFORM_VERIFIED",
-            "buyer_details": "Agry-Key Verified Co-Op",
-        },
-    )
-    app.dependency_overrides.clear()
+    try:
+        assert client.post(endpoint, json=sale).status_code == 409
+        with SessionLocal() as db:
+            buyer = User(phone_number="+919988775555", full_name="Buyer", role=UserRole.BUYER)
+            product = Product(farmer_id=farmer.id, name="Palakkad Matta Rice", crop_type="Rice",
+                              district="Palakkad", quantity=500, unit="kg", price_per_unit=50)
+            db.add_all([buyer, product])
+            db.flush()
+            order = Order(farmer_id=farmer.id, buyer_id=buyer.id, product_id=product.id,
+                          product_name=product.name, quantity=150, unit="kg", price_per_unit=50,
+                          total_amount=7500, delivery_address="Palakkad", status=OrderStatus.CONFIRMED)
+            db.add(order)
+            db.flush()
+            payment = Payment(order_id=order.id, buyer_id=buyer.id, amount=7500,
+                              razorpay_order_id="order_sale_test", status=PaymentStatus.PENDING)
+            db.add(payment)
+            db.commit()
+            sale["order_id"] = order.id
+            assert client.post(endpoint, json=sale).status_code == 409
+            payment.status = PaymentStatus.SUCCESS
+            payment.razorpay_payment_id = "pay_sale_test"
+            payment.razorpay_order_id = "order_mock_sale"
+            db.commit()
+            assert client.post(endpoint, json=sale).status_code == 409
+            payment.razorpay_order_id = "order_sale_test"
+            order.farmer_id = buyer.id
+            db.commit()
+            assert client.post(endpoint, json=sale).status_code == 403
+            order.farmer_id = farmer.id
+            db.commit()
+
+        for change in ({"produce_batch_id": "missing"}, {"quantity_sold": 151}, {"sale_price_total": 1}):
+            assert client.post(endpoint, json={**sale, **change}).status_code == 409
+        sale_resp = client.post(endpoint, json=sale)
+        assert client.post(endpoint, json=sale).status_code == 409
+        offline = client.post(endpoint, json={
+            "produce_batch_id": "offline", "quantity_sold": 1, "sale_price_total": 50,
+        })
+        assert offline.status_code == 200
+        assert offline.json()["verification_tier"] == "SELF_REPORTED"
+        assert offline.json()["remaining_verified_stock"] is None
+    finally:
+        app.dependency_overrides.pop(get_current_user)
     assert sale_resp.status_code == 200
     s_data = sale_resp.json()
     assert s_data["status"] == "SUCCESS"
