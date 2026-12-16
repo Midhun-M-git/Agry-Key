@@ -171,6 +171,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     String answer;
     bool failed = false;
     try {
+      final place = AppState.advisoryLocation;
+      final hasFix = place.latitude != 0 && place.longitude != 0;
       final response = await _client
           .post(Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/chat'),
               headers: {'Content-Type': 'application/json'},
@@ -179,6 +181,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 'language': AppState.language,
                 'district': AppState.activeFarm.district,
                 'state': AppState.activeFarm.state,
+                if (hasFix) 'latitude': place.latitude,
+                if (hasFix) 'longitude': place.longitude,
                 if (widget.plantedCrop != null &&
                     widget.plantedCrop!.length <= 120)
                   'planted_crop': widget.plantedCrop,
@@ -471,7 +475,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               subtitle: Text(
                 L10n.get('Listen again after each spoken reply',
                     'ഓരോ മറുപടിക്കു ശേഷവും വീണ്ടും കേൾക്കും'),
-                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
+                style: const TextStyle(fontSize: 11.5, color: Color(0xFF375244)),
               ),
               value: _handsFree,
               onChanged: (value) {
@@ -610,6 +614,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                     controller: questionController,
                     maxLines: 2,
                     minLines: 1,
+                    style: const TextStyle(
+                        color: Color(0xFF15291E), fontSize: 14.5),
                     textInputAction: TextInputAction.send,
                     onSubmitted: _sendQuestion,
                     decoration: InputDecoration(
@@ -619,8 +625,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                         'अपना सवाल पूछें...',
                         'உங்கள் கேள்வி கேளுங்கள்...',
                       ),
-                      hintStyle:
-                          TextStyle(color: Colors.grey.shade500, fontSize: 14),
+                      hintStyle: const TextStyle(
+                          color: Color(0xFF52665A), fontSize: 14),
                       prefixIcon: const Icon(Icons.chat_bubble_outline_rounded,
                           color: Color(0xFF1B5E20), size: 20),
                       filled: true,

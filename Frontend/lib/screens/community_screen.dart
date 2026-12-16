@@ -76,6 +76,7 @@ class _CommunityScreenState extends ConsumerState<CommunityScreen> {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         title: Text(
           l10n.communityTitle,
           style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),

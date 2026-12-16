@@ -266,8 +266,8 @@ class _BuyerAIAssistantScreenState extends ConsumerState<BuyerAIAssistantScreen>
                             ),
                             const SizedBox(width: 10),
                             Text('Thinking...',
-                                style: TextStyle(
-                                    color: Colors.grey.shade700, fontSize: 13.5)),
+                                style: const TextStyle(
+                                    color: Color(0xFF203A2D), fontSize: 13.5)),
                           ],
                         ),
                       ),

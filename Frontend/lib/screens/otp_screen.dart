@@ -249,6 +249,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
       appBar: AppBar(
         elevation: 0,
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         centerTitle: true,
         title: Text(
           L10n.get(

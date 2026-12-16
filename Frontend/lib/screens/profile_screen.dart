@@ -15,6 +15,7 @@ class ProfileScreen extends ConsumerWidget {
 
       appBar: AppBar(
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         title: Text(
           L10n.get(
             "Profile",

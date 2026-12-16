@@ -182,9 +182,9 @@ class _WeatherVideoBannerState extends State<WeatherVideoBanner>
                       begin: Alignment.centerLeft,
                       end: Alignment.centerRight,
                       colors: [
-                        Colors.black.withValues(alpha: 0.74),
-                        Colors.black.withValues(alpha: 0.48),
-                        Colors.black.withValues(alpha: 0.25),
+                        Colors.black.withValues(alpha: 0.84),
+                        Colors.black.withValues(alpha: 0.64),
+                        Colors.black.withValues(alpha: 0.36),
                       ],
                     ),
                   ),

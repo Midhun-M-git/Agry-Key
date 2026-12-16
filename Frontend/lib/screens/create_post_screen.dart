@@ -108,6 +108,7 @@ class _CreatePostScreenState extends ConsumerState<CreatePostScreen> {
           L10n.get("Ask Community", "ചോദ്യം ചോദിക്കുക", "समुदाय से पूछें", "சமூகத்திடம் கேளுங்கள்"),
         ),
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),

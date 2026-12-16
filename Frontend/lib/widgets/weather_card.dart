@@ -25,7 +25,7 @@ class WeatherCard extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const Icon(Icons.cloud_off_rounded, color: Colors.white54, size: 36),
+            const Icon(Icons.cloud_off_rounded, color: Colors.white70, size: 36),
             const SizedBox(width: 16),
             Expanded(
               child: Column(
@@ -42,7 +42,7 @@ class WeatherCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   const Text(
                     'Live meteorological observations currently unavailable.',
-                    style: TextStyle(color: Colors.white60, fontSize: 12),
+                    style: TextStyle(color: Color(0xFFE2E8F0), fontSize: 12),
                   ),
                 ],
               ),

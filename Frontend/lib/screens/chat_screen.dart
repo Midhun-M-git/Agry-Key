@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/app_state.dart';
 import '../services/ai_service.dart';
 import '../widgets/voice_text_field.dart';
 
@@ -65,7 +66,16 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     _scrollToBottom();
 
-    final reply = await AIService.askQuestion(question: text);
+    final place = AppState.advisoryLocation;
+    final hasFix = place.latitude != 0 && place.longitude != 0;
+    final reply = await AIService.askQuestion(
+      question: text,
+      state: place.state,
+      district: place.district,
+      language: AppState.language,
+      latitude: hasFix ? place.latitude : null,
+      longitude: hasFix ? place.longitude : null,
+    );
     if (!mounted) return;
     setState(() {
       _isTyping = false;
@@ -117,7 +127,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     child: Text(
                       messages[index]["message"],
                       style: TextStyle(
-                        color: isMe ? Colors.white : Colors.black87,
+                        color: isMe ? Colors.white : const Color(0xFF15291E),
                         fontSize: 14.5,
                       ),
                     ),

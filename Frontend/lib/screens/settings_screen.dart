@@ -56,6 +56,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       appBar: AppBar(
         title: Text(l10n.navSettings),
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
       ),
       body: ListView(
         children: [

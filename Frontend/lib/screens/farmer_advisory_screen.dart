@@ -56,13 +56,18 @@ class _FarmerAdvisoryScreenState extends ConsumerState<FarmerAdvisoryScreen> {
     });
 
     try {
-      final state = AppState.activeFarm.state;
-      final district = AppState.activeFarm.district;
+      final place = AppState.advisoryLocation;
+      final hasFix = place.latitude != 0 && place.longitude != 0;
+      final state = place.state.isNotEmpty ? place.state : AppState.activeFarm.state;
+      final district = place.district.isNotEmpty ? place.district : AppState.activeFarm.district;
 
       final answer = await AIService.askQuestion(
         question: query,
         state: state,
         district: district,
+        language: AppState.language,
+        latitude: hasFix ? place.latitude : null,
+        longitude: hasFix ? place.longitude : null,
       );
 
       if (mounted) {
@@ -120,6 +125,7 @@ class _FarmerAdvisoryScreenState extends ConsumerState<FarmerAdvisoryScreen> {
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         backgroundColor: const Color(0xFF1B5E20),
+        foregroundColor: Colors.white,
         title: Text(
           L10n.get(
             "AI Voice Advisory Companion",
@@ -202,7 +208,8 @@ class _FarmerAdvisoryScreenState extends ConsumerState<FarmerAdvisoryScreen> {
                             "आपकी भाषा में सलाह बोलता है · मौसम और मिट्टी के अनुसार",
                             "உங்கள் மொழியில் பேசுகிறது · உள்ளூர் வானிலை மற்றும் மண் சார்ந்தது",
                           ),
-                          style: const TextStyle(color: Colors.white70, fontSize: 11),
+                          style: const TextStyle(
+                              color: Color(0xFFF1F8E9), fontSize: 12),
                         ),
                       ],
                     ),

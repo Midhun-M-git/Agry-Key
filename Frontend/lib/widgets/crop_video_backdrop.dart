@@ -100,9 +100,9 @@ class _CropClipState extends State<_CropClip>
               begin: Alignment.centerLeft,
               end: Alignment.centerRight,
               colors: [
-                Colors.black.withValues(alpha: 0.72),
-                Colors.black.withValues(alpha: 0.46),
-                Colors.black.withValues(alpha: 0.24),
+                Colors.black.withValues(alpha: 0.82),
+                Colors.black.withValues(alpha: 0.60),
+                Colors.black.withValues(alpha: 0.32),
               ],
             ),
           ),

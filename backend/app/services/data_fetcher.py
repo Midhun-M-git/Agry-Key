@@ -388,10 +388,15 @@ class DataFetcherService:
 
         db = SessionLocal()
         try:
-            # 1. Fuel from PPAC
+            # 1. Fuel from PPAC (newest effective_date first, nulls last across SQLite/PostgreSQL)
             fuel = (
                 db.query(FuelPriceIndex)
                 .filter(FuelPriceIndex.district.ilike(district.strip()))
+                .order_by(
+                    FuelPriceIndex.effective_date.is_(None),
+                    FuelPriceIndex.effective_date.desc(),
+                    FuelPriceIndex.updated_at.desc(),
+                )
                 .first()
             )
             diesel = float(fuel.diesel_rate_per_liter) if fuel else None
@@ -400,6 +405,7 @@ class DataFetcherService:
             urea = (
                 db.query(FertilizerPriceIndex)
                 .filter(FertilizerPriceIndex.fertilizer_type.ilike("%urea%"))
+                .order_by(FertilizerPriceIndex.updated_at.desc())
                 .first()
             )
             urea_mrp = float(urea.official_mrp_per_bag) if urea else None
@@ -408,6 +414,7 @@ class DataFetcherService:
             labour = (
                 db.query(LabourRateIndex)
                 .filter(LabourRateIndex.district.ilike(district.strip()))
+                .order_by(LabourRateIndex.updated_at.desc())
                 .first()
             )
             labour_rate = float(labour.rate_per_day_inr) if labour else None

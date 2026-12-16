@@ -40,7 +40,8 @@ class AIService {
           alternatives: [],
           synergies: [],
           weatherAlert: null,
-          auditPassed: true,
+          auditPassed: finalStrategy.isNotEmpty &&
+              !finalStrategy.startsWith('Advisory unavailable'),
           generatedAt: DateTime.now(),
         );
       }
@@ -62,6 +63,9 @@ class AIService {
     required String question,
     String state = '',
     String district = '',
+    String language = '',
+    double? latitude,
+    double? longitude,
   }) async {
     try {
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/chat');
@@ -72,11 +76,14 @@ class AIService {
           'question': question,
           'state': state,
           'district': district,
+          if (language.isNotEmpty) 'language': language,
+          if (latitude != null) 'latitude': latitude,
+          if (longitude != null) 'longitude': longitude,
         }),
       ).timeout(const Duration(seconds: 20));
 
       if (response.statusCode == 200) {
-        return jsonDecode(response.body)['answer'] as String? ??
+        return jsonDecode(utf8.decode(response.bodyBytes))['answer'] as String? ??
             'No answer received.';
       }
     } catch (_) {}
@@ -127,13 +134,20 @@ class AIService {
       ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
-        return jsonDecode(response.body)['answer'] as String? ??
+        return jsonDecode(utf8.decode(response.bodyBytes))['answer'] as String? ??
             'No answer received.';
       }
     } catch (_) {}
 
     // Graceful degradation: fall back to plain chat endpoint
-    return askQuestion(question: question, state: state, district: district);
+    return askQuestion(
+      question: question,
+      state: state,
+      district: district,
+      language: language,
+      latitude: latitude,
+      longitude: longitude,
+    );
   }
 
   /// Test hook for mocking crop recommendations in widget tests

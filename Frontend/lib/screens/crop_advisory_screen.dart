@@ -533,6 +533,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         backgroundColor: const Color(0xFF1B5E20),
+        foregroundColor: Colors.white,
         title: Text(
           l10n.cropPlannerTitle,
           style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
@@ -863,6 +864,10 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                             side: const BorderSide(color: Color(0xFFFFB74D)),
                             avatar: const Icon(Icons.location_city_rounded, size: 15, color: Color(0xFFE65100)),
                             label: Text('${(rawCand as Map<String, dynamic>)['official_name']} (${rawCand['geo_type']})'),
+                            labelStyle: const TextStyle(
+                              color: Color(0xFF12251D),
+                              fontWeight: FontWeight.w600,
+                            ),
                             onPressed: _isAutoRecommending
                                 ? null
                                 : () => _runAutoLocationRecommend(

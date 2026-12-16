@@ -80,6 +80,7 @@ class _MyOrdersScreenState extends ConsumerState<MyOrdersScreen> {
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         title: Text(
           widget.isFarmerView
               ? L10n.get("Incoming Orders", "ലഭിച്ച ഓർഡറുകൾ", "आने वाले ऑर्डर", "வந்த ஆர்டர்கள்")

@@ -330,6 +330,7 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         title: Text(
           l10n.schemesTitle,
           style:
