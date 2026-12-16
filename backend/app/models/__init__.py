@@ -34,7 +34,7 @@ from app.models.activity import (
 from app.models.service import VeterinaryService, GeoRegionLanguageMap
 from app.models.geography import GeographicLocation
 from app.models.marketplace import Product
-from app.models.order import Order, OrderStatus
+from app.models.order import Order, OrderReview, OrderStatus
 from app.models.scheme import Scheme
 from app.models.notification import AlertType, Notification, NotificationSubscription
 from app.models.community import Comment, Post, PostLike
@@ -89,6 +89,7 @@ __all__ = [
     "GeographicLocation",
     "Product",
     "Order",
+    "OrderReview",
     "OrderStatus",
     "Scheme",
     "AlertType",

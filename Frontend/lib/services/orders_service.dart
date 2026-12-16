@@ -161,4 +161,61 @@ class OrdersService {
     } catch (_) {}
     return null;
   }
+
+  static Future<Set<int>> getReviewedOrderIds() async {
+    try {
+      final headers = await _headers();
+      final res = await http
+          .get(
+            Uri.parse('${ApiConfig.baseUrl}/api/v1/services/reviews/my-order-ids'),
+            headers: headers,
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final decoded = decodeJsonUtf8(res);
+        if (decoded is Map<String, dynamic>) {
+          final list = decoded['reviewed_order_ids'] as List<dynamic>? ?? [];
+          return list.map((e) => (e as num).toInt()).toSet();
+        }
+      }
+    } catch (_) {}
+    return <int>{};
+  }
+
+  static Future<Map<String, dynamic>> submitReview({
+    required int orderId,
+    required int rating,
+    String? comment,
+  }) async {
+    final headers = await _headers();
+    final trimmed = comment?.trim() ?? '';
+    final res = await http
+        .post(
+          Uri.parse('${ApiConfig.baseUrl}/api/v1/services/reviews'),
+          headers: headers,
+          body: jsonEncode({
+            'order_id': orderId,
+            'rating': rating,
+            if (trimmed.isNotEmpty) 'comment': trimmed,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+
+    if (res.statusCode != 201) {
+      var message = 'Review could not be submitted (${res.statusCode}).';
+      try {
+        final body = decodeJsonUtf8(res);
+        if (body is Map && body['detail'] is String) {
+          message = body['detail'] as String;
+        }
+      } catch (_) {}
+      throw Exception(message);
+    }
+
+    final decoded = decodeJsonUtf8(res);
+    if (decoded is! Map<String, dynamic>) {
+      throw Exception('The server returned an invalid review response.');
+    }
+    return decoded;
+  }
 }

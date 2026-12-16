@@ -17,6 +17,7 @@ class MyOrdersScreen extends ConsumerStatefulWidget {
 
 class _MyOrdersScreenState extends ConsumerState<MyOrdersScreen> {
   List<OrderModel> _orders = [];
+  Set<int> _reviewedOrderIds = {};
   bool _isLoading = true;
 
   @override
@@ -27,12 +28,46 @@ class _MyOrdersScreenState extends ConsumerState<MyOrdersScreen> {
 
   Future<void> _loadOrders() async {
     setState(() => _isLoading = true);
-    final orders = await OrdersService.getOrders();
+    final ordersFuture = OrdersService.getOrders();
+    final reviewedFuture = widget.isFarmerView
+        ? Future.value(<int>{})
+        : OrdersService.getReviewedOrderIds();
+    final orders = await ordersFuture;
+    final reviewed = await reviewedFuture;
     if (mounted) {
       setState(() {
         _orders = orders;
+        _reviewedOrderIds = reviewed;
         _isLoading = false;
       });
+    }
+  }
+
+  Future<void> _openReviewSheet(OrderModel order) async {
+    final submitted = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _ReviewOrderSheet(order: order),
+    );
+
+    if (submitted == true && mounted) {
+      setState(() => _reviewedOrderIds.add(order.id));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            L10n.get(
+              "Thank you! Your verified review has been saved.",
+              "നന്ദി! നിങ്ങളുടെ അഭിപ്രായം രേഖപ്പെടുത്തി.",
+              "धन्यवाद! आपकी सत्यापित समीक्षा सहेजी गई है।",
+              "நன்றி! உங்கள் சரிபார்க்கப்பட்ட மதிப்பாய்வு சேமிக்கப்பட்டது.",
+            ),
+          ),
+          backgroundColor: Colors.green,
+        ),
+      );
     }
   }
 
@@ -223,7 +258,10 @@ class _MyOrdersScreenState extends ConsumerState<MyOrdersScreen> {
                                   ),
                                 ],
                                 const Divider(height: 20),
-                                Row(
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     OutlinedButton.icon(
                                       onPressed: () {
@@ -244,7 +282,6 @@ class _MyOrdersScreenState extends ConsumerState<MyOrdersScreen> {
                                         side: const BorderSide(color: Colors.green),
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
                                     OutlinedButton.icon(
                                       onPressed: () {
                                         Navigator.push(
@@ -264,7 +301,35 @@ class _MyOrdersScreenState extends ConsumerState<MyOrdersScreen> {
                                         side: const BorderSide(color: Colors.teal),
                                       ),
                                     ),
-                                    const Spacer(),
+                                    if (!widget.isFarmerView && order.status.toUpperCase() == 'DELIVERED')
+                                      _reviewedOrderIds.contains(order.id)
+                                          ? Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const Icon(Icons.check_circle_outline, size: 16, color: Colors.green),
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  L10n.get("Reviewed", "വിലയിരുത്തി", "समीक्षा की गई", "மதிப்பிடப்பட்டது"),
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                    color: Colors.green,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                              ],
+                                            )
+                                          : OutlinedButton.icon(
+                                              onPressed: () => _openReviewSheet(order),
+                                              icon: const Icon(Icons.star_outline, size: 16, color: Colors.amber),
+                                              label: Text(
+                                                L10n.get("Rate", "വിലയിരുത്തുക", "रेट करें", "மதிப்பிடு"),
+                                                style: const TextStyle(fontSize: 12),
+                                              ),
+                                              style: OutlinedButton.styleFrom(
+                                                foregroundColor: Colors.green.shade800,
+                                                side: BorderSide(color: Colors.green.shade700),
+                                              ),
+                                            ),
                                     // Status Advance Action for Farmer
                                     if (widget.isFarmerView) ...[
                                       if (order.status.toUpperCase() == 'PENDING')
@@ -307,6 +372,132 @@ class _MyOrdersScreenState extends ConsumerState<MyOrdersScreen> {
                       },
                     ),
             ),
+    );
+  }
+}
+
+class _ReviewOrderSheet extends StatefulWidget {
+  final OrderModel order;
+
+  const _ReviewOrderSheet({required this.order});
+
+  @override
+  State<_ReviewOrderSheet> createState() => _ReviewOrderSheetState();
+}
+
+class _ReviewOrderSheetState extends State<_ReviewOrderSheet> {
+  final TextEditingController _commentController = TextEditingController();
+  int _selectedRating = 0;
+  bool _isSubmitting = false;
+
+  @override
+  void dispose() {
+    _commentController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() => _isSubmitting = true);
+    try {
+      await OrdersService.submitReview(
+        orderId: widget.order.id,
+        rating: _selectedRating,
+        comment: _commentController.text,
+      );
+      if (mounted) {
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        top: 20,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            L10n.get(
+              "Rate Order #${widget.order.id}",
+              "ഓർഡർ #${widget.order.id} വിലയിരുത്തുക",
+              "ऑर्डर #${widget.order.id} को रेट करें",
+              "ஆர்டர் #${widget.order.id} ஐ மதிப்பிடவும்",
+            ),
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            widget.order.productName,
+            style: const TextStyle(fontSize: 14, color: Color(0xFF475569)),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: List.generate(5, (index) {
+              final starValue = index + 1;
+              return IconButton(
+                iconSize: 36,
+                onPressed: _isSubmitting
+                    ? null
+                    : () => setState(() => _selectedRating = starValue),
+                icon: Icon(
+                  starValue <= _selectedRating ? Icons.star : Icons.star_border,
+                  color: Colors.amber,
+                ),
+              );
+            }),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _commentController,
+            maxLines: 3,
+            maxLength: 1000,
+            enabled: !_isSubmitting,
+            decoration: InputDecoration(
+              labelText: L10n.get(
+                "Comment (optional)",
+                "അഭിപ്രായം (ഐച്ഛികം)",
+                "टिप्पणी (वैकल्पिक)",
+                "கருத்து (விருப்பத்திற்குரியது)",
+              ),
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: (_selectedRating < 1 || _isSubmitting) ? null : _submit,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.green,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+              ),
+              child: Text(
+                _isSubmitting
+                    ? L10n.get("Submitting...", "സമർപ്പിക്കുന്നു...", "भेजा जा रहा है...", "சமர்ப்பிக்கிறது...")
+                    : L10n.get("Submit Review", "അഭിപ്രായം സമർപ്പിക്കുക", "समीक्षा भेजें", "மதிப்பாய்வை சமர்ப்பிக்கவும்"),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

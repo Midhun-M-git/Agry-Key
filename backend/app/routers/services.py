@@ -2,12 +2,17 @@
 
 from datetime import date
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.models.order import Order, OrderReview, OrderStatus
 from app.models.service import VeterinaryService
+from app.models.user import User
+from app.routers.auth import get_current_user
 from app.services.irrigation_energy_estimator import (
     DEFAULT_DIESEL_LITERS_PER_KWH,
     DEFAULT_EFFECTIVE_RAINFALL_RATIO,
@@ -176,18 +181,147 @@ def get_farmers_directory(
     return results
 
 
-@router.get("/reviews")
-def get_verified_reviews(limit: int = 10, db: Session = Depends(get_db)):
-    """Return completed order count; no ratings or reviews are stored yet."""
-    from app.models.order import Order, OrderStatus
-    completed = db.query(Order).filter(Order.status == OrderStatus.DELIVERED).count()
+class OrderReviewCreate(BaseModel):
+    order_id: int = Field(..., gt=0)
+    rating: int = Field(..., ge=1, le=5)
+    comment: Optional[str] = Field(default=None, max_length=1000)
+
+
+def _serialize_order_review(review: OrderReview, order: Order, buyer: Optional[User]) -> dict:
+    reviewer_name = (buyer.full_name or "").strip() if buyer else ""
     return {
-        "farmer_trust_score": None,
-        "completed_orders_count": completed,
-        "verified_buyers_count": None,
-        "reviews": [],
-        "reviews_status": "not_configured",
+        "id": review.id,
+        "order_id": review.order_id,
+        "farmer_id": review.farmer_id,
+        "product_name": order.product_name,
+        "name": reviewer_name or "Verified Buyer",
+        "rating": review.rating,
+        "review": review.comment or "",
+        "verified": True,
+        "date": review.created_at.date().isoformat() if review.created_at else "",
     }
+
+
+@router.get("/reviews")
+def get_verified_reviews(
+    limit: int = Query(default=10, ge=1, le=50),
+    farmer_id: Optional[int] = Query(default=None, gt=0),
+    db: Session = Depends(get_db),
+):
+    """Return verified post-delivery buyer reviews and aggregate trust metrics."""
+    orders_query = db.query(Order).filter(Order.status == OrderStatus.DELIVERED)
+    if farmer_id is not None:
+        orders_query = orders_query.filter(Order.farmer_id == farmer_id)
+
+    completed = orders_query.count()
+
+    agg_query = db.query(
+        func.count(OrderReview.id),
+        func.avg(OrderReview.rating),
+        func.count(func.distinct(OrderReview.buyer_id)),
+    )
+    if farmer_id is not None:
+        agg_query = agg_query.filter(OrderReview.farmer_id == farmer_id)
+    total_reviews, avg_rating, distinct_buyers = agg_query.one()
+
+    if not total_reviews:
+        return {
+            "farmer_trust_score": None,
+            "completed_orders_count": completed,
+            "verified_buyers_count": None,
+            "reviews_count": 0,
+            "reviews": [],
+            "reviews_status": "no_reviews",
+        }
+
+    rows = (
+        db.query(OrderReview, Order, User)
+        .join(Order, OrderReview.order_id == Order.id)
+        .outerjoin(User, OrderReview.buyer_id == User.id)
+    )
+    if farmer_id is not None:
+        rows = rows.filter(OrderReview.farmer_id == farmer_id)
+    rows = rows.order_by(OrderReview.created_at.desc(), OrderReview.id.desc()).limit(limit).all()
+
+    return {
+        "farmer_trust_score": round(float(avg_rating), 2) if avg_rating is not None else None,
+        "completed_orders_count": completed,
+        "verified_buyers_count": int(distinct_buyers or 0),
+        "reviews_count": int(total_reviews),
+        "reviews": [_serialize_order_review(r, o, u) for r, o, u in rows],
+        "reviews_status": "available",
+    }
+
+
+@router.get("/reviews/my-order-ids")
+def get_my_reviewed_order_ids(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return order IDs the authenticated buyer has already reviewed."""
+    rows = (
+        db.query(OrderReview.order_id)
+        .filter(OrderReview.buyer_id == current_user.id)
+        .all()
+    )
+    return {"reviewed_order_ids": [row[0] for row in rows]}
+
+
+@router.post("/reviews", status_code=status.HTTP_201_CREATED)
+def create_verified_review(
+    req: OrderReviewCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Create a verified rating and review for a delivered order owned by the buyer."""
+    order = db.query(Order).filter(Order.id == req.order_id).first()
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found.")
+    if order.buyer_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the buyer who placed this order can submit a review.",
+        )
+    if order.buyer_id == order.farmer_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You cannot review your own order.",
+        )
+    if order.status != OrderStatus.DELIVERED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only delivered orders can be reviewed.",
+        )
+
+    existing = db.query(OrderReview).filter(OrderReview.order_id == order.id).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This order has already been reviewed.",
+        )
+
+    comment = req.comment.strip() if req.comment else None
+    if comment == "":
+        comment = None
+
+    review = OrderReview(
+        order_id=order.id,
+        buyer_id=current_user.id,
+        farmer_id=order.farmer_id,
+        rating=req.rating,
+        comment=comment,
+    )
+    db.add(review)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This order has already been reviewed.",
+        )
+    db.refresh(review)
+    return _serialize_order_review(review, order, current_user)
 
 
 class IrrigationEnergyEstimateRequest(BaseModel):

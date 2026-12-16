@@ -13,6 +13,7 @@ class RatingsReviewsScreen extends StatefulWidget {
 class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
   double? _trustScore;
   int _completedOrders = 0;
+  int _reviewsCount = 0;
   List<Map<String, dynamic>> _reviews = [];
   bool _isLoading = true;
   String? _errorMessage;
@@ -36,6 +37,7 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
           _trustScore = (data['farmer_trust_score'] as num?)?.toDouble();
           _completedOrders =
               (data['completed_orders_count'] as num?)?.toInt() ?? 0;
+          _reviewsCount = (data['reviews_count'] as num?)?.toInt() ?? 0;
           _reviews = (data['reviews'] as List<dynamic>? ?? [])
               .map((e) => Map<String, dynamic>.from(e as Map))
               .toList();
@@ -60,7 +62,8 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
     final review = r["review"] ?? "";
     final rating = (r["rating"] as num?)?.toDouble() ?? 0.0;
     final verified = r["verified"] as bool? ?? false;
-    final date = r["date"] ?? "";
+    final date = (r["date"] ?? "").toString();
+    final productName = (r["product_name"] ?? "").toString().trim();
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -116,9 +119,22 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 8),
-            Text(review,
-                style: TextStyle(color: Colors.grey.shade800, height: 1.3)),
+            if (productName.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                productName,
+                style: const TextStyle(
+                  color: Color(0xFF475569),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            if (review.toString().trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(review.toString(),
+                  style: TextStyle(color: Colors.grey.shade800, height: 1.3)),
+            ],
           ],
         ),
       ),
@@ -179,9 +195,11 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            "$_completedOrders Completed Direct-Trade Deliveries",
-                            style: TextStyle(
-                                color: Colors.grey.shade700, fontSize: 13),
+                            _reviewsCount > 0
+                                ? "$_reviewsCount Verified Reviews · $_completedOrders Delivered Orders"
+                                : "$_completedOrders Completed Direct-Trade Deliveries",
+                            style: const TextStyle(
+                                color: Color(0xFF475569), fontSize: 13),
                           ),
                         ],
                       ),
