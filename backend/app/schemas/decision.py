@@ -672,6 +672,10 @@ class AutoDecisionResponse(BaseModel):
     data_collection_status: Dict[str, Any]
     original_crop_id: Optional[str] = None
     original_crop_net_profit_inr: Optional[float] = None
+    active_plot_id: Optional[int] = None
+    active_plot_name: Optional[str] = None
+    active_plot_crop_sowed: Optional[bool] = None
+    active_plot_current_crop: Optional[str] = None
     recommended_alternatives: List[AutoAlternativeCropItem] = Field(default_factory=list)
     decision_plan: Optional[DecisionPlanResponse] = None
     stale_warnings: List[str] = Field(default_factory=list)

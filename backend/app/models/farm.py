@@ -41,6 +41,9 @@ class AgriculturalPlot(Base):
     official_survey_verified: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=sa.false(), nullable=False
     )
+    crop_sowed: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    current_crop: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    sowed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class LivestockUnit(Base):

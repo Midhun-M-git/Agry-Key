@@ -27,6 +27,7 @@ from app.schemas.onboarding import (
     PlotBoundarySaveRequest,
     PlotBoundaryValidateRequest,
     PlotBoundaryValidateResponse,
+    PlotCropStatusRequest,
     SavedAquacultureUnitResponse,
     SavedFarmProfileResponse,
     SavedLivestockUnitResponse,
@@ -192,6 +193,48 @@ def _compute_boundary_measurement(
         ) from exc
 
 
+def _normalize_plot_crop_status(
+    *,
+    crop_sowed: Optional[bool],
+    current_crop: Optional[str],
+    crops_currently_grown: Optional[list[str]] = None,
+) -> tuple[Optional[bool], Optional[str]]:
+    """An explicit answer takes precedence over legacy onboarding crops."""
+    from app.services.agricultural_data_service import agricultural_data_service
+
+    if crop_sowed is False:
+        return False, None
+    raw_crop = (current_crop or "").strip()
+    if crop_sowed is None and not raw_crop:
+        raw_crop = next((name.strip() for name in crops_currently_grown or []
+                         if name.strip().lower() not in {"", "none", "not set", "unknown"}), "")
+    if not raw_crop:
+        if crop_sowed is True:
+            raise HTTPException(422, "Please specify current_crop when crop_sowed is true.")
+        return None, None
+    profile = agricultural_data_service.get_crop_profile(raw_crop)
+    return True, profile.crop_id if profile else raw_crop
+
+
+def _apply_crop_status_to_plot(
+    plot: AgriculturalPlot,
+    *,
+    crop_sowed: Optional[bool],
+    current_crop: Optional[str],
+    crops_currently_grown: Optional[list[str]] = None,
+) -> None:
+    sowed_val, crop_val = _normalize_plot_crop_status(
+        crop_sowed=crop_sowed,
+        current_crop=current_crop,
+        crops_currently_grown=crops_currently_grown,
+    )
+    if sowed_val is None or (plot.crop_sowed == sowed_val and plot.current_crop == crop_val):
+        return
+    plot.crop_sowed = sowed_val
+    plot.current_crop = crop_val
+    plot.sowed_at = datetime.now(timezone.utc) if sowed_val else None
+
+
 def _apply_boundary_to_plot(
     db: Session,
     *,
@@ -296,6 +339,12 @@ def _sync_plots_for_profile(
             plot.plot_name = p.plot_name
             plot.soil_type = p.soil_type
             plot.water_source = p.water_source
+            _apply_crop_status_to_plot(
+                plot,
+                crop_sowed=p.crop_sowed,
+                current_crop=p.current_crop,
+                crops_currently_grown=p.crops_currently_grown,
+            )
             if measurement is not None:
                 # Preserve manual acreage unless farmer explicitly confirmed mapped measurement
                 if p.acreage is not None and not p.farmer_confirmed:
@@ -357,6 +406,12 @@ def _sync_plots_for_profile(
                 farmer_confirmed=True if measurement is None else p.farmer_confirmed,
                 farmer_confirmed_at=datetime.now(timezone.utc) if measurement is None else None,
                 official_survey_verified=False,
+            )
+            _apply_crop_status_to_plot(
+                plot,
+                crop_sowed=p.crop_sowed,
+                current_crop=p.current_crop,
+                crops_currently_grown=p.crops_currently_grown,
             )
             db.add(plot)
             if measurement is not None:
@@ -587,6 +642,10 @@ def _plot_to_saved_response(plot: AgriculturalPlot) -> SavedPlotResponse:
         farmer_confirmed_at=plot.farmer_confirmed_at,
         geo_id=plot.geo_id,
         official_survey_verified=bool(plot.official_survey_verified),
+        crop_sowed=plot.crop_sowed,
+        current_crop=plot.current_crop,
+        sowed_at=plot.sowed_at,
+        crops_currently_grown=[plot.current_crop] if (plot.crop_sowed is True and plot.current_crop) else [],
     )
 
 
@@ -701,6 +760,11 @@ def save_mapped_plot(
         gps_accuracy_metadata=gps_meta,
         farmer_confirmed=req.farmer_confirmed,
     )
+    _apply_crop_status_to_plot(
+        plot,
+        crop_sowed=req.crop_sowed,
+        current_crop=req.current_crop,
+    )
     db.commit()
     db.refresh(plot)
     return _plot_to_saved_response(plot)
@@ -752,6 +816,30 @@ def update_plot_boundary(
             else None
         ),
         farmer_confirmed=req.farmer_confirmed,
+    )
+    _apply_crop_status_to_plot(
+        plot,
+        crop_sowed=req.crop_sowed,
+        current_crop=req.current_crop,
+    )
+    db.commit()
+    db.refresh(plot)
+    return _plot_to_saved_response(plot)
+
+
+@router.patch("/plots/{plot_id}/crop-status", response_model=SavedPlotResponse)
+def update_plot_crop_status(
+    plot_id: int,
+    req: PlotCropStatusRequest,
+    profile: FarmerProfile = Depends(get_authorized_farmer_profile),
+    db: Session = Depends(get_db),
+):
+    """Persist whether a crop has already been sowed/grown on an owned plot."""
+    plot = _get_owned_plot(plot_id, profile, db)
+    _apply_crop_status_to_plot(
+        plot,
+        crop_sowed=req.crop_sowed,
+        current_crop=req.current_crop,
     )
     db.commit()
     db.refresh(plot)

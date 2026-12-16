@@ -41,6 +41,8 @@ class PlotInputSchema(BaseModel):
     measured_at: Optional[datetime] = None
     gps_accuracy_metadata: Optional[GpsAccuracyMetadataSchema] = None
     farmer_confirmed: bool = False
+    crop_sowed: Optional[bool] = None
+    current_crop: Optional[str] = Field(default=None, max_length=100)
 
     @field_validator("acreage")
     @classmethod
@@ -122,6 +124,10 @@ class SavedPlotResponse(BaseModel):
     farmer_confirmed_at: Optional[datetime] = None
     geo_id: Optional[str] = None
     official_survey_verified: bool = False
+    crop_sowed: Optional[bool] = None
+    current_crop: Optional[str] = None
+    sowed_at: Optional[datetime] = None
+    crops_currently_grown: List[str] = Field(default_factory=list)
 
 
 class PlotBoundaryValidateRequest(BaseModel):
@@ -168,6 +174,8 @@ class PlotBoundarySaveRequest(BaseModel):
     measured_at: Optional[datetime] = None
     gps_accuracy_metadata: Optional[GpsAccuracyMetadataSchema] = None
     farmer_confirmed: bool = False
+    crop_sowed: Optional[bool] = None
+    current_crop: Optional[str] = Field(default=None, max_length=100)
     client_request_id: Optional[str] = Field(default=None, max_length=80)
 
     @model_validator(mode="after")
@@ -183,6 +191,13 @@ class PlotBoundaryRecalculateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     persist: bool = True
+
+
+class PlotCropStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    crop_sowed: bool
+    current_crop: Optional[str] = Field(default=None, max_length=100)
 
 
 class SavedSoilHealthSummary(BaseModel):
