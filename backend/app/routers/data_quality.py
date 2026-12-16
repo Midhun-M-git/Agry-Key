@@ -91,6 +91,8 @@ def _dataset_summary(
         status = DataQuality.HISTORICAL.value
     elif hasattr(model, quality_attr) and db.query(model).filter(getattr(model, quality_attr) == DataQuality.FARMER_PROVIDED.value).first():
         status = DataQuality.FARMER_PROVIDED.value
+    elif hasattr(model, quality_attr) and db.query(model).filter(getattr(model, quality_attr) == DataQuality.ESTIMATED.value).first():
+        status = DataQuality.ESTIMATED.value
     else:
         status = DataQuality.STALE.value
 
@@ -248,7 +250,7 @@ def build_data_quality_status(db: Session) -> Dict[str, Any]:
                 PriceForecastHistory,
                 "target_date",
                 provenance_class=PROVENANCE_CLASSIFICATIONS["price_forecast_history"],
-                required_fields=["predicted_price"],
+                required_fields=["expected_price"],
             ),
             "farmer_submitted_records": {
                 "data_quality": DataQuality.FARMER_PROVIDED.value
