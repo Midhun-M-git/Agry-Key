@@ -216,7 +216,54 @@ class _ExpertsScreenState extends State<ExpertsScreen> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  ..._experts.map((e) => expertCard(e)),
+                  if (_errorMessage != null)
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.red.shade200),
+                      ),
+                      child: Column(
+                        children: [
+                          Icon(Icons.error_outline, color: Colors.red.shade700, size: 36),
+                          const SizedBox(height: 8),
+                          Text(
+                            _errorMessage!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Color(0xFF15291E), fontSize: 13.5),
+                          ),
+                          const SizedBox(height: 12),
+                          TextButton.icon(
+                            onPressed: _fetchExperts,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (_experts.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFD7E8DC)),
+                      ),
+                      child: const Column(
+                        children: [
+                          Icon(Icons.support_agent_outlined, color: Color(0xFF1B5E20), size: 40),
+                          SizedBox(height: 8),
+                          Text(
+                            'No verified expert contacts are registered for this district yet.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Color(0xFF475569), fontSize: 13.5),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    ..._experts.map((e) => expertCard(e)),
                 ],
               ),
             ),

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../services/api_service.dart';
 import 'create_listing_screen.dart';
@@ -33,6 +32,7 @@ class _FarmerProductsScreenState extends State<FarmerProductsScreen> {
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/my-listings');
       final res = await ApiService.requestWithAuth(method: 'GET', uri: uri);
 
+      if (!mounted) return;
       if (res.statusCode == 200) {
         final list = decodeJsonUtf8(res) as List<dynamic>;
         setState(() {
@@ -41,41 +41,51 @@ class _FarmerProductsScreenState extends State<FarmerProductsScreen> {
         });
         return;
       }
-    } catch (_) {}
-
-    // Fallback: fetch all products and show active ones
-    try {
-      final fallbackUri = Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/products');
-      final res = await http.get(fallbackUri).timeout(const Duration(seconds: 6));
-      if (res.statusCode == 200) {
-        final list = decodeJsonUtf8(res) as List<dynamic>;
-        setState(() {
-          products = list.take(5).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-          isLoading = false;
-        });
-        return;
-      }
-    } catch (_) {}
-
-    setState(() {
-      isLoading = false;
-      errorMessage = "No active listings found or offline.";
-    });
+      setState(() {
+        products = [];
+        isLoading = false;
+        errorMessage = res.statusCode == 401
+            ? "Please sign in to view your produce listings."
+            : "Could not load your listings (${res.statusCode}).";
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        products = [];
+        isLoading = false;
+        errorMessage = "Could not load your listings. Check your connection.";
+      });
+    }
   }
 
   Future<void> deleteProduct(int id, int index) async {
+    bool deleted = false;
     try {
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/products/$id');
-      await ApiService.requestWithAuth(method: 'DELETE', uri: uri);
-    } catch (_) {}
+      final res = await ApiService.requestWithAuth(method: 'DELETE', uri: uri);
+      deleted = res.statusCode == 200 || res.statusCode == 204;
+    } catch (_) {
+      deleted = false;
+    }
 
-    setState(() {
-      products.removeAt(index);
-    });
-
-    if (mounted) {
+    if (!mounted) return;
+    if (deleted) {
+      setState(() {
+        if (index >= 0 && index < products.length && products[index]['id'] == id) {
+          products.removeAt(index);
+        } else {
+          products.removeWhere((p) => p['id'] == id);
+        }
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("Listing removed from marketplace")),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Colors.red,
+          content: Text("Could not remove listing. Please try again."),
+        ),
       );
     }
   }

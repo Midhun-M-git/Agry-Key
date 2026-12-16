@@ -40,7 +40,7 @@ class _BuyerDashboardScreenState
   Future<void> _loadStats() async {
     try {
       final orders = await OrdersService.getOrders();
-      var farmersCount = 4;
+      var farmersCount = 0;
       try {
         final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/services/farmers');
         final res = await http.get(uri).timeout(const Duration(seconds: 6));
