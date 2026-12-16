@@ -125,7 +125,7 @@ class _MyOrdersScreenState extends ConsumerState<MyOrdersScreen> {
                                   "मार्केटप्लेस से ऑर्डर यहां दिखाई देंगे।",
                                   "சந்தையிலிருந்து வரும் ஆர்டர்கள் இங்கே தோன்றும்.",
                                 ),
-                                style: TextStyle(fontSize: 14, color: Colors.grey.shade500),
+                                style: const TextStyle(fontSize: 14, color: Color(0xFF475569)),
                               ),
                             ],
                           ),

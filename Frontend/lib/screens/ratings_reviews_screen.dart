@@ -88,8 +88,8 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
                               fontWeight: FontWeight.bold, fontSize: 15)),
                       if (date.isNotEmpty)
                         Text(date,
-                            style: TextStyle(
-                                color: Colors.grey.shade500, fontSize: 12)),
+                            style: const TextStyle(
+                                color: Color(0xFF475569), fontSize: 12)),
                     ],
                   ),
                 ),

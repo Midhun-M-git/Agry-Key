@@ -345,7 +345,7 @@ class _ManualIncomePlanState extends State<ManualIncomePlan> {
                                           ? const Color(0xffffc107)
                                           : Colors.black54),
                                       side: const BorderSide(
-                                          color: Colors.white30),
+                                          color: Colors.white70),
                                       labelStyle: TextStyle(
                                           color: item == crop
                                               ? const Color(0xff143620)

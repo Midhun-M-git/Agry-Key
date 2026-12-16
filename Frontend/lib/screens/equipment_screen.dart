@@ -121,8 +121,8 @@ class _EquipmentScreenState extends State<EquipmentScreen> {
                       ),
                       Text(
                         location,
-                        style: TextStyle(
-                            color: Colors.grey.shade500, fontSize: 12),
+                        style: const TextStyle(
+                            color: Color(0xFF475569), fontSize: 12),
                       ),
                     ],
                   ),

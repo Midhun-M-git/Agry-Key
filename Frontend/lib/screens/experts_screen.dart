@@ -133,7 +133,7 @@ class _ExpertsScreenState extends State<ExpertsScreen> {
                   ],
                   if (location.isNotEmpty) ...[
                     const SizedBox(height: 2),
-                    Text(location, style: TextStyle(color: Colors.grey.shade500, fontSize: 12)),
+                    Text(location, style: const TextStyle(color: Color(0xFF475569), fontSize: 12)),
                   ],
                   const SizedBox(height: 6),
                   Row(

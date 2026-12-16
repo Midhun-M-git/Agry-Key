@@ -105,7 +105,7 @@ class _BrowseProductsScreenState extends State<BrowseProductsScreen> {
                           Text(
                             'Farmers can add their produce\nusing the "Add Produce" feature.',
                             textAlign: TextAlign.center,
-                            style: TextStyle(color: Colors.grey.shade500),
+                            style: const TextStyle(color: Color(0xFF475569)),
                           ),
                         ],
                       ),
