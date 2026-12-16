@@ -3,6 +3,7 @@
 from io import BytesIO
 from datetime import datetime, timezone
 from typing import Optional
+from xml.sax.saxutils import escape
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
@@ -86,10 +87,14 @@ class InvoiceGenerator:
         # Invoice Metadata & Parties Table
         invoice_num = f"INV-{order.id:06d}"
         inv_date = (order.confirmed_at or order.created_at).strftime("%d-%b-%Y")
-        farmer_name = farmer.full_name if farmer and farmer.full_name else f"Farmer #{order.farmer_id}"
-        farmer_phone = farmer.phone_number if farmer else "N/A"
-        buyer_name = buyer.full_name if buyer and buyer.full_name else f"Buyer #{order.buyer_id}"
-        buyer_phone = buyer.phone_number if buyer else "N/A"
+        farmer_name = escape(farmer.full_name if farmer and farmer.full_name else f"Farmer #{order.farmer_id}")
+        farmer_phone = escape(farmer.phone_number if farmer and farmer.phone_number else "N/A")
+        buyer_name = escape(buyer.full_name if buyer and buyer.full_name else f"Buyer #{order.buyer_id}")
+        buyer_phone = escape(buyer.phone_number if buyer and buyer.phone_number else "N/A")
+        delivery_address = escape(order.delivery_address or "")
+        product_name = escape(order.product_name or "")
+        unit_label = escape(order.unit or "")
+        status_label = escape(order.status.value)
 
         meta_data = [
             [
@@ -102,7 +107,7 @@ class InvoiceGenerator:
                 Paragraph("<b>Order ID:</b>", body_style),
                 Paragraph(f"#{order.id}", body_style),
                 Paragraph("<b>Order Status:</b>", body_style),
-                Paragraph(order.status.value, bold_style),
+                Paragraph(status_label, bold_style),
             ],
         ]
         meta_table = Table(meta_data, colWidths=[100, 170, 100, 170])
@@ -136,7 +141,7 @@ class InvoiceGenerator:
                 Paragraph(
                     f"<b>Name:</b> {buyer_name}<br/>"
                     f"<b>Phone:</b> {buyer_phone}<br/>"
-                    f"<b>Delivery Address:</b> {order.delivery_address}",
+                    f"<b>Delivery Address:</b> {delivery_address}",
                     body_style,
                 ),
             ],
@@ -166,8 +171,8 @@ class InvoiceGenerator:
                 Paragraph("<b>Total Amount (INR)</b>", bold_style),
             ],
             [
-                Paragraph(f"<b>{order.product_name}</b>", body_style),
-                Paragraph(f"{order.quantity} {order.unit}", body_style),
+                Paragraph(f"<b>{product_name}</b>", body_style),
+                Paragraph(f"{order.quantity} {unit_label}", body_style),
                 Paragraph(f"₹{unit_price:.2f}", body_style),
                 Paragraph(f"₹{total:.2f}", bold_style),
             ],
