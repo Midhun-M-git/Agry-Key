@@ -197,9 +197,10 @@ def build_data_quality_status(db: Session) -> Dict[str, Any]:
             "historical_climate_data": _dataset_summary(
                 db,
                 HistoricalClimateData,
-                "month",
+                "period_end",
                 provenance_class=PROVENANCE_CLASSIFICATIONS["historical_climate_data"],
-                required_fields=["avg_rainfall_mm_20yr", "avg_temp_min_c", "avg_temp_max_c"],
+                required_fields=["avg_monthly_rainfall_mm", "avg_temp_min_c", "avg_temp_max_c",
+                                 "source_name", "period_start", "period_end", "observation_count"],
             ),
             "cultivation_costs": _dataset_summary(
                 db,

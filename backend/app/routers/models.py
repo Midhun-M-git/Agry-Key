@@ -3,6 +3,7 @@
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -39,6 +40,8 @@ def get_models_status(
     commodity: Optional[str] = Query(default=None),
     district: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
 ) -> Dict[str, Any]:
     """Lists registered forecasting model versions and their validation gate / deployment statuses."""
     query = db.query(ForecastModelVersion)
@@ -47,11 +50,18 @@ def get_models_status(
     if district and district.strip():
         query = query.filter(ForecastModelVersion.district.ilike(f"%{district.strip()}%"))
 
-    rows = query.order_by(ForecastModelVersion.created_at.desc()).limit(50).all()
+    deployment = ForecastModelVersion.deployment_status
+    counts = dict(query.with_entities(deployment, func.count()).group_by(deployment).all())
+    rows = (query.order_by(ForecastModelVersion.created_at.desc(), ForecastModelVersion.id.desc())
+            .offset(offset).limit(limit).all())
     return {
         "count": len(rows),
-        "promoted_count": sum(1 for r in rows if r.deployment_status == "PROMOTED"),
-        "validated_count": sum(1 for r in rows if r.deployment_status == "VALIDATED"),
+        "total_count": sum(counts.values()),
+        "promoted_count": counts.get("PROMOTED", 0),
+        "validated_count": counts.get("VALIDATED", 0),
+        "rejected_count": counts.get("REJECTED", 0),
+        "limit": limit,
+        "offset": offset,
         "models": [
             {
                 "id": r.id,

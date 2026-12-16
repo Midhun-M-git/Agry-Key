@@ -407,7 +407,11 @@ class DataFetcherService:
             # 3. Labour rates
             labour = (
                 db.query(LabourRateIndex)
-                .filter(LabourRateIndex.district.ilike(district.strip()))
+                .filter(
+                    LabourRateIndex.district.ilike(district.strip()),
+                    LabourRateIndex.classification == "NEGOTIATED",
+                    LabourRateIndex.rate_per_day_inr.isnot(None),
+                )
                 .first()
             )
             labour_rate = float(labour.rate_per_day_inr) if labour else None
