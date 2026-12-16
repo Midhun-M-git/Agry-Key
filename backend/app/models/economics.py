@@ -73,14 +73,19 @@ class FeedPriceIndex(Base):
 
 
 class LabourRateIndex(Base):
-    """State-wise and seasonal agricultural labour rate index (sourced from State Labour Dept / MGNREGA)."""
+    """Task rates with distinct statutory and negotiated provenance."""
     __tablename__ = "labour_rate_index"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     state: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
     district: Mapped[str] = mapped_column(String(50), index=True, nullable=True)
     labour_type: Mapped[str] = mapped_column(String(50), nullable=False)
-    rate_per_day_inr: Mapped[float] = mapped_column(Float, nullable=False)
+    rate_per_day_inr: Mapped[float | None] = mapped_column(Float)
+    rate_per_hour_inr: Mapped[float | None] = mapped_column(Float)
+    classification: Mapped[str | None] = mapped_column(String(40))
+    notification: Mapped[str | None] = mapped_column(String(100))
+    effective_from: Mapped[date | None] = mapped_column(Date)
+    floor_key: Mapped[str | None] = mapped_column(String(128), unique=True)
     season: Mapped[str] = mapped_column(String(20), nullable=True)
     official_source: Mapped[str] = mapped_column(String(100), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

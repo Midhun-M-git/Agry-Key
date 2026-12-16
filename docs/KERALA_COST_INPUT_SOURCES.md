@@ -18,3 +18,18 @@ Reviewed 14 December 2026. Use dated amounts in the units charged to the farmer.
 The cost CSV accepts ISO dates in `effective_from` and `effective_to`. Both ends are inclusive in India. A legacy `effective_date` supplies the start when omitted. A blank end is open ended, so providers must supply the expiry for time limited offers. Record the actual collection timestamp in `fetched_at`. Missing timestamps are flagged. Only valid, active observations are selected. Farmer amounts take priority. The record dates do not fetch tariffs or verify the applicability of a bill.
 
 Import new observations with their source and period. Do not roll expired records forward. Missing costs stay missing and an incomplete A2 breakdown stays partial.
+
+## Kerala agricultural operations, statutory reference only
+
+The [Labour Commissionerate final notification](https://lc.kerala.gov.in/sites/default/files/inline-files/document%20-%202026-02-13T170155.697-2-15.pdf) is Gazette 4272, G.O.(P) No. 109/2025/LBR dated 17 December 2025, S.R.O. No. 1384/2025. Pages 1–2 make the publication date, 19 December 2025, the effective date. Page 6 identifies the signatory as Shanavas S., Special Secretary to Government. The portal supplies scanned Gazette pages marked digitally signed. The schedule was read directly from the scan. No embedded PDF signature was available for cryptographic validation.
+
+SHA-256 `f651944a551d7ba8a78641a8884a90516dbbd438f8b974d5095ff545cbc2cfb4`
+
+| Schedule on page 2 | Statutory floor |
+|---|---:|
+| I.1 Hard work including digging and loading | INR 830/day |
+| I.2 Light work including weeding and planting | INR 710/day |
+| II.1 Tractor/Triller ploughing | INR 170/hour |
+| II.2 Mechanised Sawing (English schedule wording) | INR 160/hour |
+
+Section I uses an eight-hour day and preserves those rates in areas with shorter working days. Read its local-rate exceptions and the general conditions preserving higher wages and benefits. This import covers sections I and II only. The statewide entries carry `OFFICIAL_STATUTORY_FLOOR` and never fill missing negotiated costs. A farmer can supply `category=labour`, `amount`, `unit=INR/day` and positive `person_days_per_acre` for conversion. Hourly rates stay hourly.

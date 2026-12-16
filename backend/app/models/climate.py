@@ -39,16 +39,22 @@ class WeatherObservation(Base):
 
 
 class HistoricalClimateData(Base):
-    """20-Year historical rainfall, temperature, and drought risk baselines per district."""
+    """Monthly district averages with an explicit observation window."""
     __tablename__ = "historical_climate_data"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     district: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
     month: Mapped[int] = mapped_column(Integer, nullable=False)
-    avg_rainfall_mm_20yr: Mapped[float] = mapped_column(Float, nullable=False)
+    avg_rainfall_mm_20yr: Mapped[float | None] = mapped_column(Float)
+    avg_monthly_rainfall_mm: Mapped[float | None] = mapped_column(Float)
+    source_name: Mapped[str | None] = mapped_column(String(120))
+    period_start: Mapped[date | None] = mapped_column(Date)
+    period_end: Mapped[date | None] = mapped_column(Date)
+    observation_count: Mapped[int | None] = mapped_column(Integer)
+    summary_key: Mapped[str | None] = mapped_column(String(128), unique=True)
     avg_temp_min_c: Mapped[float] = mapped_column(Float, nullable=False)
     avg_temp_max_c: Mapped[float] = mapped_column(Float, nullable=False)
-    drought_risk_score: Mapped[float] = mapped_column(Float, default=0.0)
+    drought_risk_score: Mapped[float | None] = mapped_column(Float)
 
 
 class SuggestionAuditLog(Base):
