@@ -74,6 +74,53 @@ def _kerala_season_code(month: int) -> int:
     return 2
 
 
+def select_latest_dense_window_mask(
+    observed_flags: List[bool],
+    *,
+    min_observations: int = 24,
+    max_missing_ratio: float = 0.20,
+) -> int:
+    """Returns start index of the longest trailing window meeting density gates.
+
+    Preserves interior gaps as missing (never interpolates). Returns 0 when the full
+    sequence already satisfies max_missing_ratio or has fewer than min_observations.
+    """
+    n = len(observed_flags)
+    total_obs = sum(1 for flag in observed_flags if flag)
+    if n == 0 or total_obs < min_observations:
+        return 0
+    if (1.0 - (total_obs / n)) <= max_missing_ratio:
+        return 0
+
+    best_start = n
+    seen_obs = 0
+    for start in range(n - 1, -1, -1):
+        if observed_flags[start]:
+            seen_obs += 1
+        span = n - start
+        if seen_obs >= min_observations and (1.0 - (seen_obs / span)) <= max_missing_ratio:
+            best_start = start
+    return best_start if best_start < n else 0
+
+
+def select_latest_dense_window(
+    grid_df: pd.DataFrame,
+    *,
+    min_observations: int = 24,
+    max_missing_ratio: float = 0.20,
+) -> pd.DataFrame:
+    """Trims only sparse leading pre-history so recent dense series stay eligible."""
+    if grid_df.empty or "modal_price" not in grid_df.columns:
+        return grid_df
+    flags = grid_df["modal_price"].notna().tolist()
+    start_idx = select_latest_dense_window_mask(
+        flags,
+        min_observations=min_observations,
+        max_missing_ratio=max_missing_ratio,
+    )
+    return grid_df.iloc[start_idx:] if start_idx > 0 else grid_df
+
+
 def load_market_series(
     db: Session,
     commodity: str,
@@ -157,6 +204,8 @@ def load_market_series(
     # Reindex to continuous calendar grid WITHOUT filling missing prices (missing stays NaN!)
     full_idx = pd.date_range(start=agg_df.index.min(), end=agg_df.index.max(), freq=FREQ_TO_PANDAS[frequency])
     grid_df = agg_df.reindex(full_idx)
+    if frequency == "monthly":
+        grid_df = select_latest_dense_window(grid_df, min_observations=24, max_missing_ratio=0.20)
 
     observed_count = int(grid_df["modal_price"].notna().sum())
     total_periods = int(len(grid_df))

@@ -94,7 +94,7 @@ def walk_forward_backtest(
         weather_df=weather_df,
     )
 
-    model_names = candidate_models or ["naive", "seasonal_naive", "moving_average", "ets", "sarima", "xgboost"]
+    model_names = candidate_models or ["naive", "seasonal_naive", "moving_average", "ets", "log_ets", "sarima", "xgboost"]
     start_k = min_train_periods if min_train_periods is not None else max(4, min(6, n // 3))
     max_k = n - horizon - 1
     if max_k < start_k:

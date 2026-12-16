@@ -65,7 +65,7 @@ COMMODITY_ALIASES: Dict[str, str] = {
     "paddy (dhan) common": "Paddy (Dhan) Common",
     "paddy common": "Paddy (Dhan) Common",
     "paddy": "Paddy (Dhan) Common",
-    "rice": "Paddy (Dhan) Common",
+    # Keep milled "Rice" separate from unmilled "Paddy (Dhan) Common" so market prices are never conflated.
     "banana": "Banana",
     "banana - nendran": "Banana (Nendran)",
     "banana(nendran)": "Banana (Nendran)",
