@@ -144,19 +144,22 @@ def test_cli_demo_data_verifier():
 def test_farmers_directory_returns_active_farmers_and_filters_crop():
     """Regression test for /api/v1/services/farmers (formerly 500 due to bad FarmerProfile import)."""
     from decimal import Decimal
+    import uuid
     from app.core.database import SessionLocal
     from app.models.marketplace import Product
     from app.models.user import FarmerProfile, User, UserRole
 
+    suffix = f"{uuid.uuid4().int % 900000 + 100000:06d}"
+    phone_full = f"+919988{suffix}"
     db = SessionLocal()
     farmer = User(
-        phone_number="+919876543210",
+        phone_number=phone_full,
         full_name="Test Directory Farmer",
         role=UserRole.FARMER,
         is_active=True,
     )
     short_phone_farmer = User(
-        phone_number="12345",
+        phone_number=suffix[:5],
         full_name="Short Phone Farmer",
         role=UserRole.FARMER,
         is_active=True,
@@ -209,7 +212,7 @@ def test_farmers_directory_returns_active_farmers_and_filters_crop():
         f1 = by_name["Test Directory Farmer"]
         assert f1["crop"] == "Banana"
         assert f1["village"] == "Kavassery"
-        assert f1["phone_masked"] == "+91 987654****"
+        assert f1["phone_masked"] == f"+91 9988{suffix[:2]}****"
 
         f2 = by_name["Short Phone Farmer"]
         assert f2["phone_masked"] is None
