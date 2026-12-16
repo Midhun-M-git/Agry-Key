@@ -1,7 +1,7 @@
 """Schemas for Blockchain Anti-Fraud, QR verification, and Produce Registries."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -63,9 +63,10 @@ class ProduceVerifyResponse(BaseModel):
 
 class ProduceRecordSaleRequest(BaseModel):
     produce_batch_id: str = Field(..., min_length=2)
-    quantity_sold: float = Field(..., gt=0)
-    sale_price_total: float = Field(..., gt=0)
-    verification_tier: str = Field(default="SELF_REPORTED")
+    quantity_sold: float = Field(..., gt=0, allow_inf_nan=False)
+    sale_price_total: float = Field(..., gt=0, allow_inf_nan=False)
+    verification_tier: Literal["SELF_REPORTED", "PLATFORM_VERIFIED"] = "SELF_REPORTED"
+    order_id: Optional[int] = Field(default=None, gt=0)
     buyer_details: Optional[str] = None
 
 

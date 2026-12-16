@@ -1,12 +1,19 @@
 """Cryptographic SHA-256 Merkle Ledger and Anti-Fraud Service."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 from typing import Any, Dict, Optional
 import uuid
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
+
+from app.models.marketplace import Product
+from app.models.order import Order, OrderStatus
+from app.models.payment import Payment, PaymentStatus
+from app.models.user import FarmerProfile
 
 from app.models.blockchain import (
     BlockchainLedgerBlock,
@@ -200,6 +207,50 @@ class BlockchainService:
             "anti_hoarding_verified": True,
         }
 
+    @staticmethod
+    def _require_paid_order(
+        db: Session, seller_id: int, order_id: Optional[int], stock: VerifiedProduceStock,
+        quantity: float, total: float,
+    ) -> None:
+        if order_id is None:
+            raise HTTPException(409, "A paid order is required for platform verification.")
+        order = db.query(Order).filter(
+            Order.id == order_id, Order.farmer_id == seller_id
+        ).with_for_update().first()
+        if not order:
+            raise HTTPException(403, "A sale requires an order belonging to this farmer.")
+        if order.status in (OrderStatus.CANCELLED, OrderStatus.PENDING):
+            raise HTTPException(409, "The order is not confirmed.")
+        product = db.get(Product, order.product_id)
+        if (not product or product.farmer_id != seller_id
+                or stock.produce_type.strip().casefold() not in {
+                    order.product_name.strip().casefold(), product.crop_type.strip().casefold()}
+                or stock.quantity_unit.strip().casefold() != order.unit.strip().casefold()
+                or quantity != order.quantity or Decimal(str(total)) != order.total_amount):
+            raise HTTPException(409, "Produce, unit, quantity and total must match the order.")
+
+        # The payment verification endpoint persists successful captures as SUCCESS.
+        payment = db.query(Payment).filter(
+            Payment.order_id == order.id,
+            Payment.buyer_id == order.buyer_id,
+            Payment.amount == order.total_amount,
+            Payment.currency == "INR",
+            Payment.status == PaymentStatus.SUCCESS,
+            Payment.razorpay_payment_id.isnot(None),
+            Payment.razorpay_payment_id != "",
+            ~Payment.razorpay_order_id.startswith("order_mock_", autoescape=True),
+        ).with_for_update().first()
+        if not payment:
+            raise HTTPException(409, "No confirmed platform payment for this order.")
+
+        # Serialize on the order above. Ledger payloads are stored as JSON text.
+        previous = db.query(BlockchainLedgerBlock.data_payload).filter(
+            BlockchainLedgerBlock.transaction_type == "PRODUCE_SALE_PLATFORM_VERIFIED",
+            BlockchainLedgerBlock.data_payload.contains('"order_id"'),
+        )
+        if any(json.loads(payload).get("order_id") == order.id for (payload,) in previous.yield_per(100)):
+            raise HTTPException(409, "A verified sale already exists for this order.")
+
     @classmethod
     def record_sale(
         cls,
@@ -208,45 +259,54 @@ class BlockchainService:
         quantity_sold: float,
         sale_price_total: float,
         verification_tier: str,
+        seller_id: int,
+        order_id: Optional[int] = None,
         buyer_details: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Records a sale under Two-Tier verification (PLATFORM_VERIFIED or SELF_REPORTED)."""
-        clean_tier = verification_tier.upper().strip()
-        if clean_tier not in ["PLATFORM_VERIFIED", "SELF_REPORTED"]:
-            clean_tier = "SELF_REPORTED"
-
-        stock = (
-            db.query(VerifiedProduceStock)
-            .filter(VerifiedProduceStock.produce_batch_id == produce_batch_id.strip())
-            .first()
-        )
+        stock = db.query(VerifiedProduceStock).filter(
+            VerifiedProduceStock.produce_batch_id == produce_batch_id
+        ).with_for_update().first()
+        if stock and not db.query(FarmerProfile.id).filter(
+            FarmerProfile.id == stock.farmer_profile_id, FarmerProfile.user_id == seller_id
+        ).first():
+            raise HTTPException(403, "Only record sales for batches belonging to your own farmer profile.")
+        if verification_tier == "PLATFORM_VERIFIED":
+            if not stock:
+                raise HTTPException(409, "Platform verification requires a registered batch.")
+            cls._require_paid_order(db, seller_id, order_id, stock, quantity_sold, sale_price_total)
+        elif verification_tier != "SELF_REPORTED":
+            raise HTTPException(409, "Unknown sale verification tier.")
 
         remaining = None
         if stock:
-            stock.quantity = max(0.0, stock.quantity - quantity_sold)
-            db.commit()
+            if quantity_sold > stock.quantity:
+                raise HTTPException(409, "Sale exceeds the remaining batch quantity.")
+            # Commit the deduction together with the ledger block.
+            stock.quantity -= quantity_sold
             remaining = stock.quantity
 
         sale_record = {
+            **({"order_id": order_id} if verification_tier == "PLATFORM_VERIFIED" else {}),
             "produce_batch_id": produce_batch_id,
             "quantity_sold": quantity_sold,
             "sale_price_total": sale_price_total,
-            "verification_tier": clean_tier,
+            "verification_tier": verification_tier,
             "buyer_details": buyer_details,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
         block = cls.append_ledger_block(
             db,
-            transaction_type=f"PRODUCE_SALE_{clean_tier}",
+            transaction_type=f"PRODUCE_SALE_{verification_tier}",
             data_payload=sale_record,
         )
 
         return {
             "status": "SUCCESS",
-            "message": f"Sale recorded under {clean_tier} tier.",
+            "message": f"Sale recorded under {verification_tier} tier.",
             "produce_batch_id": produce_batch_id,
-            "verification_tier": clean_tier,
+            "verification_tier": verification_tier,
             "quantity_sold": quantity_sold,
             "remaining_verified_stock": remaining,
             "ledger_block_index": block.block_index,

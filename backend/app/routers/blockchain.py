@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models.blockchain import BlockchainLedgerBlock, VerifiedProduceStock
+from app.models.blockchain import BlockchainLedgerBlock
 from app.models.user import FarmerProfile, User, UserRole
 from app.routers.auth import get_current_user
 from app.schemas.blockchain import (
@@ -132,29 +132,14 @@ def record_sale(
     db: Session = Depends(get_db),
 ):
     """Two-tier sold product verification with strict batch ownership validation."""
-    clean_batch_id = req.produce_batch_id.strip()
-    stock = (
-        db.query(VerifiedProduceStock)
-        .filter(VerifiedProduceStock.produce_batch_id == clean_batch_id)
-        .first()
-    )
-    if stock:
-        profile = db.query(FarmerProfile).filter(FarmerProfile.user_id == current_user.id).first()
-        if current_user.role != UserRole.ADMIN and (not profile or stock.farmer_profile_id != profile.id):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You can only record sales for produce batches belonging to your own farmer profile.",
-            )
-    else:
-        if current_user.role not in (UserRole.FARMER, UserRole.ADMIN):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only farmers or administrators can record produce sales.",
-            )
+    if current_user.role not in (UserRole.FARMER, UserRole.ADMIN):
+        raise HTTPException(403, "Only farmers or administrators can record produce sales.")
 
     result = BlockchainService.record_sale(
         db=db,
-        produce_batch_id=req.produce_batch_id,
+        seller_id=current_user.id,
+        order_id=req.order_id,
+        produce_batch_id=req.produce_batch_id.strip(),
         quantity_sold=req.quantity_sold,
         sale_price_total=req.sale_price_total,
         verification_tier=req.verification_tier,

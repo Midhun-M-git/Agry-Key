@@ -55,10 +55,16 @@ class BlockchainService {
     required String produceBatchId,
     required double quantitySold,
     required double salePriceTotal,
-    required String verificationTier,
+    String verificationTier = 'SELF_REPORTED',
+    int? orderId,
     String? buyerDetails,
   }) async {
+    final platform = verificationTier == 'PLATFORM_VERIFIED';
+    if (platform && (orderId == null || orderId <= 0)) {
+      throw ArgumentError('Platform verification requires a paid order ID.');
+    }
     final payload = {
+      if (platform) 'order_id': orderId,
       'produce_batch_id': produceBatchId.trim(),
       'quantity_sold': quantitySold,
       'sale_price_total': salePriceTotal,

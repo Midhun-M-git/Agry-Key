@@ -33,7 +33,8 @@ class _BlockchainVerifyScreenState extends State<BlockchainVerifyScreen>
   final TextEditingController _saleQtyController = TextEditingController();
   final TextEditingController _salePriceController = TextEditingController();
   final TextEditingController _buyerDetailsController = TextEditingController();
-  String _selectedTier = "PLATFORM_VERIFIED";
+  final _orderIdController = TextEditingController();
+  bool _platformSale = false;
   bool _loadingSale = false;
   Map<String, dynamic>? _saleResult;
   String? _saleError;
@@ -59,6 +60,7 @@ class _BlockchainVerifyScreenState extends State<BlockchainVerifyScreen>
     _saleQtyController.dispose();
     _salePriceController.dispose();
     _buyerDetailsController.dispose();
+    _orderIdController.dispose();
     super.dispose();
   }
 
@@ -123,7 +125,13 @@ class _BlockchainVerifyScreenState extends State<BlockchainVerifyScreen>
     final qty = double.tryParse(_saleQtyController.text.trim());
     final price = double.tryParse(_salePriceController.text.trim());
 
-    if (batchId.isEmpty || qty == null || price == null) {
+    final orderId = _platformSale ? int.tryParse(_orderIdController.text.trim()) : null;
+    if (_platformSale && (orderId == null || orderId <= 0)) {
+      setState(() => _saleError = 'Enter the paid order number.');
+      return;
+    }
+    if (batchId.isEmpty || qty == null || !qty.isFinite || qty <= 0 ||
+        price == null || !price.isFinite || price <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("Please fill all required sale fields.")),
       );
@@ -141,7 +149,8 @@ class _BlockchainVerifyScreenState extends State<BlockchainVerifyScreen>
         produceBatchId: batchId,
         quantitySold: qty,
         salePriceTotal: price,
-        verificationTier: _selectedTier,
+        verificationTier: _platformSale ? 'PLATFORM_VERIFIED' : 'SELF_REPORTED',
+        orderId: orderId,
         buyerDetails: _buyerDetailsController.text.trim().isNotEmpty
             ? _buyerDetailsController.text.trim()
             : null,
@@ -592,19 +601,29 @@ class _BlockchainVerifyScreenState extends State<BlockchainVerifyScreen>
                 ),
               ),
               const SizedBox(height: 16),
-              const Text("Verification Tier:", style: TextStyle(fontWeight: FontWeight.bold)),
-              RadioListTile<String>(
-                title: const Text("PLATFORM_VERIFIED (Payment processed through platform)"),
-                value: "PLATFORM_VERIFIED",
-                groupValue: _selectedTier,
-                onChanged: (v) => setState(() => _selectedTier = v!),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text("Verify a paid platform order"),
+                subtitle: Text(_platformSale
+                    ? "The server checks the registered batch and payment."
+                    : "SELF_REPORTED for cash or off-platform sales"),
+                value: _platformSale,
+                onChanged: _loadingSale ? null : (value) => setState(() {
+                  _platformSale = value;
+                  _saleError = null;
+                  _saleResult = null;
+                }),
               ),
-              RadioListTile<String>(
-                title: const Text("SELF_REPORTED (Direct cash or external offline sale)"),
-                value: "SELF_REPORTED",
-                groupValue: _selectedTier,
-                onChanged: (v) => setState(() => _selectedTier = v!),
-              ),
+              if (_platformSale)
+                TextField(
+                  controller: _orderIdController,
+                  enabled: !_loadingSale,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: "Paid order ID",
+                    border: OutlineInputBorder(),
+                  ),
+                ),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
