@@ -130,7 +130,7 @@ class MarketPriceCard extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 11,
                       fontStyle: FontStyle.italic,
-                      color: Colors.grey.shade500,
+                      color: Color(0xFF475569),
                     ),
                   ),
                 ],

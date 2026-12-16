@@ -279,7 +279,7 @@ class _PostDetailsScreenState extends ConsumerState<PostDetailsScreen> {
                                   "अभी तक कोई जवाब नहीं। पहले सलाह दें!",
                                   "இன்னும் பதில்கள் இல்லை. முதலில் கருத்து தெரிவிக்கவும்!",
                                 ),
-                                style: TextStyle(color: Colors.grey.shade500),
+                                style: const TextStyle(color: Color(0xFF475569)),
                               ),
                             ),
                           )

@@ -146,7 +146,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
         Text(
           "Please do not close the app while the update is downloading.",
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 11, color: Colors.grey.shade500, fontStyle: FontStyle.italic),
+          style: const TextStyle(fontSize: 11, color: Color(0xFF475569), fontStyle: FontStyle.italic),
         ),
       ],
     );
