@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -192,21 +193,48 @@ def get_district_soil_survey(district: str):
     return survey
 
 
+_SLUG_PATTERN = re.compile(r"^[a-z0-9]+(?:[_-][a-z0-9]+)*$")
+
+
+def _safe_region_slug(raw: str, field_name: str) -> str:
+    slug = raw.strip().lower().replace(" ", "_")
+    if not _SLUG_PATTERN.fullmatch(slug):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {field_name} identifier for soil survey storage.",
+        )
+    return slug
+
+
 @router.post("/survey-upload", status_code=status.HTTP_200_OK)
 def upload_soil_survey(
     req: SoilSurveyUploadRequest,
     admin_user: User = Depends(get_current_admin_user),
 ):
     """Admin endpoint to upload or update ground-truth soil survey data."""
-    state_slug = req.state.strip().lower().replace(" ", "_")
-    district_slug = req.district.strip().lower().replace(" ", "_")
+    state_slug = _safe_region_slug(req.state, "state")
+    district_slug = _safe_region_slug(req.district, "district")
 
-    regions_base = Path(__file__).resolve().parent.parent / "core" / "regions"
-    district_dir = regions_base / state_slug / district_slug
-    if not district_dir.exists():
-        district_dir.mkdir(parents=True, exist_ok=True)
+    regions_base = (Path(__file__).resolve().parent.parent / "core" / "regions").resolve()
+    district_dir = (regions_base / state_slug / district_slug).resolve()
+    if (
+        not district_dir.is_relative_to(regions_base)
+        or district_dir == regions_base
+        or district_dir.parent == regions_base
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Soil survey target path escapes regions directory.",
+        )
 
-    survey_path = district_dir / "soil_survey.json"
+    survey_path = (district_dir / "soil_survey.json").resolve()
+    if not survey_path.is_relative_to(district_dir):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid soil survey file path.",
+        )
+
+    district_dir.mkdir(parents=True, exist_ok=True)
     survey_data = req.model_dump(mode="json")
     with open(survey_path, "w", encoding="utf-8") as f:
         json.dump(survey_data, f, ensure_ascii=False, indent=2)
