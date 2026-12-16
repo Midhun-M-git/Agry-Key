@@ -171,6 +171,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     String answer;
     bool failed = false;
     try {
+      final place = AppState.advisoryLocation;
+      final hasFix = place.latitude != 0 && place.longitude != 0;
       final response = await _client
           .post(Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/chat'),
               headers: {'Content-Type': 'application/json'},
@@ -179,6 +181,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 'language': AppState.language,
                 'district': AppState.activeFarm.district,
                 'state': AppState.activeFarm.state,
+                if (hasFix) 'latitude': place.latitude,
+                if (hasFix) 'longitude': place.longitude,
                 if (widget.plantedCrop != null &&
                     widget.plantedCrop!.length <= 120)
                   'planted_crop': widget.plantedCrop,

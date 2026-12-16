@@ -15,6 +15,9 @@ class VerifierAgent:
         """
         Audits the raw strategy and localizes it using the regional slang pack.
         """
+        if not raw_strategy or raw_strategy.strip() == self.llm.UNAVAILABLE_RESPONSE:
+            return self.llm.UNAVAILABLE_RESPONSE
+
         # Load slang pack for the district (Fallback if not found)
         slang_mapping = self._load_regional_slang(state, district)
         

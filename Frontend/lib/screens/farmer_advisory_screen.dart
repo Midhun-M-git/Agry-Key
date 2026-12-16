@@ -56,13 +56,18 @@ class _FarmerAdvisoryScreenState extends ConsumerState<FarmerAdvisoryScreen> {
     });
 
     try {
-      final state = AppState.activeFarm.state;
-      final district = AppState.activeFarm.district;
+      final place = AppState.advisoryLocation;
+      final hasFix = place.latitude != 0 && place.longitude != 0;
+      final state = place.state.isNotEmpty ? place.state : AppState.activeFarm.state;
+      final district = place.district.isNotEmpty ? place.district : AppState.activeFarm.district;
 
       final answer = await AIService.askQuestion(
         question: query,
         state: state,
         district: district,
+        language: AppState.language,
+        latitude: hasFix ? place.latitude : null,
+        longitude: hasFix ? place.longitude : null,
       );
 
       if (mounted) {
