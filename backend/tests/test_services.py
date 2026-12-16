@@ -141,3 +141,94 @@ def test_cli_demo_data_verifier():
     assert isinstance(result, bool)
 
 
+def test_farmers_directory_returns_active_farmers_and_filters_crop():
+    """Regression test for /api/v1/services/farmers (formerly 500 due to bad FarmerProfile import)."""
+    from decimal import Decimal
+    from app.core.database import SessionLocal
+    from app.models.marketplace import Product
+    from app.models.user import FarmerProfile, User, UserRole
+
+    db = SessionLocal()
+    farmer = User(
+        phone_number="+919876543210",
+        full_name="Test Directory Farmer",
+        role=UserRole.FARMER,
+        is_active=True,
+    )
+    short_phone_farmer = User(
+        phone_number="12345",
+        full_name="Short Phone Farmer",
+        role=UserRole.FARMER,
+        is_active=True,
+    )
+    db.add_all([farmer, short_phone_farmer])
+    db.flush()
+
+    profile = FarmerProfile(
+        user_id=farmer.id,
+        state="Kerala",
+        district="TestDirDistrict",
+        sub_district="Alathur",
+        village="Kavassery",
+    )
+    short_profile = FarmerProfile(
+        user_id=short_phone_farmer.id,
+        state="Kerala",
+        district="TestDirDistrict",
+    )
+    active_product = Product(
+        farmer_id=farmer.id,
+        name="Nendran Bunch",
+        crop_type="Banana",
+        district="TestDirDistrict",
+        quantity=50.0,
+        unit="kg",
+        price_per_unit=Decimal("45.00"),
+        is_active=True,
+    )
+    inactive_product = Product(
+        farmer_id=farmer.id,
+        name="Old Paddy",
+        crop_type="Paddy",
+        district="TestDirDistrict",
+        quantity=100.0,
+        unit="kg",
+        price_per_unit=Decimal("25.00"),
+        is_active=False,
+    )
+    db.add_all([profile, short_profile, active_product, inactive_product])
+    db.commit()
+
+    try:
+        resp = client.get("/api/v1/services/farmers?district=TestDirDistrict")
+        assert resp.status_code == 200
+        rows = resp.json()
+        assert len(rows) == 2
+
+        by_name = {r["farmer_name"]: r for r in rows}
+        f1 = by_name["Test Directory Farmer"]
+        assert f1["crop"] == "Banana"
+        assert f1["village"] == "Kavassery"
+        assert f1["phone_masked"] == "+91 987654****"
+
+        f2 = by_name["Short Phone Farmer"]
+        assert f2["phone_masked"] is None
+
+        filtered = client.get("/api/v1/services/farmers?district=TestDirDistrict&crop=banana")
+        assert filtered.status_code == 200
+        assert [r["farmer_name"] for r in filtered.json()] == ["Test Directory Farmer"]
+
+        no_match = client.get("/api/v1/services/farmers?district=TestDirDistrict&crop=paddy")
+        assert no_match.status_code == 200
+        assert no_match.json() == []
+    finally:
+        db.delete(active_product)
+        db.delete(inactive_product)
+        db.delete(profile)
+        db.delete(short_profile)
+        db.delete(farmer)
+        db.delete(short_phone_farmer)
+        db.commit()
+        db.close()
+
+

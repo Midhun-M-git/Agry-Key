@@ -136,14 +136,13 @@ def get_farmers_directory(
     db: Session = Depends(get_db),
 ):
     """Returns verified farmers and producer organizations registered on the platform."""
-    from app.models.user import User, UserRole
-    from app.models.farmer_profile import FarmerProfile
+    from app.models.user import FarmerProfile, User, UserRole
     from app.models.marketplace import Product
 
     query = (
         db.query(User, FarmerProfile)
         .join(FarmerProfile, User.id == FarmerProfile.user_id)
-        .filter(User.role == UserRole.FARMER)
+        .filter(User.role == UserRole.FARMER, User.is_active.is_(True))
     )
 
     if district and district.strip().lower() not in ("all", ""):
@@ -157,6 +156,8 @@ def get_farmers_directory(
             Product.is_active.is_(True),
         ).all()
         listed_crops = sorted({product.crop_type for product in products if product.crop_type})
+        raw_phone = (user.phone_number or "").strip()
+        phone_masked = f"+91 {raw_phone[-10:-4]}****" if len(raw_phone) >= 10 else None
         results.append({
             "farmer_id": user.id,
             "farmer_name": user.full_name,
@@ -164,7 +165,7 @@ def get_farmers_directory(
             "district": prof.district,
             "state": prof.state,
             "village": prof.village or prof.sub_district or "",
-            "phone_masked": f"+91 {user.phone_number[-10:-4]}****",
+            "phone_masked": phone_masked,
         })
 
     if crop and crop.strip():
