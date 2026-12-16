@@ -25,6 +25,7 @@ class AllServicesScreen extends ConsumerWidget {
     AppState.watchAll(ref);
     return Scaffold(
       appBar: AppBar(
+        foregroundColor: Colors.white,
         title: Text(
           L10n.get(
             "All Services",

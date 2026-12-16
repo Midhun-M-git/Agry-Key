@@ -125,6 +125,7 @@ class _FarmerAdvisoryScreenState extends ConsumerState<FarmerAdvisoryScreen> {
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         backgroundColor: const Color(0xFF1B5E20),
+        foregroundColor: Colors.white,
         title: Text(
           L10n.get(
             "AI Voice Advisory Companion",
@@ -207,7 +208,8 @@ class _FarmerAdvisoryScreenState extends ConsumerState<FarmerAdvisoryScreen> {
                             "आपकी भाषा में सलाह बोलता है · मौसम और मिट्टी के अनुसार",
                             "உங்கள் மொழியில் பேசுகிறது · உள்ளூர் வானிலை மற்றும் மண் சார்ந்தது",
                           ),
-                          style: const TextStyle(color: Colors.white70, fontSize: 11),
+                          style: const TextStyle(
+                              color: Color(0xFFF1F8E9), fontSize: 12),
                         ),
                       ],
                     ),

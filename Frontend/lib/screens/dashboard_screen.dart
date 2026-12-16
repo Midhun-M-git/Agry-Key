@@ -816,6 +816,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 header: true,
                 child: const SizedBox.expand())),
         backgroundColor: const Color(0xFF12251D),
+        foregroundColor: Colors.white,
         titleSpacing: 12,
         title: Row(
           children: [
@@ -1032,7 +1033,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
-                                              color: Colors.white70,
+                                              color: Color(0xFFF1F8E9),
                                               fontSize: 12,
                                               fontWeight: FontWeight.bold)),
                                       Text(
@@ -1055,7 +1056,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                             '${_weatherData!.humidity}% ${ml ? "ഈർപ്പം" : "humidity"}'
                                           ].join(" · "),
                                           style: const TextStyle(
-                                              color: Colors.white70,
+                                              color: Color(0xFFF1F8E9),
                                               fontSize: 12)),
                                       if (_weatherData!.feelsLike != null ||
                                           _weatherData!.updatedAt != null)
@@ -1070,8 +1071,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                           maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
-                                              color: Colors.white60,
-                                              fontSize: 10.5),
+                                              color: Color(0xFFF1F5F9),
+                                              fontSize: 11.5),
                                         ),
                                     ])),
                                 Container(
@@ -1194,19 +1195,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       bottomNavigationBar: SafeArea(
         top: false,
         child: SizedBox(
-          height: 68,
+          height: 74,
           child: Stack(
             clipBehavior: Clip.none,
             alignment: Alignment.topCenter,
             children: [
-              Positioned.fill(
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
                 child: BottomNavigationBar(
                   currentIndex: _market ? 1 : 0,
                   type: BottomNavigationBarType.fixed,
                   selectedItemColor: Colors.green.shade800,
-                  unselectedItemColor: Colors.grey.shade600,
-                  selectedFontSize: 10,
-                  unselectedFontSize: 10,
+                  unselectedItemColor: Colors.grey.shade700,
+                  selectedFontSize: 9.5,
+                  unselectedFontSize: 9.5,
                   onTap: (index) {
                     if (index == 2) {
                       _toggleVoice();
@@ -1262,7 +1266,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
               ),
               Positioned(
-                top: -17,
+                top: -22,
                 child: ValueListenableBuilder<VoiceInteractionState>(
                     valueListenable: VoiceNavigationService.stateNotifier,
                     builder: (_, voice, child) {

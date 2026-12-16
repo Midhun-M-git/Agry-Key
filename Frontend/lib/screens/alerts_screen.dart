@@ -86,6 +86,7 @@ class _AlertsScreenState extends State<AlertsScreen> {
           style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
         ),
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         actions: [
           IconButton(
             icon: const Icon(Icons.cloud_sync, color: Colors.white),

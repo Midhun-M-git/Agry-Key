@@ -168,6 +168,7 @@ class _FarmerProductsScreenState extends State<FarmerProductsScreen> {
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         title: const Text("My Produce Listings"),
         actions: [
           IconButton(

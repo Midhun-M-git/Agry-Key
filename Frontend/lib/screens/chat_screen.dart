@@ -127,7 +127,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     child: Text(
                       messages[index]["message"],
                       style: TextStyle(
-                        color: isMe ? Colors.white : Colors.black87,
+                        color: isMe ? Colors.white : const Color(0xFF15291E),
                         fontSize: 14.5,
                       ),
                     ),

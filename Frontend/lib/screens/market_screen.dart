@@ -147,6 +147,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
           ? null
           : AppBar(
               backgroundColor: Colors.green,
+              foregroundColor: Colors.white,
               title: Text(
                 l10n.marketTitle,
                 style: const TextStyle(

@@ -116,6 +116,7 @@ class _TrackOrderScreenState extends State<TrackOrderScreen> {
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         title: Text(L10n.get("Track Order", "ഓർഡർ ട്രാക്ക് ചെയ്യുക",
             "ऑर्डर ट्रैक करें", "ஆர்டரை கண்காணிக்கவும்")),
         actions: [

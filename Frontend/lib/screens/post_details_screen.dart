@@ -145,6 +145,7 @@ class _PostDetailsScreenState extends ConsumerState<PostDetailsScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        foregroundColor: Colors.white,
         title: Text(
           L10n.get(
             "Community Discussion",

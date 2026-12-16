@@ -153,6 +153,7 @@ class _BuyerDashboardScreenState
 
       appBar: AppBar(
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         title: Text(
           L10n.get(
             "Buyer Dashboard",

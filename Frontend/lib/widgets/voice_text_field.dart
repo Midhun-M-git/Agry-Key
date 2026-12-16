@@ -66,9 +66,13 @@ class _VoiceTextFieldState
       controller: widget.controller,
       onSubmitted: widget.onSubmitted,
       onChanged: widget.onChanged,
+      style: const TextStyle(color: Color(0xFF15291E), fontSize: 14.5),
 
       decoration: InputDecoration(
         hintText: widget.hintText,
+        hintStyle: const TextStyle(color: Color(0xFF52665A), fontSize: 13.5),
+        filled: true,
+        fillColor: Colors.white,
 
         border: OutlineInputBorder(
           borderRadius:

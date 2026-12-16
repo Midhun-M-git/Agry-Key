@@ -121,6 +121,7 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.green,
+        foregroundColor: Colors.white,
         title: Text(
           L10n.get(
             "Soil Health & Recommendations",
