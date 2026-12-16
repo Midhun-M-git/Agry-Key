@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import 'api_service.dart';
+import '../utils/http_json.dart';
 
 class BlockchainService {
   const BlockchainService();
@@ -24,7 +25,7 @@ class BlockchainService {
     );
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return decodeJsonUtf8(response) as Map<String, dynamic>;
     }
     throw Exception(
       'Fertilizer verification failed: ${response.statusCode} - ${response.body}',
@@ -42,7 +43,7 @@ class BlockchainService {
     );
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return decodeJsonUtf8(response) as Map<String, dynamic>;
     }
     throw Exception(
       'Produce verification failed: ${response.statusCode} - ${response.body}',
@@ -73,7 +74,7 @@ class BlockchainService {
     );
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return decodeJsonUtf8(response) as Map<String, dynamic>;
     }
     throw Exception(
       'Sale recording failed: ${response.statusCode} - ${response.body}',
@@ -86,7 +87,7 @@ class BlockchainService {
     final response = await http.get(uri);
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      final decoded = jsonDecode(response.body);
+      final decoded = decodeJsonUtf8(response);
       if (decoded is List) {
         return decoded.map((e) => Map<String, dynamic>.from(e)).toList();
       }

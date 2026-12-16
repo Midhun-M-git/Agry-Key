@@ -1,9 +1,9 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../utils/localization.dart';
 import '../widgets/voice_text_field.dart';
+import '../utils/http_json.dart';
 
 class FindFarmersScreen extends StatefulWidget {
   const FindFarmersScreen({super.key});
@@ -48,7 +48,7 @@ class _FindFarmersScreenState extends State<FindFarmersScreen> {
           .timeout(const Duration(seconds: 10));
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = jsonDecode(response.body) as List<dynamic>;
+        final decoded = decodeJsonUtf8(response) as List<dynamic>;
         if (!mounted) return;
         setState(() {
           _farmers =

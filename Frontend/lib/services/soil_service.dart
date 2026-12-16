@@ -1,7 +1,7 @@
-import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import 'token_service.dart';
+import '../utils/http_json.dart';
 
 const soilGridsCredit =
     'Soil data: ISRIC — World Soil Information, SoilGrids v2.0 (CC BY 4.0)';
@@ -117,7 +117,7 @@ class SoilService {
       );
       final res = await http.get(recUri).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        final decoded = decodeJsonUtf8(res) as Map<String, dynamic>;
         final rawRecs = decoded['recommendations'] as List<dynamic>? ?? [];
         recommendations = rawRecs
             .map((r) =>
@@ -137,7 +137,7 @@ class SoilService {
             'Authorization': 'Bearer $token'
           }).timeout(const Duration(seconds: 10));
           if (repRes.statusCode == 200) {
-            final decoded = jsonDecode(repRes.body) as Map<String, dynamic>;
+            final decoded = decodeJsonUtf8(repRes) as Map<String, dynamic>;
             final rawReports = decoded['reports'] as List<dynamic>? ?? [];
             userReports = rawReports
                 .map((r) => SoilReportItem.fromJson(r as Map<String, dynamic>))

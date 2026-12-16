@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import 'token_service.dart';
+import '../utils/http_json.dart';
 
 class CommunityComment {
   final int id;
@@ -106,7 +107,7 @@ class CommunityService {
           .timeout(const Duration(seconds: 8));
 
       if (response.statusCode == 200) {
-        final decoded = jsonDecode(response.body);
+        final decoded = decodeJsonUtf8(response);
         final items = (decoded['items'] as List<dynamic>?) ?? [];
         remotePosts = items.map((item) => CommunityPost.fromJson(item as Map<String, dynamic>)).toList();
       }
@@ -137,7 +138,7 @@ class CommunityService {
           .timeout(const Duration(seconds: 8));
 
       if (response.statusCode == 200) {
-        return CommunityPost.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+        return CommunityPost.fromJson(decodeJsonUtf8(response) as Map<String, dynamic>);
       }
     } catch (_) {}
 
@@ -167,7 +168,7 @@ class CommunityService {
           .timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        created = CommunityPost.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+        created = CommunityPost.fromJson(decodeJsonUtf8(response) as Map<String, dynamic>);
       }
     } catch (_) {}
 
@@ -234,7 +235,7 @@ class CommunityService {
           .timeout(const Duration(seconds: 8));
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        created = CommunityComment.fromJson(jsonDecode(response.body) as Map<String, dynamic>);
+        created = CommunityComment.fromJson(decodeJsonUtf8(response) as Map<String, dynamic>);
       }
     } catch (_) {}
 

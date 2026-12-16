@@ -6,6 +6,7 @@ import '../core/api_config.dart';
 import '../core/app_state.dart';
 import '../utils/localization.dart';
 import '../widgets/voice_text_field.dart';
+import '../utils/http_json.dart';
 
 class BuyerAIAssistantScreen extends ConsumerStatefulWidget {
   const BuyerAIAssistantScreen({super.key});
@@ -60,7 +61,7 @@ class _BuyerAIAssistantScreenState extends ConsumerState<BuyerAIAssistantScreen>
       if (!mounted) return;
 
       final answer = response.statusCode == 200
-          ? (jsonDecode(response.body)['answer'] as String? ?? 'No answer received.')
+          ? (decodeJsonUtf8(response)['answer'] as String? ?? 'No answer received.')
           : 'The AI assistant is temporarily unavailable. Please try again shortly.';
 
       setState(() {

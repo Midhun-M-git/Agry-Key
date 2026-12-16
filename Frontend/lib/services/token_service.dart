@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_config.dart';
+import '../utils/http_json.dart';
 
 class StoredSession {
   final String? accessToken;
@@ -163,7 +164,7 @@ class TokenService {
       ).timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final data = decodeJsonUtf8(response) as Map<String, dynamic>;
         final newAccessToken = data['access_token'] as String?;
         final newRefreshToken = data['refresh_token'] as String?;
 

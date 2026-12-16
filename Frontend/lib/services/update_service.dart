@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_config.dart';
 import '../widgets/update_dialog.dart';
+import '../utils/http_json.dart';
 
 class UpdateInfo {
   final bool hasUpdate;
@@ -103,7 +103,7 @@ class UpdateService {
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/services/app-update');
       final res = await http.get(uri).timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
-        backendData = jsonDecode(res.body) as Map<String, dynamic>;
+        backendData = decodeJsonUtf8(res) as Map<String, dynamic>;
       }
     } catch (_) {}
 
@@ -128,7 +128,7 @@ class UpdateService {
         ).timeout(const Duration(seconds: 4));
 
         if (res.statusCode == 200) {
-          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          final data = decodeJsonUtf8(res) as Map<String, dynamic>;
           final ghTag = (data['tag_name'] as String? ?? '').trim();
           if (isNewerVersion(ghTag, latest)) {
             latest = ghTag;

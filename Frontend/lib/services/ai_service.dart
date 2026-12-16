@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../models/advisory.dart';
 import '../core/app_state.dart';
+import '../utils/http_json.dart';
 
 class AIService {
   /// Calls the backend Triple-Autonomous-Agent Advisory Engine (/api/v1/advisory/generate).
@@ -32,7 +33,7 @@ class AIService {
       ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final data = decodeJsonUtf8(response) as Map<String, dynamic>;
         final finalStrategy = data['final_strategy'] as String? ?? '';
 
         return AdvisoryResponse(
@@ -208,7 +209,7 @@ class AIService {
       ).timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final data = decodeJsonUtf8(response) as Map<String, dynamic>;
         if (data.containsKey('strategies')) {
           return data;
         }

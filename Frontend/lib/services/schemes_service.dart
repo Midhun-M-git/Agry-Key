@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../models/scheme.dart';
+import '../utils/http_json.dart';
 
 class SchemesService {
   /// Fetches active government schemes with optional state, category, or sector filter.
@@ -39,7 +40,7 @@ class SchemesService {
       final response = await http.get(uri).timeout(const Duration(seconds: 6));
 
       if (response.statusCode == 200) {
-        final list = jsonDecode(response.body) as List<dynamic>;
+        final list = decodeJsonUtf8(response) as List<dynamic>;
         final records = list
             .map((item) =>
                 GovernmentScheme.fromJson(item as Map<String, dynamic>))
@@ -59,7 +60,7 @@ class SchemesService {
       final response = await http.get(uri).timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final data = decodeJsonUtf8(response) as Map<String, dynamic>;
         return GovernmentScheme.fromJson(data);
       }
     } catch (_) {}

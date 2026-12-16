@@ -1,9 +1,9 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../core/app_state.dart';
 import '../models/weather.dart';
+import '../utils/http_json.dart';
 
 class WeatherService {
   static WeatherData? _lastCachedWeather;
@@ -37,7 +37,7 @@ class WeatherService {
       final response = await http.get(uri).timeout(const Duration(seconds: 5));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final data = decodeJsonUtf8(response) as Map<String, dynamic>;
         final status = data['status'] as String? ?? '';
         final isLive = data['is_live'] as bool? ?? false;
         final current = data['current'] as Map<String, dynamic>?;
@@ -132,7 +132,7 @@ class WeatherService {
       final directResp =
           await http.get(directUri).timeout(const Duration(seconds: 12));
       if (directResp.statusCode == 200) {
-        final data = jsonDecode(directResp.body) as Map<String, dynamic>;
+        final data = decodeJsonUtf8(directResp) as Map<String, dynamic>;
         final current = data['current'] as Map<String, dynamic>?;
         final daily = data['daily'] as Map<String, dynamic>? ?? {};
 
@@ -249,7 +249,7 @@ class WeatherService {
       });
       final response = await http.get(uri).timeout(const Duration(seconds: 4));
       if (response.statusCode != 200) return const [];
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final data = decodeJsonUtf8(response) as Map<String, dynamic>;
       if (data['status'] != 'available') return const [];
       final raw = data['alerts'] as List<dynamic>? ?? const [];
       return raw

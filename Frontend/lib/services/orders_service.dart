@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import 'token_service.dart';
+import '../utils/http_json.dart';
 
 class OrderModel {
   final int id;
@@ -80,7 +81,7 @@ class OrdersService {
           .timeout(const Duration(seconds: 10));
 
       if (res.statusCode == 200) {
-        final List<dynamic> decoded = jsonDecode(res.body);
+        final List<dynamic> decoded = decodeJsonUtf8(res);
         return decoded.map((o) => OrderModel.fromJson(o as Map<String, dynamic>)).toList();
       }
     } catch (_) {}
@@ -110,7 +111,7 @@ class OrdersService {
     if (res.statusCode != 201) {
       var message = 'Order could not be placed (${res.statusCode}).';
       try {
-        final body = jsonDecode(res.body);
+        final body = decodeJsonUtf8(res);
         if (body is Map && body['detail'] is String) {
           message = body['detail'] as String;
         }
@@ -118,7 +119,7 @@ class OrdersService {
       throw Exception(message);
     }
 
-    final decoded = jsonDecode(res.body);
+    final decoded = decodeJsonUtf8(res);
     if (decoded is! Map<String, dynamic>) {
       throw Exception('The server returned an invalid order response.');
     }
@@ -137,7 +138,7 @@ class OrdersService {
           .timeout(const Duration(seconds: 10));
 
       if (res.statusCode == 200) {
-        return OrderModel.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+        return OrderModel.fromJson(decodeJsonUtf8(res) as Map<String, dynamic>);
       }
     } catch (_) {}
     return null;
@@ -155,7 +156,7 @@ class OrdersService {
           .timeout(const Duration(seconds: 10));
 
       if (res.statusCode == 200) {
-        return OrderModel.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+        return OrderModel.fromJson(decodeJsonUtf8(res) as Map<String, dynamic>);
       }
     } catch (_) {}
     return null;

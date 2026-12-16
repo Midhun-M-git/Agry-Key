@@ -1,7 +1,7 @@
-import 'dart:convert';
 import 'dart:typed_data';
 import '../core/api_config.dart';
 import 'api_service.dart';
+import '../utils/http_json.dart';
 
 class PaymentService {
   const PaymentService();
@@ -16,9 +16,9 @@ class PaymentService {
     );
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return decodeJsonUtf8(response) as Map<String, dynamic>;
     }
-    final error = jsonDecode(response.body);
+    final error = decodeJsonUtf8(response);
     throw Exception(error['detail'] ?? 'Failed to initiate payment.');
   }
 
@@ -32,9 +32,9 @@ class PaymentService {
     );
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return decodeJsonUtf8(response) as Map<String, dynamic>;
     }
-    final error = jsonDecode(response.body);
+    final error = decodeJsonUtf8(response);
     throw Exception(error['detail'] ?? 'Failed to confirm Cash on Delivery.');
   }
 
@@ -56,9 +56,9 @@ class PaymentService {
     );
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return decodeJsonUtf8(response) as Map<String, dynamic>;
     }
-    final error = jsonDecode(response.body);
+    final error = decodeJsonUtf8(response);
     throw Exception(error['detail'] ?? 'Payment verification failed.');
   }
 
@@ -71,7 +71,7 @@ class PaymentService {
     );
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
+      return decodeJsonUtf8(response) as Map<String, dynamic>;
     }
     throw Exception('Failed to fetch order details.');
   }

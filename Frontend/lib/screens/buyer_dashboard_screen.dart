@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../utils/localization.dart';
@@ -14,6 +13,7 @@ import 'buyer_ai_assistant_screen.dart';
 import 'buyer_profile_screen.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../utils/http_json.dart';
 class BuyerDashboardScreen extends ConsumerStatefulWidget {
   const BuyerDashboardScreen({super.key});
 
@@ -45,7 +45,7 @@ class _BuyerDashboardScreenState
         final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/services/farmers');
         final res = await http.get(uri).timeout(const Duration(seconds: 6));
         if (res.statusCode == 200) {
-          final list = jsonDecode(res.body) as List<dynamic>;
+          final list = decodeJsonUtf8(res) as List<dynamic>;
           farmersCount = list.length;
         }
       } catch (_) {}

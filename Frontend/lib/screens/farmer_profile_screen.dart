@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -9,6 +8,7 @@ import 'chat_farmer_screen.dart';
 import 'edit_profile_screen.dart';
 import 'farmer_products_screen.dart';
 import 'settings_screen.dart';
+import '../utils/http_json.dart';
 
 class FarmerProfileScreen extends ConsumerStatefulWidget {
   final Map<String, dynamic>? farmerData;
@@ -42,7 +42,7 @@ class _FarmerProfileScreenState extends ConsumerState<FarmerProfileScreen> {
           Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/my-listings');
       final res = await ApiService.requestWithAuth(method: 'GET', uri: uri);
       if (res.statusCode == 200) {
-        final list = jsonDecode(res.body) as List<dynamic>;
+        final list = decodeJsonUtf8(res) as List<dynamic>;
         if (mounted) {
           setState(() {
             _activeListingsCount = list.length;

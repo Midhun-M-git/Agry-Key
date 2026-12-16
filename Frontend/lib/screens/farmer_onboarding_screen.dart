@@ -16,6 +16,7 @@ import 'package:speech_to_text/speech_to_text.dart' as stt;
 import '../services/tts_service.dart';
 import '../services/planting_cycle.dart';
 import 'farm_map_measurement_screen.dart';
+import '../utils/http_json.dart';
 
 class _PlotFormEntry {
   int? plotId;
@@ -752,7 +753,7 @@ class _FarmerOnboardingScreenState
       ).timeout(const Duration(seconds: 5));
 
       if (response.statusCode == 200) {
-        final rawAnswer = jsonDecode(response.body)['answer'] as String? ?? '';
+        final rawAnswer = decodeJsonUtf8(response)['answer'] as String? ?? '';
         final jsonMatch = RegExp(r'\{[\s\S]*\}').firstMatch(rawAnswer);
         if (jsonMatch != null) {
           parsedData = jsonDecode(jsonMatch.group(0)!) as Map<String, dynamic>;

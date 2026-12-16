@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -8,6 +7,7 @@ import '../services/orders_service.dart';
 import 'buyer_orders_screen.dart';
 import 'edit_profile_screen.dart';
 import 'settings_screen.dart';
+import '../utils/http_json.dart';
 
 class BuyerProfileScreen extends ConsumerStatefulWidget {
   const BuyerProfileScreen({super.key});
@@ -49,7 +49,7 @@ class _BuyerProfileScreenState extends ConsumerState<BuyerProfileScreen> {
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/services/farmers');
       final res = await http.get(uri).timeout(const Duration(seconds: 4));
       if (res.statusCode == 200) {
-        final decoded = jsonDecode(res.body);
+        final decoded = decodeJsonUtf8(res);
         if (decoded is List) {
           _farmerCount = decoded.length;
         }
