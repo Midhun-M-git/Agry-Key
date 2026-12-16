@@ -1,12 +1,20 @@
 """Emergency veterinary hospital and doctor contact discovery router."""
 
+from datetime import date
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.models.service import VeterinaryService
+from app.services.irrigation_energy_estimator import (
+    DEFAULT_DIESEL_LITERS_PER_KWH,
+    DEFAULT_EFFECTIVE_RAINFALL_RATIO,
+    IrrigationMethod,
+    PumpType,
+    estimate_irrigation_energy,
+)
 
 router = APIRouter(prefix="/services", tags=["Agricultural & Veterinary Services"])
 
@@ -179,3 +187,33 @@ def get_verified_reviews(limit: int = 10, db: Session = Depends(get_db)):
         "reviews": [],
         "reviews_status": "not_configured",
     }
+
+
+class IrrigationEnergyEstimateRequest(BaseModel):
+    area_hectares: Optional[float] = Field(default=None, gt=0)
+    area_acres: Optional[float] = Field(default=None, gt=0)
+    crop_kc: float = Field(..., gt=0, le=3.0)
+    irrigation_method: IrrigationMethod
+    pump_type: PumpType
+    lift_head_m: Optional[float] = Field(default=None, ge=0, le=500)
+    et0_mm_total: Optional[float] = Field(default=None, ge=0)
+    rainfall_mm_total: Optional[float] = Field(default=None, ge=0)
+    effective_rainfall_ratio: float = Field(default=DEFAULT_EFFECTIVE_RAINFALL_RATIO, ge=0, le=1.0)
+    irrigation_efficiency: Optional[float] = Field(default=None, gt=0, le=1.0)
+    pump_efficiency: Optional[float] = Field(default=None, gt=0, le=1.0)
+    tariff_inr_per_kwh: Optional[float] = Field(default=None, ge=0)
+    fixed_charges_inr: Optional[float] = Field(default=None, ge=0)
+    diesel_rate_per_liter: Optional[float] = Field(default=None, gt=0)
+    diesel_liters_per_kwh: float = Field(default=DEFAULT_DIESEL_LITERS_PER_KWH, gt=0, le=2.0)
+    district: Optional[str] = None
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+
+
+@router.post("/irrigation-energy-estimate")
+def calculate_irrigation_energy_estimate(
+    payload: IrrigationEnergyEstimateRequest,
+    db: Session = Depends(get_db),
+):
+    """Physics-based ESTIMATED water and pumping-energy scenario (never an actual utility bill)."""
+    return estimate_irrigation_energy(**payload.model_dump(), db=db)

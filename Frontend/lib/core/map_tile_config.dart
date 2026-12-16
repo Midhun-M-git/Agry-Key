@@ -32,6 +32,13 @@ class MapTileConfig {
     return layer == FarmMapLayerType.satellite ? satelliteTileUrl : standardTileUrl;
   }
 
+  /// Sharpest zoom level reliably populated without Esri placeholder tiles.
+  /// Rural Kerala Esri World Imagery returns "Map data not yet available" (2521-byte)
+  /// tiles at zoom 19 while zoom 18 is populated; flutter_map over-zooms cleanly to maxZoom.
+  static int maxNativeZoomFor(FarmMapLayerType layer) {
+    return layer == FarmMapLayerType.satellite ? 18 : 19;
+  }
+
   static String attributionFor(FarmMapLayerType layer) {
     return layer == FarmMapLayerType.satellite
         ? 'Satellite: Esri, Maxar, Earthstar Geographics'
