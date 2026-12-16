@@ -79,9 +79,6 @@ class CommunityPost {
 }
 
 class CommunityService {
-  // In-memory cache for user's created posts to ensure instant offline & local availability
-  static final List<CommunityPost> _localPosts = [];
-
   static Future<Map<String, String>> _headers({bool needsAuth = false}) async {
     final headers = <String, String>{
       'Content-Type': 'application/json',
@@ -94,54 +91,62 @@ class CommunityService {
     return headers;
   }
 
-  static Future<List<CommunityPost>> getPosts({int page = 1, String? district}) async {
-    List<CommunityPost> remotePosts = [];
+  static Future<List<CommunityPost>> getPosts({
+    int page = 1,
+    String? district,
+    http.Client? client,
+  }) async {
+    final c = client ?? http.Client();
+    final ownsClient = client == null;
     try {
       final headers = await _headers();
-      var uriString = '${ApiConfig.baseUrl}/api/v1/community/posts?page=$page&page_size=30';
+      var uriString =
+          '${ApiConfig.baseUrl}/api/v1/community/posts?page=$page&page_size=30';
       if (district != null && district.trim().isNotEmpty) {
         uriString += '&district=${Uri.encodeComponent(district.trim())}';
       }
-      final response = await http
+      final response = await c
           .get(Uri.parse(uriString), headers: headers)
           .timeout(const Duration(seconds: 8));
 
       if (response.statusCode == 200) {
         final decoded = decodeJsonUtf8(response);
         final items = (decoded['items'] as List<dynamic>?) ?? [];
-        remotePosts = items.map((item) => CommunityPost.fromJson(item as Map<String, dynamic>)).toList();
+        return items
+            .map((item) => CommunityPost.fromJson(item as Map<String, dynamic>))
+            .toList();
       }
-    } catch (_) {}
-
-    // Combine local created posts with remote posts
-    final allPosts = <CommunityPost>[];
-    allPosts.addAll(_localPosts);
-
-    for (final rp in remotePosts) {
-      if (!allPosts.any((p) => p.id == rp.id)) {
-        allPosts.add(rp);
-      }
+    } catch (_) {
+    } finally {
+      if (ownsClient) c.close();
     }
-
-    return allPosts;
+    return [];
   }
 
-  static Future<CommunityPost?> getPost(int postId) async {
-    // Check local posts first
-    final localMatch = _localPosts.where((p) => p.id == postId).firstOrNull;
-    if (localMatch != null) return localMatch;
-
+  static Future<CommunityPost?> getPost(
+    int postId, {
+    http.Client? client,
+  }) async {
+    final c = client ?? http.Client();
+    final ownsClient = client == null;
     try {
       final headers = await _headers();
-      final response = await http
-          .get(Uri.parse('${ApiConfig.baseUrl}/api/v1/community/posts/$postId'), headers: headers)
+      final response = await c
+          .get(
+            Uri.parse('${ApiConfig.baseUrl}/api/v1/community/posts/$postId'),
+            headers: headers,
+          )
           .timeout(const Duration(seconds: 8));
 
       if (response.statusCode == 200) {
-        return CommunityPost.fromJson(decodeJsonUtf8(response) as Map<String, dynamic>);
+        return CommunityPost.fromJson(
+          decodeJsonUtf8(response) as Map<String, dynamic>,
+        );
       }
-    } catch (_) {}
-
+    } catch (_) {
+    } finally {
+      if (ownsClient) c.close();
+    }
     return null;
   }
 
@@ -149,8 +154,10 @@ class CommunityService {
     required String content,
     String? district,
     String? imageUrl,
+    http.Client? client,
   }) async {
-    CommunityPost? created;
+    final c = client ?? http.Client();
+    final ownsClient = client == null;
     try {
       final headers = await _headers(needsAuth: true);
       final body = jsonEncode({
@@ -159,7 +166,7 @@ class CommunityService {
         if (imageUrl != null && imageUrl.isNotEmpty) 'image_url': imageUrl,
       });
 
-      final response = await http
+      final response = await c
           .post(
             Uri.parse('${ApiConfig.baseUrl}/api/v1/community/posts'),
             headers: headers,
@@ -168,44 +175,26 @@ class CommunityService {
           .timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        created = CommunityPost.fromJson(decodeJsonUtf8(response) as Map<String, dynamic>);
+        return CommunityPost.fromJson(
+          decodeJsonUtf8(response) as Map<String, dynamic>,
+        );
       }
-    } catch (_) {}
-
-    // Fallback: create local post so user's post appears instantly even if server is offline
-    if (created == null) {
-      final session = await TokenService.loadSession();
-      created = CommunityPost(
-        id: DateTime.now().millisecondsSinceEpoch,
-        authorId: 1,
-        authorName: session.userName.isNotEmpty ? session.userName : "My Farm",
-        district: district ?? session.district,
-        content: content,
-        likeCount: 0,
-        commentCount: 0,
-        likedByCurrentUser: false,
-        createdAt: DateTime.now(),
-        comments: [],
-      );
+    } catch (_) {
+    } finally {
+      if (ownsClient) c.close();
     }
-
-    _localPosts.insert(0, created);
-    return created;
+    return null;
   }
 
-  static Future<bool> likePost(int postId) async {
-    // Update local copy
-    for (final p in _localPosts) {
-      if (p.id == postId) {
-        p.likedByCurrentUser = !p.likedByCurrentUser;
-        p.likeCount += p.likedByCurrentUser ? 1 : -1;
-        break;
-      }
-    }
-
+  static Future<bool> likePost(
+    int postId, {
+    http.Client? client,
+  }) async {
+    final c = client ?? http.Client();
+    final ownsClient = client == null;
     try {
       final headers = await _headers(needsAuth: true);
-      final response = await http
+      final response = await c
           .post(
             Uri.parse('${ApiConfig.baseUrl}/api/v1/community/posts/$postId/like'),
             headers: headers,
@@ -214,52 +203,41 @@ class CommunityService {
 
       return response.statusCode == 200;
     } catch (_) {
-      return true; // Optimistic like succeeded locally
+      return false;
+    } finally {
+      if (ownsClient) c.close();
     }
   }
 
   static Future<CommunityComment?> addComment({
     required int postId,
     required String content,
+    http.Client? client,
   }) async {
-    CommunityComment? created;
+    final c = client ?? http.Client();
+    final ownsClient = client == null;
     try {
       final headers = await _headers(needsAuth: true);
       final body = jsonEncode({'content': content});
-      final response = await http
+      final response = await c
           .post(
-            Uri.parse('${ApiConfig.baseUrl}/api/v1/community/posts/$postId/comments'),
+            Uri.parse(
+              '${ApiConfig.baseUrl}/api/v1/community/posts/$postId/comments',
+            ),
             headers: headers,
             body: body,
           )
           .timeout(const Duration(seconds: 8));
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        created = CommunityComment.fromJson(decodeJsonUtf8(response) as Map<String, dynamic>);
+        return CommunityComment.fromJson(
+          decodeJsonUtf8(response) as Map<String, dynamic>,
+        );
       }
-    } catch (_) {}
-
-    if (created == null) {
-      final session = await TokenService.loadSession();
-      created = CommunityComment(
-        id: DateTime.now().millisecondsSinceEpoch,
-        postId: postId,
-        authorId: 1,
-        authorName: session.userName.isNotEmpty ? session.userName : "Farmer Mitra",
-        content: content,
-        createdAt: DateTime.now(),
-      );
+    } catch (_) {
+    } finally {
+      if (ownsClient) c.close();
     }
-
-    // Attach to local post if present
-    for (final p in _localPosts) {
-      if (p.id == postId) {
-        p.comments.add(created);
-        p.commentCount++;
-        break;
-      }
-    }
-
-    return created;
+    return null;
   }
 }
