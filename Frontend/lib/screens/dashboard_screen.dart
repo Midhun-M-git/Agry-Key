@@ -1736,9 +1736,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 children: [
                   for (final id in seasonalCrops)
                     ActionChip(
-                      backgroundColor: Colors.white.withValues(alpha: 0.14),
+                      color: const WidgetStatePropertyAll(Color(0xFF315C49)),
                       side: BorderSide(
-                          color: Colors.white.withValues(alpha: 0.28)),
+                          color:
+                              const Color(0xFFB7D7C6).withValues(alpha: 0.8)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        side: BorderSide.none,
+                      ),
                       label: Text(
                         cropDisplayLabel(id),
                         style: const TextStyle(
