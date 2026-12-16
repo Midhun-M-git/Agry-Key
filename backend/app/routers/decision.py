@@ -158,6 +158,12 @@ async def auto_recommend_crops_endpoint(
         if not selected:
             raise HTTPException(404, "Confirmed plot not found")
         request = request.model_copy(update={"latitude": selected.latitude, "longitude": selected.longitude})
+    plot_context = {
+        "active_plot_id": selected.id,
+        "active_plot_name": selected.plot_name,
+        "active_plot_crop_sowed": selected.crop_sowed,
+        "active_plot_current_crop": selected.current_crop,
+    } if selected else {}
     loc_ctx = resolve_location_agricultural_context(
         db,
         latitude=request.latitude if request.latitude is not None else profile.latitude,
@@ -182,6 +188,7 @@ async def auto_recommend_crops_endpoint(
             or "Location matches multiple administrative entities. Please select the exact locality before planning."
         )
         return AutoDecisionResponse(
+            **plot_context,
             location_context=resolved_loc,
             geo_resolution_status="AMBIGUOUS",
             geo_candidates=geo_candidates,
@@ -247,6 +254,7 @@ async def auto_recommend_crops_endpoint(
         evidence["missing_evidence"] = missing
         evidence["recommendation_status"] = "EVIDENCE_INSUFFICIENT"
         return AutoDecisionResponse(
+            **plot_context,
             location_context=resolved_loc, geo_resolution_status=geo_status,
             geo_candidates=geo_candidates, data_collection_status=evidence,
             recommended_alternatives=[], decision_plan=None,
@@ -470,6 +478,7 @@ async def auto_recommend_crops_endpoint(
         )
 
     return AutoDecisionResponse(
+        **plot_context,
         location_context=resolved_loc,
         geo_resolution_status=geo_status,
         geo_candidates=geo_candidates,
