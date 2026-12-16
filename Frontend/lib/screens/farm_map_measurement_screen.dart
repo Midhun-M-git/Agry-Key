@@ -1298,9 +1298,10 @@ class _FarmMapMeasurementScreenState
                   ),
                   children: [
                     TileLayer(
+                      key: ValueKey(_layerType),
                       urlTemplate: MapTileConfig.urlFor(_layerType),
-                      // Magnify existing imagery without requesting missing tiles.
-                      maxNativeZoom: 19,
+                      // Magnify existing imagery without requesting missing rural zoom-19 tiles.
+                      maxNativeZoom: MapTileConfig.maxNativeZoomFor(_layerType),
                       maxZoom: 23,
                       userAgentPackageName: MapTileConfig.userAgentPackageName,
                       tileProvider: MapTileConfig.tileProviderOverride,
