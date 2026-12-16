@@ -36,7 +36,7 @@ class WeatherIngestor:
     )
     HOURLY_SOIL_VAR = "soil_moisture_0_to_7cm"
 
-    def __init__(self, timeout_seconds: int = 6, max_retries: int = 2):
+    def __init__(self, timeout_seconds: int = 15, max_retries: int = 3):
         self.timeout_seconds = timeout_seconds
         self.max_retries = max(1, max_retries)
         self.archive_url = getattr(settings, "OPEN_METEO_ARCHIVE_URL", "https://archive-api.open-meteo.com/v1/archive")
