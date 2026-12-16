@@ -3,7 +3,7 @@
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import case
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -41,6 +41,7 @@ def get_models_status(
     district: Optional[str] = Query(default=None),
     deployment_status: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """Lists registered forecasting model versions and accurate aggregate deployment counts."""
@@ -54,25 +55,33 @@ def get_models_status(
             ForecastModelVersion.deployment_status == deployment_status.strip().upper()
         )
 
-    total_count = query.count()
-    promoted_count = query.filter(ForecastModelVersion.deployment_status == "PROMOTED").count()
-    validated_count = query.filter(ForecastModelVersion.deployment_status == "VALIDATED").count()
-
+    deployment = ForecastModelVersion.deployment_status
+    counts = dict(query.with_entities(deployment, func.count()).group_by(deployment).all())
+    total_count = sum(counts.values())
     status_rank = case(
-        (ForecastModelVersion.deployment_status == "PROMOTED", 0),
-        (ForecastModelVersion.deployment_status == "VALIDATED", 1),
+        (deployment == "PROMOTED", 0),
+        (deployment == "VALIDATED", 1),
         else_=2,
     )
     rows = (
-        query.order_by(status_rank, ForecastModelVersion.created_at.desc())
+        query.order_by(
+            status_rank,
+            ForecastModelVersion.created_at.desc(),
+            ForecastModelVersion.id.desc(),
+        )
+        .offset(offset)
         .limit(limit)
         .all()
     )
     return {
         "count": total_count,
+        "total_count": total_count,
         "returned_count": len(rows),
-        "promoted_count": promoted_count,
-        "validated_count": validated_count,
+        "promoted_count": counts.get("PROMOTED", 0),
+        "validated_count": counts.get("VALIDATED", 0),
+        "rejected_count": counts.get("REJECTED", 0),
+        "limit": limit,
+        "offset": offset,
         "models": [
             {
                 "id": r.id,

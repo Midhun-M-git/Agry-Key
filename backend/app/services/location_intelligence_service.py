@@ -125,8 +125,12 @@ def resolve_weather_for_location(
 
     climate_row = (
         db.query(HistoricalClimateData)
-        .filter(HistoricalClimateData.district.ilike(district))
-        .order_by(HistoricalClimateData.id.desc())
+        .filter(HistoricalClimateData.district.ilike(district),
+                HistoricalClimateData.month == today_ist().month,
+                HistoricalClimateData.period_end < today_ist(),
+                HistoricalClimateData.source_name.isnot(None),
+                HistoricalClimateData.observation_count > 0)
+        .order_by(HistoricalClimateData.period_end.desc(), HistoricalClimateData.id.desc())
         .first()
     )
     if climate_row is not None:
@@ -136,12 +140,14 @@ def resolve_weather_for_location(
             "geographic_resolution": "DISTRICT",
             "data_quality": DataQuality.HISTORICAL.value,
             "is_stale": True,
-            "source": "historical_climate_data",
+            "source": climate_row.source_name,
+            "period_start": climate_row.period_start,
+            "period_end": climate_row.period_end,
             "last_updated_at": None,
             "temperature_c": avg_t,
-            "rainfall_mm": climate_row.avg_rainfall_mm_20yr,
+            "rainfall_mm": climate_row.avg_monthly_rainfall_mm,
             "humidity_pct": None,
-            "observation_count": 1,
+            "observation_count": climate_row.observation_count,
             "forecast_days_available": len(forecast_rows),
         }
 

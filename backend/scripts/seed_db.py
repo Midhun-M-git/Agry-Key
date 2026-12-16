@@ -24,7 +24,6 @@ from app.models import (
     FuelPriceIndex,
     FertilizerPriceIndex,
     FeedPriceIndex,
-    LabourRateIndex,
     TransportCostIndex,
     MarketPriceTrend,
     DistrictSoilSurvey,
@@ -242,24 +241,6 @@ def seed_database():
                 state_subsidy_offset=0.0,
                 effective_price_per_bag=1350.00,
                 official_source="mFMS Portal",
-            ))
-
-        if db.query(LabourRateIndex).count() == 0:
-            db.add(LabourRateIndex(
-                state="Kerala",
-                district="Palakkad",
-                labour_type="Field Labour (Harvesting & Tilling)",
-                rate_per_day_inr=850.0,
-                season="Kharif",
-                official_source="Kerala Labour Department",
-            ))
-            db.add(LabourRateIndex(
-                state="Tamil Nadu",
-                district="Coimbatore",
-                labour_type="Field Labour",
-                rate_per_day_inr=600.0,
-                season="Kharif",
-                official_source="Tamil Nadu Labour Department",
             ))
 
         if db.query(MarketPriceTrend).count() == 0:

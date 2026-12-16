@@ -1,7 +1,7 @@
 """Pydantic schemas for Phase 3 Crop Suitability and Regional Yield Estimation APIs."""
 
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from app.schemas.crop_advice import CropAdviceAvailability
 
 
@@ -160,8 +160,10 @@ class CropCatalogResponse(BaseModel):
 
 
 class FarmerCostItemInput(BaseModel):
+    person_days_per_acre: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+
     category: str = Field(..., min_length=1, max_length=60)
-    amount: float = Field(default=0.0, ge=0.0, le=100000000.0)
+    amount: Optional[float] = Field(default=None, ge=0.0, le=100000000.0)
     unit: str = Field(default="INR/acre", max_length=24)
     notes: Optional[str] = Field(default=None, max_length=120)
     # Explicit attestation that this category does not apply to the crop/cycle.
@@ -169,6 +171,12 @@ class FarmerCostItemInput(BaseModel):
     # accounted as NOT_APPLICABLE rather than MISSING or ₹0.
     not_applicable: bool = False
     applicable: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def require_amount(self):
+        if self.amount is None and not self.not_applicable and self.applicable is not False:
+            raise ValueError("An applicable farmer cost requires an amount")
+        return self
 
 
 class CultivationCostRequest(BaseModel):

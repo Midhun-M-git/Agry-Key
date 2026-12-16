@@ -607,7 +607,13 @@ class CultivationCostService:
             if amt < Decimal("0"):
                 raise ValueError(f"Farmer cost for '{std_cat}' cannot be negative.")
             unit = entry.get("unit") or "INR/acre"
-            per_acre, per_ha = convert_to_per_acre_and_ha(amt, unit, area_acres=ac_dec)
+            daily = unit.strip().lower() in ("inr/day", "rs/day")
+            if daily:
+                days = Decimal(str(entry.get("person_days_per_acre") or "NaN"))
+                if std_cat != "labour" or not days.is_finite() or days <= 0:
+                    raise ValueError("Daily labour requires positive person_days_per_acre")
+                amt *= days
+            per_acre, per_ha = convert_to_per_acre_and_ha(amt, "INR/acre" if daily else unit, area_acres=ac_dec)
             farmer_map[std_cat] = {
                 "category": std_cat,
                 "label": COST_CATEGORY_LABELS[std_cat],
@@ -621,6 +627,7 @@ class CultivationCostService:
                     "crop": resolved_crop_name,
                     "cost_category": std_cat,
                     "unit": unit,
+                    **({"person_days_per_acre": float(days), "daily_wage_inr": float(entry["amount"])} if daily else {}),
                     "reference_period": entry.get("notes") or "Farmer-entered current cycle",
                     "entered_by_farmer": True,
                 },
