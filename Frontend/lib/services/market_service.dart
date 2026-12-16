@@ -1,8 +1,8 @@
-import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
 import '../core/api_config.dart';
+import '../utils/http_json.dart';
 
 class MarketPrice {
   final String crop;
@@ -90,7 +90,7 @@ class MarketService {
     if (crop.trim().isEmpty) return const [];
     final response =
         await _get('/api/v1/market/history', {'crop': crop.trim()});
-    final decoded = jsonDecode(response.body);
+    final decoded = decodeJsonUtf8(response);
     final values = decoded is List
         ? decoded
         : decoded is Map<String, dynamic>
@@ -107,7 +107,7 @@ class MarketService {
     Map<String, String> query,
   ) async {
     final response = await _get(path, query);
-    final decoded = jsonDecode(response.body);
+    final decoded = decodeJsonUtf8(response);
     final values = decoded is List
         ? decoded
         : decoded is Map<String, dynamic>

@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
@@ -6,6 +5,7 @@ import '../utils/localization.dart';
 import 'create_listing_screen.dart';
 import 'place_order_screen.dart';
 import 'product_details_screen.dart';
+import '../utils/http_json.dart';
 
 class MarketplaceScreen extends StatefulWidget {
   const MarketplaceScreen({super.key});
@@ -64,7 +64,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
 
       final response = await http.get(uri);
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = jsonDecode(response.body);
+        final decoded = decodeJsonUtf8(response);
         if (!mounted) return;
         setState(() {
           _products = (decoded as List)

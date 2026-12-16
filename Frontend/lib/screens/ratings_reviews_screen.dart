@@ -1,7 +1,7 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
+import '../utils/http_json.dart';
 
 class RatingsReviewsScreen extends StatefulWidget {
   const RatingsReviewsScreen({super.key});
@@ -30,7 +30,7 @@ class _RatingsReviewsScreenState extends State<RatingsReviewsScreen> {
       final response = await http.get(uri).timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final data = decodeJsonUtf8(response) as Map<String, dynamic>;
         if (!mounted) return;
         setState(() {
           _trustScore = (data['farmer_trust_score'] as num?)?.toDouble();

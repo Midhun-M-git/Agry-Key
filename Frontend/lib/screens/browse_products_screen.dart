@@ -1,8 +1,8 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import 'product_details_screen.dart';
+import '../utils/http_json.dart';
 
 class BrowseProductsScreen extends StatefulWidget {
   const BrowseProductsScreen({super.key});
@@ -35,7 +35,7 @@ class _BrowseProductsScreenState extends State<BrowseProductsScreen> {
       if (!mounted) return;
 
       if (response.statusCode == 200) {
-        final list = jsonDecode(response.body) as List<dynamic>;
+        final list = decodeJsonUtf8(response) as List<dynamic>;
         setState(() {
           _products = list.map((item) => Map<String, dynamic>.from(item as Map)).toList();
           _isLoading = false;

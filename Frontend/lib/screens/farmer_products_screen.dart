@@ -1,9 +1,9 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import '../services/api_service.dart';
 import 'create_listing_screen.dart';
+import '../utils/http_json.dart';
 
 class FarmerProductsScreen extends StatefulWidget {
   const FarmerProductsScreen({super.key});
@@ -34,7 +34,7 @@ class _FarmerProductsScreenState extends State<FarmerProductsScreen> {
       final res = await ApiService.requestWithAuth(method: 'GET', uri: uri);
 
       if (res.statusCode == 200) {
-        final list = jsonDecode(res.body) as List<dynamic>;
+        final list = decodeJsonUtf8(res) as List<dynamic>;
         setState(() {
           products = list.map((e) => Map<String, dynamic>.from(e as Map)).toList();
           isLoading = false;
@@ -48,7 +48,7 @@ class _FarmerProductsScreenState extends State<FarmerProductsScreen> {
       final fallbackUri = Uri.parse('${ApiConfig.baseUrl}/api/v1/marketplace/products');
       final res = await http.get(fallbackUri).timeout(const Duration(seconds: 6));
       if (res.statusCode == 200) {
-        final list = jsonDecode(res.body) as List<dynamic>;
+        final list = decodeJsonUtf8(res) as List<dynamic>;
         setState(() {
           products = list.take(5).map((e) => Map<String, dynamic>.from(e as Map)).toList();
           isLoading = false;

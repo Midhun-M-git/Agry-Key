@@ -1,10 +1,10 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 import '../core/api_config.dart';
 import '../core/app_state.dart';
 import '../utils/localization.dart';
+import '../utils/http_json.dart';
 
 class ExpertsScreen extends StatefulWidget {
   const ExpertsScreen({super.key});
@@ -49,7 +49,7 @@ class _ExpertsScreenState extends State<ExpertsScreen> {
       final response = await http.get(uri).timeout(const Duration(seconds: 10));
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = jsonDecode(response.body) as List<dynamic>;
+        final decoded = decodeJsonUtf8(response) as List<dynamic>;
         if (!mounted) return;
         setState(() {
           _experts = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();

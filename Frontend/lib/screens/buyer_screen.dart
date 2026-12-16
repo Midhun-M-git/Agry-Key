@@ -1,10 +1,10 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import 'buyer_profile_screen.dart';
 import 'place_order_screen.dart';
 import 'product_details_screen.dart';
+import '../utils/http_json.dart';
 
 class BuyerScreen extends StatefulWidget {
   const BuyerScreen({super.key});
@@ -63,7 +63,7 @@ class _BuyerScreenState extends State<BuyerScreen> {
       final response = await http.get(uri).timeout(const Duration(seconds: 10));
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = jsonDecode(response.body);
+        final decoded = decodeJsonUtf8(response);
         if (!mounted) return;
         setState(() {
           _products = (decoded as List)

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
 import 'token_service.dart';
+import '../utils/http_json.dart';
 
 class ApiException implements Exception {
   final int? statusCode;
@@ -130,7 +131,7 @@ class ApiService {
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
       try {
-        final decoded = jsonDecode(response.body);
+        final decoded = decodeJsonUtf8(response);
         if (decoded is Map<String, dynamic>) {
           return decoded;
         }
@@ -157,7 +158,7 @@ class ApiService {
     String message = _defaultMessageForStatus(status);
 
     try {
-      final decoded = jsonDecode(response.body);
+      final decoded = decodeJsonUtf8(response);
       if (decoded is Map<String, dynamic>) {
         final detail = decoded['detail'];
         if (detail is String && detail.trim().isNotEmpty) {
@@ -264,7 +265,7 @@ class ApiService {
           : await http.get(uri);
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
+        return decodeJsonUtf8(response) as Map<String, dynamic>;
       }
       return {
         "success": false,
@@ -293,7 +294,7 @@ class ApiService {
             );
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        return jsonDecode(response.body) as Map<String, dynamic>;
+        return decodeJsonUtf8(response) as Map<String, dynamic>;
       }
       return {
         "success": false,
@@ -316,7 +317,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final data = jsonDecode(response.body);
+      final data = decodeJsonUtf8(response);
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return {
           "success": true,
@@ -358,7 +359,7 @@ class ApiService {
           )
           .timeout(const Duration(seconds: 15));
 
-      final data = jsonDecode(response.body);
+      final data = decodeJsonUtf8(response);
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return {
           "success": true,
@@ -404,7 +405,7 @@ class ApiService {
       );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        return jsonDecode(response.body);
+        return decodeJsonUtf8(response);
       }
 
       return {
@@ -445,7 +446,7 @@ class ApiService {
       );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        return jsonDecode(response.body);
+        return decodeJsonUtf8(response);
       }
 
       return {
@@ -479,7 +480,7 @@ class ApiService {
         message: 'Address lookup is temporarily unavailable',
       );
     }
-    return jsonDecode(response.body) as Map<String, dynamic>;
+    return decodeJsonUtf8(response) as Map<String, dynamic>;
   }
 
   static Future<List<Map<String, dynamic>>> searchPlaces(String query) async {
@@ -493,7 +494,7 @@ class ApiService {
         message: 'Place search is temporarily unavailable',
       );
     }
-    final payload = jsonDecode(response.body) as Map<String, dynamic>;
+    final payload = decodeJsonUtf8(response) as Map<String, dynamic>;
     final results = payload['results'] as List<dynamic>? ?? const [];
     return results.whereType<Map<String, dynamic>>().toList(growable: false);
   }
@@ -517,7 +518,7 @@ class ApiService {
       );
 
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        return decodeJsonUtf8(response);
       }
 
       return {
@@ -544,7 +545,7 @@ class ApiService {
       );
 
       if (response.statusCode == 200) {
-        return jsonDecode(response.body);
+        return decodeJsonUtf8(response);
       }
 
       return {
@@ -576,7 +577,7 @@ class ApiService {
 
       Map<String, dynamic>? decoded;
       try {
-        final raw = jsonDecode(response.body);
+        final raw = decodeJsonUtf8(response);
         if (raw is Map<String, dynamic>) {
           decoded = raw;
         }
@@ -643,7 +644,7 @@ class ApiService {
           .timeout(const Duration(seconds: 20));
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        return jsonDecode(response.body);
+        return decodeJsonUtf8(response);
       }
 
       return {

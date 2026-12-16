@@ -1,7 +1,7 @@
-import 'dart:convert';
 import '../core/api_config.dart';
 import '../models/notification.dart';
 import 'api_service.dart';
+import '../utils/http_json.dart';
 
 class AlertsService {
   /// Test hook for mocking alerts in widget tests
@@ -27,7 +27,7 @@ class AlertsService {
       final response = await ApiService.requestWithAuth(method: 'GET', uri: uri);
 
       if (response.statusCode == 200) {
-        final list = jsonDecode(response.body) as List<dynamic>;
+        final list = decodeJsonUtf8(response) as List<dynamic>;
         return list.map((item) => AppNotification.fromJson(item as Map<String, dynamic>)).toList();
       }
     } catch (_) {}
@@ -76,7 +76,7 @@ class AlertsService {
       );
       final response = await ApiService.requestWithAuth(method: 'POST', uri: uri);
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final data = decodeJsonUtf8(response) as Map<String, dynamic>;
         return (data['alerts_created'] as num?)?.toInt() ?? 0;
       }
     } catch (_) {}
