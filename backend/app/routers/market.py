@@ -7,8 +7,8 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.intelligence.constants import DataQuality, ValidationStatus
-from app.intelligence.processing.normalizer import compute_market_data_quality, parse_observation_date
-from app.models.economics import MarketPriceTrend
+from app.intelligence.processing.normalizer import compute_market_data_quality, normalize_district_name, parse_observation_date
+from app.models.economics import FuelPriceIndex, MarketPriceTrend
 from app.services.agmarknet_fetcher import agmarknet_fetcher
 from app.services.crop_advice_availability import crop_advice_availability
 from app.intelligence.processing.evidence import market_evidence, today_ist
@@ -44,9 +44,69 @@ async def market_trips(request: TripRequest, profile=Depends(get_authorized_farm
     return await road_options(plot.latitude, plot.longitude, pin)
 
 
+def _latest_db_fuel_rates(
+    db: Session, district: str, state: str
+) -> Optional[Dict[str, Any]]:
+    """Return latest valid FuelPriceIndex row when live scraping is unavailable."""
+    clean_dist = normalize_district_name(district.strip()) if district.strip() else ""
+    clean_state = state.strip()
+    if clean_state.lower() in ("india", "unknown"):
+        clean_state = ""
+
+    attempts = []
+    if clean_dist:
+        q = db.query(FuelPriceIndex).filter(FuelPriceIndex.district.ilike(clean_dist))
+        if clean_state:
+            q = q.filter(FuelPriceIndex.state.ilike(clean_state))
+        attempts.append((q, "DISTRICT"))
+    if clean_state:
+        q = db.query(FuelPriceIndex).filter(FuelPriceIndex.state.ilike(clean_state))
+        attempts.append((q, "STATE"))
+
+    for query, level in attempts:
+        rows = (
+            query.order_by(
+                FuelPriceIndex.effective_date.is_(None),
+                FuelPriceIndex.effective_date.desc(),
+                FuelPriceIndex.updated_at.desc(),
+            )
+            .limit(10)
+            .all()
+        )
+        for row in rows:
+            petrol = row.petrol_rate_per_liter
+            diesel = row.diesel_rate_per_liter
+            if petrol is None or diesel is None or petrol <= 0 or diesel <= 0:
+                continue
+            source = row.official_source or "fuel_price_index_db"
+            is_official = source.lower().startswith(
+                ("ppac", "omc", "indian oil", "bpcl", "hpcl")
+            )
+            return {
+                "petrol_rate_per_liter": float(petrol),
+                "diesel_rate_per_liter": float(diesel),
+                "source": source,
+                "official": is_official,
+                "effective_date": row.effective_date.isoformat() if row.effective_date else None,
+                "data_quality": row.data_quality or DataQuality.HISTORICAL.value,
+                "is_live": False,
+                "status": "AVAILABLE",
+                "geographic_resolution": level,
+            }
+    return None
+
+
 @router.get("/fuel")
-async def fuel_prices(district: str = Query("", max_length=80), state: str = Query("", max_length=80)):
-    return await regional_rates(district, state)
+async def fuel_prices(
+    district: str = Query("", max_length=80),
+    state: str = Query("", max_length=80),
+    db: Session = Depends(get_db),
+):
+    live = await regional_rates(district, state)
+    if isinstance(live, dict) and live.get("status") == "AVAILABLE":
+        return live
+    fallback = _latest_db_fuel_rates(db, district, state)
+    return fallback or live
 
 
 def _format_price_entry(record: Dict[str, Any]) -> Dict[str, Any]:
