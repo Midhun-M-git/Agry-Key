@@ -182,24 +182,33 @@ Widget _wrapApp(Widget home, DecisionService service) {
   );
 }
 
+Future<void> _withExpectedMockFallbackLogsSuppressed(
+  Future<void> Function() body,
+) async {
+  final originalDebugPrint = foundation.debugPrint;
+  foundation.debugPrint = (String? message, {int? wrapWidth}) {
+    // These are expected fallback messages from mocked, offline dashboard tests.
+    const benignMockPrefixes = [
+      'Farm weather unavailable:',
+      '[Dashboard] Farm estimate load failed:',
+    ];
+    if (message != null &&
+        benignMockPrefixes.any((prefix) => message.startsWith(prefix))) {
+      return;
+    }
+    originalDebugPrint(message, wrapWidth: wrapWidth);
+  };
+  try {
+    await body();
+  } finally {
+    foundation.debugPrint = originalDebugPrint;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  late foundation.DebugPrintCallback originalDebugPrint;
 
   setUp(() {
-    originalDebugPrint = foundation.debugPrint;
-    foundation.debugPrint = (String? message, {int? wrapWidth}) {
-      // These are expected fallback messages from mocked, offline dashboard tests.
-      const benignMockPrefixes = [
-        'Farm weather unavailable:',
-        '[Dashboard] Farm estimate load failed:',
-      ];
-      if (message != null &&
-          benignMockPrefixes.any((prefix) => message.startsWith(prefix))) {
-        return;
-      }
-      originalDebugPrint(message, wrapWidth: wrapWidth);
-    };
     VisibilityDetectorController.instance.updateInterval = Duration.zero;
     ApiService.clientOverride =
         MockClient((_) async => http.Response('{}', 200));
@@ -217,7 +226,6 @@ void main() {
   });
 
   tearDown(() {
-    foundation.debugPrint = originalDebugPrint;
     ApiService.clientOverride = null;
     VisibilityDetectorController.instance.updateInterval =
         const Duration(milliseconds: 500);
@@ -226,56 +234,60 @@ void main() {
   testWidgets(
       'Dashboard withholds unverified returns and saves planning status',
       (tester) async {
-    final service = _FakeWorkflowDecisionService(storedCropSowed: null);
+    await _withExpectedMockFallbackLogsSuppressed(() async {
+      final service = _FakeWorkflowDecisionService(storedCropSowed: null);
 
-    await tester.pumpWidget(_wrapApp(const DashboardScreen(), service));
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+      await tester.pumpWidget(_wrapApp(const DashboardScreen(), service));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
 
-    expect(find.byType(FrontPageIncomeCard), findsNothing);
-    expect(
-        find.byKey(const Key('plot_crop_status_prompt_card')), findsOneWidget);
-    await tester.ensureVisible(find.byKey(const Key('plot_not_grown_btn')));
-    await tester.tap(find.byKey(const Key('plot_not_grown_btn')));
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+      expect(find.byType(FrontPageIncomeCard), findsNothing);
+      expect(
+          find.byKey(const Key('plot_crop_status_prompt_card')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('plot_not_grown_btn')));
+      await tester.tap(find.byKey(const Key('plot_not_grown_btn')));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
 
-    expect(service.cropStatusUpdateCalls, 1);
-    expect(service.storedCropSowed, isFalse);
-    expect(find.byKey(const Key('plot_crop_status_prompt_card')), findsNothing);
-    expect(find.byType(FrontPageIncomeCard), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
+      expect(service.cropStatusUpdateCalls, 1);
+      expect(service.storedCropSowed, isFalse);
+      expect(find.byKey(const Key('plot_crop_status_prompt_card')), findsNothing);
+      expect(find.byType(FrontPageIncomeCard), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   });
 
   testWidgets(
       'Selecting Already grown locks active crop workflow and hides alternate crop ideas',
       (tester) async {
-    final service = _FakeWorkflowDecisionService(storedCropSowed: null);
+    await _withExpectedMockFallbackLogsSuppressed(() async {
+      final service = _FakeWorkflowDecisionService(storedCropSowed: null);
 
-    await tester.pumpWidget(_wrapApp(const DashboardScreen(), service));
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+      await tester.pumpWidget(_wrapApp(const DashboardScreen(), service));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
 
-    final button = find.byKey(const Key('plot_already_grown_btn'));
-    await tester.ensureVisible(button);
-    await tester.tap(button);
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('What did you plant?'), findsOneWidget);
-    await tester.enterText(find.byType(TextFormField).last, 'Paddy');
-    await tester.pump();
-    await tester.tap(find.textContaining('Record \u201cPaddy'));
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+      final button = find.byKey(const Key('plot_already_grown_btn'));
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('What did you plant?'), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField).last, 'Paddy');
+      await tester.pump();
+      await tester.tap(find.textContaining('Record \u201cPaddy'));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
 
-    expect(service.storedCropSowed, isTrue);
-    expect(service.storedCurrentCrop, 'Paddy');
-    expect(find.byKey(const Key('plot_crop_status_prompt_card')), findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());
+      expect(service.storedCropSowed, isTrue);
+      expect(service.storedCurrentCrop, 'Paddy');
+      expect(find.byKey(const Key('plot_crop_status_prompt_card')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   });
 
   testWidgets(
