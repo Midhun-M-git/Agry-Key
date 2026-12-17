@@ -428,6 +428,7 @@ class ApiService {
   static Future<Map<String, dynamic>> register({
     required String phoneNumber,
     required String password,
+    required String otp,
     required String fullName,
     required String role,
     required String preferredLanguage,
@@ -443,19 +444,21 @@ class ApiService {
         body: jsonEncode({
           "phone_number": phoneNumber,
           "password": password,
+          "otp": otp,
           "full_name": fullName,
           "role": role,
           "preferred_language": preferredLanguage,
         }),
-      );
+      ).timeout(const Duration(seconds: 20));
 
+      final data = decodeJsonUtf8(response);
       if (response.statusCode == 200 || response.statusCode == 201) {
-        return decodeJsonUtf8(response);
+        return {...data, "success": true};
       }
 
       return {
         "success": false,
-        "message": "Registration failed",
+        "message": data["detail"] is String ? data["detail"] : "Registration failed",
       };
     } catch (e) {
       return {

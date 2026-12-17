@@ -177,7 +177,7 @@ def get_optional_user(
 
 
 @router.post("/register", response_model=UserProfileResponse, status_code=status.HTTP_201_CREATED)
-def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
+async def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
     """Registers a new user and initializes their default farmer profile."""
     if req.role == UserRole.ADMIN:
         raise HTTPException(
@@ -185,7 +185,8 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
             detail="Administrator accounts cannot be created via public registration.",
         )
 
-    existing = db.query(User).filter(User.phone_number == req.phone_number).first()
+    phone = await _consume_otp(OTPVerifyRequest(phone_number=req.phone_number, otp=req.otp), db)
+    existing = db.query(User).filter(User.phone_number == phone).first()
     if existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -193,15 +194,14 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
         )
 
     user = User(
-        phone_number=req.phone_number,
+        phone_number=phone,
         hashed_password=get_password_hash(req.password),
         full_name=req.full_name,
         role=req.role,
         preferred_language=req.preferred_language,
     )
     db.add(user)
-    db.commit()
-    db.refresh(user)
+    db.flush()
 
     if req.role == UserRole.FARMER:
         profile = FarmerProfile(
@@ -211,7 +211,8 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
             voice_preference=True,
         )
         db.add(profile)
-        db.commit()
+    db.commit()
+    db.refresh(user)
 
     access_token = create_access_token(subject=user.id)
     refresh_token = create_refresh_token(subject=user.id)
@@ -225,8 +226,15 @@ def register_user(req: UserRegisterRequest, db: Session = Depends(get_db)):
 @router.post("/login", response_model=TokenResponse)
 def login_user(req: UserLoginRequest, db: Session = Depends(get_db)):
     """Authenticates credentials and returns a JWT access and refresh token pair."""
-    user = db.query(User).filter(User.phone_number == req.phone_number).first()
-    if not user or not verify_password(req.password, user.hashed_password):
+    try:
+        phone = normalize_indian_phone(req.phone_number)
+    except ValueError:
+        phone = req.phone_number
+    user = db.query(User).filter(User.phone_number == phone).first()
+    if not user and phone != req.phone_number:
+        # Preserve exact matches for legacy password accounts.
+        user = db.query(User).filter(User.phone_number == req.phone_number).first()
+    if not user or not user.hashed_password or not verify_password(req.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect phone number or password",
@@ -393,9 +401,8 @@ async def request_otp(
     )
 
 
-@router.post("/verify-otp", response_model=TokenResponse)
-async def verify_otp(req: OTPVerifyRequest, db: Session = Depends(get_db)):
-    """Verifies the OTP hash, enforces attempt limits, and logs in or creates the farmer account."""
+async def _consume_otp(req: OTPVerifyRequest, db: Session) -> str:
+    """Consume a phone-bound code once across both sign-in and registration."""
     raw_phone = req.phone_number.strip()
     try:
         normalized_phone = normalize_indian_phone(raw_phone)
@@ -422,6 +429,7 @@ async def verify_otp(req: OTPVerifyRequest, db: Session = Depends(get_db)):
             OTPRecord.is_verified.is_(False),
         )
         .order_by(OTPRecord.created_at.desc())
+        .with_for_update()
         .first()
     )
     if not otp_entry:
@@ -492,6 +500,14 @@ async def verify_otp(req: OTPVerifyRequest, db: Session = Depends(get_db)):
     # OTP is verified
     otp_entry.is_verified = True
     db.commit()
+
+    return normalized_phone
+
+
+@router.post("/verify-otp", response_model=TokenResponse)
+async def verify_otp(req: OTPVerifyRequest, db: Session = Depends(get_db)):
+    """Verifies the OTP hash, enforces attempt limits, and logs in or creates the farmer account."""
+    normalized_phone = await _consume_otp(req, db)
 
     # Look up existing user
     user = db.query(User).filter(User.phone_number == normalized_phone).first()
