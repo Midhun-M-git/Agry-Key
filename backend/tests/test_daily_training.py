@@ -83,13 +83,17 @@ def test_worker_reports_partial_run_and_releases_lock(database, monkeypatch):
     monkeypatch.setattr(worker, "_matured", lambda: {"new_actuals": 0})
     monkeypatch.setattr(scheduler, "SessionLocal", lambda: Session(database.get_bind()))
 
+    resumes = []
+
     def ingest(db, district, resume):
+        resumes.append(resume)
         if district == "Thrissur":
             raise TimeoutError("private provider details")
         return SimpleNamespace(status="SUCCESS", records_inserted=1)
 
     monkeypatch.setattr(scheduler.market_ingestor, "ingest_paginated_from_data_gov", ingest)
     result = worker.run_training_cycle()
+    assert resumes == [True, True]
     assert result["status"] == "PARTIAL" and result["market"][1]["inserted"] == 1
     assert "private provider details" not in str(result)
     assert not worker._lock.locked()

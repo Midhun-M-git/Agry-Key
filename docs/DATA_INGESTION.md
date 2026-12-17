@@ -50,3 +50,11 @@ Before Phase 1:
 - IQR / MAD outlier flagging without deletion.
 - Open-Meteo historical weather ingestion and invalid measurement validation.
 
+## 6. M6.7 Operational Verification
+
+- Scheduled market ingestion uses the persisted `IngestionCheckpoint` when a previous paginated run was interrupted. A completed checkpoint starts a fresh snapshot; an interrupted checkpoint resumes at its saved offset. The independent data.gov.in client retry policy handles transient HTTP failures with bounded backoff.
+- `DataIngestionScheduler.run_full_cycle()` returns `COMPLETED` only when no step reports `FAILED` or `PARTIAL`. Otherwise it returns `PARTIAL` and names the affected top-level jobs in `failed_steps`. Optional unconfigured inputs may report `SKIPPED` without making the cycle appear failed.
+- The stale-market job transitions `LIVE` observations older than `MARKET_STALE_HOURS` (default 48) to `STALE` and clears `is_live`; rows with recent fetch timestamps remain live.
+- `GET /api/v1/data-quality/status` reports `record_counts_by_quality` and `live_records` for each dataset in addition to total/validated/flagged/rejected counts, missing-field percentages, provenance, and earliest/latest observation dates. Ingestion error text is redacted before it is returned.
+- For an operational acceptance run, retain the cycle JSON, run IDs, checkpoint offsets/status, and staging/Supabase table counts and date ranges. Compare duplicate and missing-value rates against the imported source. Unit tests and seeded fixtures do not establish that production sources or Supabase contain the required real records.
+
