@@ -199,6 +199,7 @@ def test_public_registration_cannot_register_admin():
     payload = {
         "phone_number": "+919444444444",
         "password": "StrongPassword123",
+        "otp": "123456",
         "full_name": "Intruding Admin Attempt",
         "role": "ADMIN",
     }
@@ -484,3 +485,28 @@ def test_hmac_otp_hash_verification_and_phone_separation():
     legacy_digest = hashlib.sha256(f"+919876543210:519283:{secret}".encode("utf-8")).hexdigest()
     assert legacy_digest != digest
     assert verify_otp_hash("+919876543210", "519283", secret, legacy_digest) is False
+
+
+def test_password_registration_requires_fresh_phone_proof(monkeypatch):
+    monkeypatch.setattr("app.routers.auth.generate_otp_code", lambda: "412016")
+    phone = "9885512390"
+    payload = {"phone_number": phone, "password": "TestPass123", "role": "BUYER"}
+    register = "/api/v1/auth/register"
+    assert client.post(register, json=payload).status_code == 422
+    payload["otp"] = "412016"
+    assert client.post(register, json=payload).status_code == 400
+    assert client.post("/api/v1/auth/request-otp", json={"phone_number": phone}).status_code == 200
+    for override in [{"phone_number": "9885512391"}, {"otp": "000001"}]:
+        result = client.post(register, json={**payload, **override})
+        assert result.status_code == 400
+        assert "access_token" not in result.json()
+    with SessionLocal() as db:
+        assert not db.query(User).filter(User.phone_number.in_(["+919885512390", "+919885512391"])).first()
+
+    result = client.post(register, json=payload)
+    assert result.status_code == 201
+    assert result.json()["access_token"] and result.json()["refresh_token"]
+    assert result.json()["role"] == "BUYER"
+    assert result.json()["phone_number"] == "+919885512390"
+    assert client.post("/api/v1/auth/verify-otp", json=payload).status_code == 400
+    assert client.post("/api/v1/auth/login", json=payload).status_code == 200

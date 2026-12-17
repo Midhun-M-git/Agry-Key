@@ -11,7 +11,7 @@ class RegisterScreen extends ConsumerStatefulWidget {
   const RegisterScreen({super.key});
 
   @override
-  _RegisterScreenState createState() =>
+  ConsumerState<RegisterScreen> createState() =>
       _RegisterScreenState();
 }
 
@@ -28,6 +28,33 @@ class _RegisterScreenState
       TextEditingController();
 
   bool _isLoading = false;
+  final otpController = TextEditingController();
+  String? _sentTo;
+
+  String get _phone {
+    final value = ref.read(authProvider).phoneNumber;
+    return value.isNotEmpty ? value : AppState.phoneNumber;
+  }
+
+  Future<void> _sendOtp() async {
+    final phone = _phone;
+    if (phone.isEmpty) {
+      showMessage("Phone number is missing. Please restart registration.");
+      return;
+    }
+    setState(() => _isLoading = true);
+    final result = await ApiService.sendOtp(phone);
+    if (!mounted) return;
+    final sent = result["success"] == true;
+    setState(() {
+      _isLoading = false;
+      if (sent) {
+        _sentTo = phone;
+        otpController.clear();
+      }
+    });
+    showMessage(result["message"].toString(), isError: !sent);
+  }
 
   void showMessage(String message, {bool isError = true}) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -77,12 +104,11 @@ class _RegisterScreenState
       return;
     }
 
-    final phone = ref.read(authProvider).phoneNumber.isNotEmpty
-        ? ref.read(authProvider).phoneNumber
-        : AppState.phoneNumber;
-
-    if (phone.isEmpty) {
-      showMessage("Phone number is missing. Please restart registration.");
+    final phone = _phone;
+    final otp = otpController.text.trim();
+    if (_sentTo != phone || !RegExp(r'^[0-9]{6}$').hasMatch(otp)) {
+      showMessage(L10n.get("Enter the six-digit OTP", "ആറക്ക OTP നൽകുക",
+          "छह अंकों का OTP दर्ज करें", "ஆறு இலக்க OTP ஐ உள்ளிடவும்"));
       return;
     }
 
@@ -101,6 +127,7 @@ class _RegisterScreenState
 
     final result = await ApiService.register(
       phoneNumber: phone,
+      otp: otp,
       password: passwordController.text,
       fullName: name,
       role: role,
@@ -123,6 +150,7 @@ class _RegisterScreenState
         phoneNumber: phone,
       );
 
+      if (!mounted) return;
       final accessToken = result["access_token"] as String?;
       final refreshToken = result["refresh_token"] as String?;
       if (accessToken != null && refreshToken != null) {
@@ -130,6 +158,7 @@ class _RegisterScreenState
           accessToken: accessToken,
           refreshToken: refreshToken,
         );
+        if (!mounted) return;
         ref.read(authProvider.notifier).setTokens(
           accessToken: accessToken,
           refreshToken: refreshToken,
@@ -168,6 +197,7 @@ class _RegisterScreenState
 
   @override
   void dispose() {
+    otpController.dispose();
     nameController.dispose();
     passwordController.dispose();
     confirmPasswordController.dispose();
@@ -312,13 +342,28 @@ class _RegisterScreenState
               ),
             ),
 
+            OutlinedButton(
+              onPressed: _isLoading ? null : _sendOtp,
+              child: Text(_sentTo == null
+                  ? L10n.get("Send OTP", "OTP അയയ്ക്കുക", "OTP भेजें", "OTP அனுப்பவும்")
+                  : L10n.get("Resend OTP", "OTP വീണ്ടും അയയ്ക്കുക", "OTP फिर भेजें", "OTP மீண்டும் அனுப்பவும்")),
+            ),
+            if (_sentTo != null)
+              TextField(
+                controller: otpController,
+                keyboardType: TextInputType.number,
+                autofillHints: const [AutofillHints.oneTimeCode],
+                maxLength: 6,
+                decoration: InputDecoration(labelText: "OTP • $_sentTo"),
+              ),
+
             const SizedBox(height: 30),
 
             SizedBox(
               width: double.infinity,
               height: 55,
               child: ElevatedButton(
-                onPressed: _isLoading ? null : registerUser,
+                onPressed: _isLoading || _sentTo == null ? null : registerUser,
                 style:
                     ElevatedButton.styleFrom(
                   backgroundColor:

@@ -19,7 +19,8 @@ class OTPResponse(BaseModel):
 
 class UserRegisterRequest(BaseModel):
     phone_number: str = Field(..., description="Mobile number with country code")
-    password: Optional[str] = Field(default=None, description="Optional user password")
+    otp: str = Field(pattern=r"^[0-9]{6}$", description="Code from /auth/request-otp")
+    password: str = Field(min_length=6)
     full_name: Optional[str] = None
     role: UserRole = UserRole.FARMER
     preferred_language: str = "ta"
