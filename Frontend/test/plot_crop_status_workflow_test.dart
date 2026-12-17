@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show DebugPrintCallback, debugPrint;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -183,8 +184,21 @@ Widget _wrapApp(Widget home, DecisionService service) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  final DebugPrintCallback originalDebugPrint = debugPrint;
 
   setUp(() {
+    debugPrint = (String? message, {int? wrapWidth}) {
+      // These are expected fallback messages from mocked, offline dashboard tests.
+      const benignMockPrefixes = [
+        'Farm weather unavailable:',
+        '[Dashboard] Farm estimate load failed:',
+      ];
+      if (message != null &&
+          benignMockPrefixes.any((prefix) => message.startsWith(prefix))) {
+        return;
+      }
+      originalDebugPrint(message, wrapWidth: wrapWidth);
+    };
     VisibilityDetectorController.instance.updateInterval = Duration.zero;
     ApiService.clientOverride =
         MockClient((_) async => http.Response('{}', 200));
@@ -202,6 +216,7 @@ void main() {
   });
 
   tearDown(() {
+    debugPrint = originalDebugPrint;
     ApiService.clientOverride = null;
     VisibilityDetectorController.instance.updateInterval =
         const Duration(milliseconds: 500);

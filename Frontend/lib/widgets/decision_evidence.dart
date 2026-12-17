@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../utils/date_time_utils.dart';
 
 /// Keep evidence attached to its crop, including when the dashboard is offline.
 class DecisionEvidence extends StatelessWidget {
@@ -19,7 +20,7 @@ class DecisionEvidence extends StatelessWidget {
     String readable(Object? value) => value.toString().replaceAll('_', ' ');
     String time(Object value) {
       final raw = value.toString();
-      final stamp = DateTime.tryParse(raw);
+      final stamp = tryParseTimestamp(value);
       if (stamp == null || !raw.contains('T')) return raw;
       return stamp.toLocal().toString().substring(0, 16);
     }
