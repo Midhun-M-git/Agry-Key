@@ -68,7 +68,78 @@ jobs:
 
       - name: Run Flutter Widget & Unit Tests
         working-directory: Frontend
-        run: flutter test
+        run: |
+          set +e
+          flutter test --reporter json > "$RUNNER_TEMP/flutter-test-results.jsonl" 2>&1
+          test_status=$?
+          python3 - "$RUNNER_TEMP/flutter-test-results.jsonl" "$test_status" <<'PY'
+          import json
+          import sys
+
+          report_path, status_text = sys.argv[1:]
+          test_status = int(status_text)
+          suites = {}
+          tests = {}
+          failures = {}
+          completed = {}
+
+          with open(report_path, encoding="utf-8") as report:
+              for line in report:
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      continue
+
+                  event_type = event.get("type")
+                  if event_type == "suite":
+                      suite = event.get("suite", {})
+                      suites[suite.get("id")] = suite.get("path", "unknown suite")
+                  elif event_type == "testStart":
+                      test = event.get("test", {})
+                      tests[test.get("id")] = test
+                  elif event_type in ("error", "print"):
+                      test_id = event.get("testID")
+                      failures.setdefault(test_id, []).append(
+                          json.dumps(event, ensure_ascii=False)
+                      )
+                  elif event_type == "testDone":
+                      test_id = event.get("testID")
+                      completed[test_id] = event
+
+          failed_ids = [test_id for test_id, result in completed.items()
+                        if result.get("result") != "success"
+                        and not result.get("skipped", False)]
+          if failed_ids:
+              for test_id in failed_ids:
+                  test = tests.get(test_id, {})
+                  suite_path = suites.get(test.get("suiteID"), "unknown suite")
+                  file_path = suite_path.replace(chr(92), "/")
+                  if "/Frontend/" in file_path:
+                      file_path = "Frontend/" + file_path.rsplit("/Frontend/", 1)[1]
+                  elif file_path.startswith("test/"):
+                      file_path = "Frontend/" + file_path
+                  elif not file_path.startswith("Frontend/"):
+                      file_path = "Frontend/test/unknown_test.dart"
+                  line = test.get("line") or 1
+                  name = test.get("name", f"test id {test_id}")
+                  detail = "\n".join(failures.get(test_id, ["test reported failure"]))
+                  detail = str(detail).replace("\r", " ").replace("\n", " ")[:2500]
+                  message = f"{suite_path}: {name} — {detail}"
+                  message = (message.replace("%", "%25")
+                                     .replace("\r", "%0D")
+                                     .replace("\n", "%0A"))
+                  print(f"::error file={file_path},line={line},title=Flutter test failure::{message}")
+          elif test_status != 0:
+              print("::error title=Flutter test runner failure::No failed test events were emitted; inspect the Flutter runner output.")
+              with open(report_path, encoding="utf-8") as report:
+                  for line in report.readlines()[-40:]:
+                      print(line.rstrip()[:1000])
+          else:
+              passed = sum(result.get("result") == "success" for result in completed.values())
+              print(f"Flutter widget and unit tests passed: {passed} tests.")
+
+          sys.exit(test_status)
+          PY
 
       - name: Build debug validation APK for pull requests
         if: github.event_name == 'pull_request'

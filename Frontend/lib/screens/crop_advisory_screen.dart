@@ -1,4 +1,6 @@
 import '../widgets/decision_evidence.dart';
+import '../utils/date_time_utils.dart';
+import '../utils/decision_evidence_utils.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -593,7 +595,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
   }
 
   String _formatReadableTimestamp(String raw) {
-    final parsed = DateTime.tryParse(raw);
+    final parsed = tryParseTimestamp(raw);
     if (parsed == null) return raw;
     final local = parsed.toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
@@ -912,9 +914,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             for (final raw in alts.take(3))
               Builder(builder: (_) {
                 final item = raw as Map<String, dynamic>;
-                final verified = item['forecast_verified'] == true &&
-                    item['expected_net_profit_inr'] is num &&
-                    (item['total_cultivation_cost_inr'] as num? ?? 0) > 0;
+                final verified = isVerifiedFinancialScenario(item);
                 final diff = verified ? item['profit_difference_vs_original_inr'] : null;
                 final risks = (item['main_risks'] as List<dynamic>?) ?? const [];
                 final suitability = '${item['suitability_status'] ?? 'UNKNOWN'}';

@@ -1,4 +1,6 @@
 import '../widgets/decision_evidence.dart';
+import '../utils/date_time_utils.dart';
+import '../utils/decision_evidence_utils.dart';
 import '../services/planting_cycle.dart';
 import '../widgets/planting_picker.dart';
 import 'ai_assistant_screen.dart';
@@ -153,8 +155,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final plot = MeasuredPlot(
           location: loc, areaAcres: area, lat: snap['lat'], lng: snap['lng']);
       final result = snap['result'] as Map<String, dynamic>;
-      final saved = DateTime.parse(snap['time']);
-      final kb = DateTime.now().difference(saved).inHours < 24
+      final saved = tryParseTimestamp(snap['time']);
+      final savedAge = saved == null ? null : DateTime.now().difference(saved);
+      final kb = savedAge != null &&
+              !savedAge.isNegative &&
+              savedAge < const Duration(hours: 24)
           ? _knowledgeBaseFromAutoRecommendation(result,
               areaAcres: area, location: loc, district: district)
           : null;
@@ -170,7 +175,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _homeKnowledgeBase = kb;
         _restorePlanting(
             key, snap['reported'] as String?, snap['cropSowed'] as bool?);
-        _savedAt = saved.toLocal().toString().substring(0, 16);
+        _savedAt = saved == null
+            ? null
+            : saved.toLocal().toString().substring(0, 16);
         AppState.activeFarm = LocationState(
             district: district,
             state: loc.state,
@@ -548,7 +555,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (alternatives is List)
         'byCrop': {
           for (final item in alternatives.whereType<Map>())
-            if (item['forecast_verified'] == true && item['crop_id'] != null)
+            if (isVerifiedFinancialScenario(item) && item['crop_id'] != null)
               item['crop_id']: item,
         },
     };
@@ -566,16 +573,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     for (final raw in (rawAlternatives is List ? rawAlternatives : const [])
         .whereType<Map>()) {
       final item = Map<String, dynamic>.from(raw);
-      final net = (item['expected_net_profit_inr'] as num?)?.round();
-      final cost = (item['total_cultivation_cost_inr'] as num?)?.round();
-      // The home card needs both reported values. Never fill missing money
-      // fields with a visual placeholder or a made-up cost.
-      if (net == null ||
-          cost == null ||
-          cost <= 0 ||
-          item['forecast_verified'] != true) {
-        continue;
-      }
+      if (!isVerifiedFinancialScenario(item)) continue;
+      final net = (item['expected_net_profit_inr'] as num).round();
+      final cost = (item['total_cultivation_cost_inr'] as num).round();
       final pricePerTonne =
           (item['expected_price_inr_per_tonne'] as num?)?.toDouble();
       final cropName = (item['crop_name'] ?? '').toString();
