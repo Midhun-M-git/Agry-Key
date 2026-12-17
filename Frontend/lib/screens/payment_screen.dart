@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/payment_service.dart';
+import '../services/razorpay_checkout.dart';
 import '../utils/localization.dart';
 import 'invoice_screen.dart';
 import 'order_tracking_screen.dart';
@@ -11,6 +12,8 @@ class PaymentScreen extends StatefulWidget {
   final double? quantity;
   final String? unit;
   final String? deliveryAddress;
+  final PaymentService? paymentService;
+  final RazorpayCheckout? razorpayCheckout;
 
   const PaymentScreen({
     super.key,
@@ -20,6 +23,8 @@ class PaymentScreen extends StatefulWidget {
     this.quantity,
     this.unit,
     this.deliveryAddress,
+    this.paymentService,
+    this.razorpayCheckout,
   });
 
   @override
@@ -27,13 +32,18 @@ class PaymentScreen extends StatefulWidget {
 }
 
 class _PaymentScreenState extends State<PaymentScreen> {
-  static const bool kEnableOnlinePayment = false;
-  final PaymentService _paymentService = const PaymentService();
+  late final PaymentService _paymentService;
+  late final RazorpayCheckout _razorpayCheckout;
 
   String selectedPayment = "COD";
   bool _isProcessing = false;
+  bool _isVerifyingPayment = false;
+  bool _paymentVerificationBlocked = false;
   String? _errorMessage;
+  String? _checkoutMessage;
   Map<String, dynamic>? _paymentSuccessData;
+  String? _activeRazorpayOrderId;
+  RazorpayPaymentResult? _pendingRazorpayPayment;
 
   late int _effectiveOrderId;
   late double _effectiveTotal;
@@ -46,6 +56,8 @@ class _PaymentScreenState extends State<PaymentScreen> {
   @override
   void initState() {
     super.initState();
+    _paymentService = widget.paymentService ?? const PaymentService();
+    _razorpayCheckout = widget.razorpayCheckout ?? RazorpayFlutterCheckout();
     _effectiveOrderId = widget.orderId ?? 0;
     _effectiveTotal = widget.totalAmount ?? 0.0;
     _effectiveProduct = widget.productName ?? "Farm Produce";
@@ -53,16 +65,33 @@ class _PaymentScreenState extends State<PaymentScreen> {
     _effectiveUnit = widget.unit ?? "Kg";
   }
 
+  @override
+  void dispose() {
+    _razorpayCheckout.clear();
+    super.dispose();
+  }
+
   Future<void> _processPayment() async {
+    if (_isProcessing || _paymentSuccessData != null || _paymentVerificationBlocked) {
+      return;
+    }
+
+    // A successful Razorpay callback must be retried against the server rather
+    // than opening another checkout and risking a second charge.
+    if (_pendingRazorpayPayment != null) {
+      await _verifyPendingPayment();
+      return;
+    }
+
     setState(() {
       _isProcessing = true;
+      _isVerifyingPayment = false;
       _errorMessage = null;
-      _paymentSuccessData = null;
+      _checkoutMessage = null;
     });
 
     try {
       if (selectedPayment == "COD") {
-        // Cash on Delivery — authoritative backend confirmation
         final codResult = await _paymentService.confirmCodPayment(_effectiveOrderId);
         if (!mounted) return;
         setState(() {
@@ -77,47 +106,234 @@ class _PaymentScreenState extends State<PaymentScreen> {
         return;
       }
 
-      // Online payment — create real Razorpay order on backend
-      final gatewayOrder = await _paymentService.createPaymentOrder(_effectiveOrderId);
-      final razorpayOrderId = gatewayOrder["razorpay_order_id"] as String? ?? '';
-      final razorpayKeyId = gatewayOrder["razorpay_key_id"] as String? ?? '';
+      if (_effectiveOrderId <= 0) {
+        throw Exception(
+          "This order could not be verified. Please return to your order and try again.",
+        );
+      }
 
-      if (razorpayOrderId.isEmpty || razorpayKeyId.isEmpty || razorpayKeyId.contains('placeholder')) {
-        // Razorpay not yet configured on the server
-        if (!mounted) return;
+      // The backend creates the gateway order from its authoritative order
+      // total and stores the associated payment record before checkout opens.
+      final gatewayOrder = await _paymentService.createPaymentOrder(_effectiveOrderId);
+      if (!mounted) return;
+
+      final responseOrderId = gatewayOrder["order_id"];
+      if (responseOrderId is! num || responseOrderId.toInt() != _effectiveOrderId) {
+        throw Exception("The payment session did not match this order. Please try again.");
+      }
+
+      final razorpayOrderId =
+          (gatewayOrder["razorpay_order_id"] as String? ?? "").trim();
+      final razorpayKeyId =
+          (gatewayOrder["razorpay_key_id"] as String? ?? "").trim();
+      if (razorpayOrderId.isEmpty ||
+          razorpayOrderId.startsWith("order_mock_") ||
+          razorpayKeyId.isEmpty ||
+          razorpayKeyId.toLowerCase().contains("placeholder")) {
         setState(() {
           _isProcessing = false;
           _errorMessage =
-              "Online payment gateway is not yet configured. Please use Cash on Delivery or contact support.";
+              "Online payment is not configured. Please use Cash on Delivery or contact support.";
         });
         return;
       }
 
-      // TODO: Launch Razorpay SDK here with razorpayOrderId and razorpayKeyId
-      // After user completes payment in SDK, call verifyPayment() with the real
-      // razorpay_payment_id and razorpay_signature returned by the SDK.
-      //
-      // Example after SDK callback:
-      //   final verification = await _paymentService.verifyPayment(
-      //     razorpayOrderId: razorpayOrderId,
-      //     razorpayPaymentId: sdkPaymentId,
-      //     razorpaySignature: sdkSignature,
-      //   );
+      final amount = (gatewayOrder["amount"] as num?)?.toDouble();
+      if (amount == null || !amount.isFinite || amount <= 0) {
+        throw Exception("The server returned an invalid payment amount.");
+      }
+      final amountInPaise = (amount * 100).round();
+      if (amountInPaise <= 0) {
+        throw Exception("The server returned an invalid payment amount.");
+      }
+      final currency =
+          (gatewayOrder["currency"] as String? ?? "INR").trim().toUpperCase();
+      if (currency.isEmpty) {
+        throw Exception("The server did not provide a payment currency.");
+      }
 
-      if (!mounted) return;
       setState(() {
-        _isProcessing = false;
-        _errorMessage =
-            "Razorpay SDK integration required. Add the razorpay_flutter package and complete payment flow.";
+        // Keep the displayed total aligned with the amount returned by the
+        // backend, which is also the amount used by the Razorpay order.
+        _effectiveTotal = amount;
       });
+      _activeRazorpayOrderId = razorpayOrderId;
+      _razorpayCheckout.open(
+        options: {
+          "key": razorpayKeyId,
+          "order_id": razorpayOrderId,
+          "amount": amountInPaise,
+          "currency": currency,
+          "name": "AgriKey",
+          "description": "$_effectiveProduct - Order #$_effectiveOrderId",
+          "theme": {"color": "#2E7D32"},
+        },
+        onSuccess: _handleRazorpaySuccess,
+        onFailure: _handleRazorpayFailure,
+        onExternalWallet: _handleExternalWallet,
+      );
     } catch (e) {
       if (!mounted) return;
+      _activeRazorpayOrderId = null;
       setState(() {
         _isProcessing = false;
-        _errorMessage = e.toString().replaceFirst("Exception: ", "");
+        _isVerifyingPayment = false;
+        _errorMessage = _exceptionMessage(e);
       });
     }
   }
+
+  Future<void> _handleRazorpaySuccess(RazorpayPaymentResult result) async {
+    if (!mounted ||
+        _pendingRazorpayPayment != null ||
+        _paymentSuccessData != null) {
+      return;
+    }
+
+    final expectedOrderId = _activeRazorpayOrderId;
+    if (expectedOrderId == null || expectedOrderId.isEmpty) {
+      setState(() {
+        _isProcessing = false;
+        _isVerifyingPayment = false;
+        _paymentVerificationBlocked = true;
+        _errorMessage =
+            "Razorpay reported a payment, but its order reference is unavailable. "
+            "Do not pay again; contact support.";
+      });
+      return;
+    }
+
+    final callbackOrderId = result.orderId?.trim();
+    _pendingRazorpayPayment = result;
+    if (callbackOrderId == null ||
+        callbackOrderId.isEmpty ||
+        callbackOrderId != expectedOrderId) {
+      setState(() {
+        _isProcessing = false;
+        _isVerifyingPayment = false;
+        _paymentVerificationBlocked = true;
+        _errorMessage =
+            "Razorpay returned an incomplete or different order reference. "
+            "Do not pay again; contact support.";
+      });
+      return;
+    }
+
+    await _verifyPendingPayment();
+  }
+
+  Future<void> _verifyPendingPayment() async {
+    final payment = _pendingRazorpayPayment;
+    final razorpayOrderId = _activeRazorpayOrderId;
+    final paymentId = payment?.paymentId?.trim();
+    final signature = payment?.signature?.trim();
+
+    if (payment == null ||
+        razorpayOrderId == null ||
+        razorpayOrderId.isEmpty ||
+        paymentId == null ||
+        paymentId.isEmpty ||
+        signature == null ||
+        signature.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _isProcessing = false;
+        _isVerifyingPayment = false;
+        _paymentVerificationBlocked = true;
+        _errorMessage =
+            "Razorpay reported a payment, but the verification details are incomplete. "
+            "Do not pay again; contact support.";
+      });
+      return;
+    }
+
+    setState(() {
+      _isProcessing = true;
+      _isVerifyingPayment = true;
+      _errorMessage = null;
+      _checkoutMessage = null;
+    });
+
+    try {
+      final verification = await _paymentService.verifyPayment(
+        razorpayOrderId: razorpayOrderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: signature,
+      );
+      if (!mounted) return;
+
+      final verifiedOrderId = verification["order_id"];
+      final isVerified =
+          (verification["status"] as String?)?.toUpperCase() == "SUCCESS" &&
+          (verification["order_status"] as String?)?.toUpperCase() ==
+              "CONFIRMED" &&
+          verifiedOrderId is num &&
+          verifiedOrderId.toInt() == _effectiveOrderId;
+      if (!isVerified) {
+        throw Exception("The server did not confirm payment for this order.");
+      }
+
+      setState(() {
+        _isProcessing = false;
+        _isVerifyingPayment = false;
+        _paymentSuccessData = {
+          "status": "CONFIRMED",
+          "method": "Razorpay",
+          "order_id": _effectiveOrderId,
+          "payment_id": paymentId,
+        };
+        _activeRazorpayOrderId = null;
+        _pendingRazorpayPayment = null;
+        _paymentVerificationBlocked = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final detail = _exceptionMessage(e);
+      const message =
+          "Razorpay reported a successful payment, but server confirmation is pending. "
+          "Do not pay again; retry verification or contact support.";
+      setState(() {
+        _isProcessing = false;
+        _isVerifyingPayment = false;
+        _errorMessage = detail.isEmpty ? message : "$message $detail";
+      });
+    }
+  }
+
+  void _handleRazorpayFailure(RazorpayPaymentFailure failure) {
+    if (!mounted ||
+        _pendingRazorpayPayment != null ||
+        _paymentSuccessData != null) {
+      return;
+    }
+
+    final detail = failure.message?.trim();
+    final detailText = detail == null || detail.isEmpty ? "" : " $detail";
+    setState(() {
+      _isProcessing = false;
+      _isVerifyingPayment = false;
+      _activeRazorpayOrderId = null;
+      _checkoutMessage = null;
+      _errorMessage = failure.isCancelled
+          ? "Payment was cancelled before confirmation. "
+              "You can try again or choose Cash on Delivery."
+          : "Razorpay could not complete the payment.$detailText "
+              "Please retry or choose Cash on Delivery.";
+    });
+  }
+
+  void _handleExternalWallet(String? walletName) {
+    if (!mounted || _pendingRazorpayPayment != null) return;
+    final wallet = walletName?.trim();
+    setState(() {
+      _checkoutMessage = wallet == null || wallet.isEmpty
+          ? "Complete payment in your external wallet, then return to Razorpay checkout."
+          : "Complete payment in $wallet, then return to Razorpay checkout.";
+    });
+  }
+
+  String _exceptionMessage(Object error) =>
+      error.toString().replaceFirst("Exception: ", "").trim();
 
   @override
   Widget build(BuildContext context) {
@@ -281,28 +497,14 @@ class _PaymentScreenState extends State<PaymentScreen> {
               ),
               const SizedBox(height: 10),
 
-              if (kEnableOnlinePayment) ...[
-                _paymentOptionTile(
-                  value: "RAZORPAY_UPI",
-                  title: "Razorpay UPI (Google Pay, PhonePe, Paytm)",
-                  subtitle: "Zero processing fee for direct farmer settlement",
-                  icon: Icons.qr_code,
-                ),
-
-                _paymentOptionTile(
-                  value: "RAZORPAY_CARD",
-                  title: "Debit / Credit Card (Visa, RuPay, MasterCard)",
-                  subtitle: "Secured with 256-bit SSL encryption",
-                  icon: Icons.credit_card,
-                ),
-
-                _paymentOptionTile(
-                  value: "RAZORPAY_NB",
-                  title: "Net Banking (SBI, Canara, Kerala Bank, etc.)",
-                  subtitle: "Direct bank-to-bank instant verification",
-                  icon: Icons.account_balance,
-                ),
-              ],
+              _paymentOptionTile(
+                value: "RAZORPAY",
+                title: "Razorpay Online Payment",
+                subtitle:
+                    "Choose UPI, card, net banking or an available "
+                    "wallet in secure checkout.",
+                icon: Icons.account_balance_wallet,
+              ),
 
               _paymentOptionTile(
                 value: "COD",
@@ -335,13 +537,39 @@ class _PaymentScreenState extends State<PaymentScreen> {
                 ),
               ],
 
+              if (_checkoutMessage != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.blue.shade200),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.info_outline, color: Colors.blue.shade800),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _checkoutMessage!,
+                          style: TextStyle(color: Colors.blue.shade900),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
               const SizedBox(height: 24),
 
               SizedBox(
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton.icon(
-                  onPressed: _isProcessing ? null : _processPayment,
+                  onPressed: _isProcessing || _paymentVerificationBlocked
+                      ? null
+                      : _processPayment,
                   icon: _isProcessing
                       ? const SizedBox(
                           width: 20,
@@ -354,10 +582,19 @@ class _PaymentScreenState extends State<PaymentScreen> {
                       : const Icon(Icons.lock),
                   label: Text(
                     _isProcessing
-                        ? "Confirming Order..."
-                        : selectedPayment == "COD"
-                            ? "Confirm Cash On Delivery (INR ${_effectiveTotal.toStringAsFixed(2)})"
-                            : "Pay INR ${_effectiveTotal.toStringAsFixed(2)}",
+                        ? _isVerifyingPayment
+                            ? "Verifying Payment..."
+                            : selectedPayment == "COD"
+                                ? "Confirming Order..."
+                                : "Opening Razorpay..."
+                        : _paymentVerificationBlocked
+                            ? "Contact Support for Payment Help"
+                            : _pendingRazorpayPayment != null
+                                ? "Retry Payment Verification"
+                                : selectedPayment == "COD"
+                                    ? "Confirm Cash On Delivery "
+                                        "(INR ${_effectiveTotal.toStringAsFixed(2)})"
+                                    : "Pay INR ${_effectiveTotal.toStringAsFixed(2)}",
                     style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   style: ElevatedButton.styleFrom(
@@ -471,11 +708,17 @@ class _PaymentScreenState extends State<PaymentScreen> {
         secondary: Icon(icon, color: Colors.green.shade800),
         title: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         subtitle: Text(subtitle, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-        onChanged: (val) {
-          setState(() {
-            selectedPayment = val!;
-          });
-        },
+        onChanged: _isProcessing ||
+                _pendingRazorpayPayment != null ||
+                _paymentVerificationBlocked ||
+                _paymentSuccessData != null
+            ? null
+            : (val) {
+                if (val == null) return;
+                setState(() {
+                  selectedPayment = val;
+                });
+              },
       ),
     );
   }
