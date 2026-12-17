@@ -59,4 +59,44 @@ void main() {
       expect(isVerifiedFinancialScenario('verified'), isFalse);
     });
   });
+
+  group('seasonalCropIdeasFromResponse', () {
+    test('parses non-financial candidates as a separate response type', () {
+      final ideas = seasonalCropIdeasFromResponse({
+        'seasonal_crop_ideas': [
+          {
+            'crop_id': 'paddy',
+            'crop_name': 'Paddy',
+            'suitability_status': 'CONDITIONAL',
+            'unverified_inputs': ['soil_ph'],
+            'profit_estimate_status': 'NOT_ESTIMATED',
+          },
+          {
+            'crop_id': 'banana',
+            'crop_name': 'Banana',
+            'profit_estimate_status': 'ESTIMATED',
+            'expected_net_profit_inr': 9000,
+          },
+        ],
+      });
+
+      expect(ideas, hasLength(1));
+      expect(ideas.single['crop_id'], 'paddy');
+      expect(ideas.single['profit_estimate_status'], 'NOT_ESTIMATED');
+      expect(ideas.single.containsKey('expected_net_profit_inr'), isFalse);
+    });
+
+    test('supports older telemetry responses without profit fields', () {
+      final ideas = seasonalCropIdeasFromResponse({
+        'data_collection_status': {
+          'telemetry': {'seasonal_candidates': ['paddy']},
+        },
+      });
+
+      expect(ideas, hasLength(1));
+      expect(ideas.single['crop_id'], 'paddy');
+      expect(ideas.single['profit_estimate_status'], 'NOT_ESTIMATED');
+      expect(ideas.single.containsKey('expected_net_profit_inr'), isFalse);
+    });
+  });
 }

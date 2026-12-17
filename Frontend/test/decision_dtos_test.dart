@@ -113,6 +113,40 @@ void main() {
     });
   });
 
+  test('serializes farmer costs and omits amount only for an explicit not-applicable item', () {
+    final request = DecisionPlanRequest(
+      state: 'Kerala',
+      district: 'Palakkad',
+      farmArea: 2.0,
+      farmerCostsByCrop: {
+        'paddy': const [
+          FarmerCostItemInput(
+            category: 'land_preparation',
+            amount: 1250.0,
+            unit: 'INR/acre',
+          ),
+          FarmerCostItemInput(
+            category: 'packaging',
+            notApplicable: true,
+          ),
+        ],
+      },
+    );
+
+    final costs = (request.toJson()['farmer_costs_by_crop'] as Map<String, dynamic>)['paddy'] as List<dynamic>;
+    expect(costs[0], {
+      'category': 'land_preparation',
+      'amount': 1250.0,
+      'unit': 'INR/acre',
+    });
+    expect(costs[1], {
+      'category': 'packaging',
+      'unit': 'INR/acre',
+      'not_applicable': true,
+    });
+    expect((costs[1] as Map<String, dynamic>).containsKey('amount'), isFalse);
+  });
+
   group('DecisionPlanResponse parsing', () {
     test('preserves null financials and separates MCDA score from M4 objective_value_inr', () {
       final resp = DecisionPlanResponse.fromJson({

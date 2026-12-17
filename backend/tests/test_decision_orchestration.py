@@ -22,6 +22,7 @@ from app.intelligence.decision.models import (
 from app.intelligence.decision.ranking_models import MCDA_ALGORITHM_VERSION
 from app.schemas.decision import (
     DECISION_API_SCHEMA_VERSION,
+    AutoDecisionRequest,
     BudgetPlanInput,
     ClimateObservationInput,
     ClimatePlanInput,
@@ -265,6 +266,73 @@ def test_unsupported_cost_and_price_units_rejected_before_engine_execution():
         )
     mock_ranking.rank_crops.assert_not_called()
     mock_alloc.allocate_land.assert_not_called()
+
+
+def test_farmer_cost_not_applicable_validation_requires_explicit_consistent_marker():
+    with pytest.raises(ValidationError, match="An applicable farmer cost requires an amount"):
+        FarmerCostItemPlanInput(category="packaging")
+
+    marked = FarmerCostItemPlanInput(category="packaging", not_applicable=True)
+    assert marked.amount is None
+    assert marked.not_applicable is True
+
+    legacy_marker = FarmerCostItemPlanInput(category="packaging", applicable=False)
+    assert legacy_marker.amount is None
+    assert legacy_marker.applicable is False
+
+    confirmed_zero = FarmerCostItemPlanInput(category="packaging", amount=0.0)
+    assert confirmed_zero.amount == 0.0
+    assert confirmed_zero.not_applicable is False
+
+    with pytest.raises(ValidationError, match="must omit amount"):
+        FarmerCostItemPlanInput(category="packaging", amount=0.0, not_applicable=True)
+    with pytest.raises(ValidationError, match="must omit amount"):
+        FarmerCostItemPlanInput(category="packaging", amount=10.0, applicable=False)
+    with pytest.raises(ValidationError, match="conflicts"):
+        FarmerCostItemPlanInput(category="packaging", not_applicable=True, applicable=True)
+
+
+def test_auto_decision_cost_inputs_validate_crop_keys_before_planning():
+    request = AutoDecisionRequest(
+        farmer_costs_by_crop={
+            "paddy": [{"category": "packaging", "not_applicable": True}],
+        }
+    )
+    assert request.farmer_costs_by_crop["paddy"][0].amount is None
+
+    with pytest.raises(ValidationError, match="Unsupported crop.*farmer_costs_by_crop"):
+        AutoDecisionRequest(
+            farmer_costs_by_crop={
+                "cotton": [{"category": "packaging", "not_applicable": True}],
+            }
+        )
+    with pytest.raises(ValidationError, match="Duplicate canonical crop entry in farmer_costs_by_crop"):
+        AutoDecisionRequest(
+            farmer_costs_by_crop={
+                "paddy": [{"category": "packaging", "not_applicable": True}],
+                "rice": [{"category": "transportation", "not_applicable": True}],
+            }
+        )
+
+
+def test_not_applicable_cost_marker_survives_decision_orchestration_mapping():
+    request = DecisionPlanRequest(
+        **_valid_base_payload(
+            farmer_costs_by_crop={
+                "paddy": [{"category": "packaging", "not_applicable": True}],
+                "banana": [{"category": "transportation", "applicable": False}],
+            }
+        )
+    )
+    orchestration = DecisionOrchestrationService()
+    _, farmer_costs, _ = orchestration._normalize_crop_inputs(request)
+
+    assert farmer_costs["Paddy"][0]["amount"] is None
+    assert farmer_costs["Paddy"][0]["not_applicable"] is True
+    assert farmer_costs["Paddy"][0]["applicable"] is None
+    assert farmer_costs["Banana"][0]["amount"] is None
+    assert farmer_costs["Banana"][0]["not_applicable"] is False
+    assert farmer_costs["Banana"][0]["applicable"] is False
 
 
 def test_duplicate_canonical_crop_aliases_rejected():

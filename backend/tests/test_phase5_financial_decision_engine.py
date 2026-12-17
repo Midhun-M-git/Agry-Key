@@ -4,7 +4,7 @@ All market, cost, soil, and forecast rows used here are explicitly labeled synth
 inside the disposable hermetic SQLite database (conftest.py), distinct from live field validation.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import uuid
 import pytest
@@ -15,6 +15,7 @@ from app.main import app
 from app.models.economics import CultivationCostRecord, MarketPriceTrend
 from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
 from app.services.cultivation_cost_service import COST_CATEGORIES
+from app.services.forecast_evaluation import ACTUAL_EVALUATION_VERSION, evaluate_matured
 from app.services.financial_decision_service import (
     convert_tonnes_to_price_unit,
     financial_decision_service,
@@ -420,8 +421,167 @@ def test_crop_comparison_ranking_and_api_validation():
         db.close()
 
 
+def test_monthly_forecast_evaluation_aggregates_target_period_after_close():
+    db = SessionLocal()
+    try:
+        today = date.today()
+        current_month_start = date(today.year, today.month, 1)
+        target_end = current_month_start - timedelta(days=1)
+        target_start = date(target_end.year, target_end.month, 1)
+        origin = target_start - timedelta(days=30)
+        uid = uuid.uuid4().hex[:8]
+        district = f"MonthlyForecast-{uid}"
+
+        model = ForecastModelVersion(
+            model_name="seasonal_naive",
+            model_version=f"monthly-eval-{uid}",
+            commodity_name="Banana",
+            district=district,
+            market_name="ALL",
+            price_unit="quintal",
+            frequency="monthly",
+            horizon=1,
+            matured_forecasts=7,
+            observed_mae=999.0,
+            passed_validation_gate=True,
+            deployment_status="CANDIDATE",
+        )
+        db.add(model)
+        db.flush()
+        forecast = PriceForecastHistory(
+            model_version_id=model.id,
+            commodity_name="Banana",
+            district=district,
+            market_name="ALL",
+            price_unit="quintal",
+            frequency="monthly",
+            horizon=1,
+            origin_date=origin,
+            target_date=target_start,
+            expected_price=Decimal("200.00"),
+            actual_price=Decimal("100.00"),
+            actual_evaluation_version="legacy_unverified",
+            status="EVALUATED",
+            created_at=datetime(origin.year, origin.month, origin.day, 12, tzinfo=timezone.utc),
+        )
+        db.add(forecast)
+        repeated_forecast = PriceForecastHistory(
+            model_version_id=model.id,
+            commodity_name="Banana",
+            district=district,
+            market_name="ALL",
+            price_unit="quintal",
+            frequency="monthly",
+            horizon=1,
+            origin_date=origin,
+            target_date=target_start,
+            expected_price=Decimal("200.00"),
+            status="AVAILABLE",
+            created_at=forecast.created_at,
+        )
+        db.add(repeated_forecast)
+        # A retrospective forecast for the same target must not replace the genuine pre-target run.
+        retrospective_forecast = PriceForecastHistory(
+            model_version_id=model.id,
+            commodity_name="Banana",
+            district=district,
+            market_name="ALL",
+            price_unit="quintal",
+            frequency="monthly",
+            horizon=1,
+            origin_date=origin,
+            target_date=target_start,
+            expected_price=Decimal("999.00"),
+            status="AVAILABLE",
+            created_at=datetime.now(timezone.utc),
+        )
+        db.add(retrospective_forecast)
+        uid_rows = uuid.uuid4().hex[:8]
+        for idx, (observed_on, price, arrivals) in enumerate([
+            (target_start + timedelta(days=4), 100.0, 1.0),
+            (target_start + timedelta(days=10), 300.0, 3.0),
+            (target_end + timedelta(days=1), 999.0, 100.0),
+        ]):
+            db.add(MarketPriceTrend(
+                commodity_name="Banana",
+                sector="CROP",
+                state="Kerala",
+                district=district,
+                mandi_name=f"Market-{idx}",
+                variety="FixtureVar",
+                grade="FAQ",
+                arrival_date=observed_on,
+                observation_date=observed_on,
+                arrival_quantity=arrivals,
+                modal_price=Decimal(str(price)),
+                min_price=Decimal(str(max(1.0, price - 10.0))),
+                max_price=Decimal(str(price + 10.0)),
+                price_unit="quintal",
+                official_source="AGMARKNET Test Fixture",
+                source_id=f"fixture:{uid_rows}",
+                data_quality="HISTORICAL",
+                validation_status="VALID",
+                is_live=False,
+                dedupe_key=f"monthly-eval-{uid_rows}-{idx}",
+            ))
+        db.commit()
+
+        history_response = client.get(
+            "/api/v1/models/predictions", params={"district": district}
+        )
+        assert history_response.status_code == 200
+        legacy_history = next(
+            row for row in history_response.json()["predictions"]
+            if row["id"] == forecast.id
+        )
+        assert legacy_history["actual_price"] is None
+        assert legacy_history["actual_price_status"] == "LEGACY_UNVERIFIED"
+        retrospective_history = next(
+            row for row in history_response.json()["predictions"]
+            if row["id"] == retrospective_forecast.id
+        )
+        assert retrospective_history["actual_price"] is None
+        assert retrospective_history["actual_price_status"] == "PENDING"
+
+        before_period_close = reconcile_and_evaluate_forecasts(
+            db,
+            commodity="Banana",
+            district=district,
+            as_of_date=target_start + timedelta(days=10),
+        )
+        assert before_period_close["sample_count"] == 0
+
+        reconciled = reconcile_and_evaluate_forecasts(
+            db,
+            commodity="Banana",
+            district=district,
+            as_of_date=target_end,
+        )
+        assert reconciled["sample_count"] == 1
+        assert reconciled["records"][0]["actual_observed_price"] == 250.0
+        assert reconciled["records"][0]["actual_observed_price"] != 999.0
+
+        matured = evaluate_matured(db)
+        assert matured["new_actuals"] == 1
+        assert forecast.status == "EVALUATED"
+        assert float(forecast.actual_price) == 250.0
+        assert forecast.actual_evaluation_version == ACTUAL_EVALUATION_VERSION
+        assert float(repeated_forecast.actual_price) == 250.0
+        assert repeated_forecast.actual_evaluation_version == ACTUAL_EVALUATION_VERSION
+        refreshed_history = client.get(
+            "/api/v1/models/predictions", params={"district": district}
+        ).json()["predictions"]
+        verified_row = next(row for row in refreshed_history if row["id"] == forecast.id)
+        assert verified_row["actual_price"] == 250.0
+        assert verified_row["actual_price_status"] == "VERIFIED"
+        assert model.matured_forecasts == 1
+        assert model.observed_mae == 50.0
+    finally:
+        db.close()
+
+
 def test_forecast_evaluation_prevents_future_leakage_and_enforces_min_samples():
-    """17. Ensures rolling forecast evaluation enforces origin < target <= cutoff and sample threshold."""
+    """17. Enforces pre-target issuance, closed target periods, deduplication, and sample threshold."""
     db = SessionLocal()
     try:
         uid = uuid.uuid4().hex[:6]
@@ -443,9 +603,8 @@ def test_forecast_evaluation_prevents_future_leakage_and_enforces_min_samples():
         db.add(mv)
         db.flush()
 
-        # Seed 4 actual weekly prices + 4 forecast history records:
-        # Forecast 4 has target_date > cutoff (2026-11-05 > 2026-10-25) -> MUST NOT leak into evaluation!
-        # Seed 1 anomalous record with origin_date >= target_date -> MUST be ignored as lookahead leak!
+        # Seed actual weekly prices plus repeated, lookahead, and future forecast records.
+        # The repeated request shares one target period and must count as one sample.
         _seed_market_rows(
             db,
             commodity="Banana",
@@ -467,6 +626,16 @@ def test_forecast_evaluation_prevents_future_leakage_and_enforces_min_samples():
                 origin_date=base_d, target_date=base_d + timedelta(days=7),
                 expected_price=Decimal("2900.00"), lower_prediction_bound=Decimal("2700.00"), upper_prediction_bound=Decimal("3100.00"),
                 status="AVAILABLE",
+                created_at=datetime(2026, 10, 2, 9, tzinfo=timezone.utc),
+            ),
+            # Repeated API request for the same target must not inflate sample count.
+            PriceForecastHistory(
+                model_version_id=mv.id, commodity_name="Banana", district=dist, market_name="ALL",
+                price_unit="quintal", frequency="weekly", horizon=1,
+                origin_date=base_d, target_date=base_d + timedelta(days=7),
+                expected_price=Decimal("2900.00"), lower_prediction_bound=Decimal("2700.00"), upper_prediction_bound=Decimal("3100.00"),
+                status="AVAILABLE",
+                created_at=datetime(2026, 10, 3, 9, tzinfo=timezone.utc),
             ),
             PriceForecastHistory(
                 model_version_id=mv.id, commodity_name="Banana", district=dist, market_name="ALL",
@@ -474,6 +643,7 @@ def test_forecast_evaluation_prevents_future_leakage_and_enforces_min_samples():
                 origin_date=base_d + timedelta(days=7), target_date=base_d + timedelta(days=14),
                 expected_price=Decimal("3100.00"), lower_prediction_bound=Decimal("2900.00"), upper_prediction_bound=Decimal("3300.00"),
                 status="AVAILABLE",
+                created_at=datetime(2026, 10, 9, 9, tzinfo=timezone.utc),
             ),
             PriceForecastHistory(
                 model_version_id=mv.id, commodity_name="Banana", district=dist, market_name="ALL",
@@ -481,6 +651,7 @@ def test_forecast_evaluation_prevents_future_leakage_and_enforces_min_samples():
                 origin_date=base_d + timedelta(days=14), target_date=base_d + timedelta(days=21),
                 expected_price=Decimal("3200.00"), lower_prediction_bound=Decimal("3000.00"), upper_prediction_bound=Decimal("3400.00"),
                 status="AVAILABLE",
+                created_at=datetime(2026, 10, 16, 9, tzinfo=timezone.utc),
             ),
             # Lookahead leak row (origin == target) -> must be excluded!
             PriceForecastHistory(
@@ -489,14 +660,16 @@ def test_forecast_evaluation_prevents_future_leakage_and_enforces_min_samples():
                 origin_date=base_d + timedelta(days=21), target_date=base_d + timedelta(days=21),
                 expected_price=Decimal("3100.00"),
                 status="AVAILABLE",
+                created_at=datetime(2026, 10, 20, 9, tzinfo=timezone.utc),
             ),
-            # Future row past cutoff (2026-11-05) -> must NOT leak when as_of_date = 2026-10-25!
+            # Future row past cutoff (2026-11-05) -> must NOT leak when as_of_date = 2026-10-25.
             PriceForecastHistory(
                 model_version_id=mv.id, commodity_name="Banana", district=dist, market_name="ALL",
                 price_unit="quintal", frequency="weekly", horizon=1,
                 origin_date=base_d + timedelta(days=28), target_date=base_d + timedelta(days=35),
                 expected_price=Decimal("9999.00"),
                 status="AVAILABLE",
+                created_at=datetime(2026, 10, 30, 9, tzinfo=timezone.utc),
             ),
         ]
         db.add_all(rows)

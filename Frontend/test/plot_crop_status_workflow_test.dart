@@ -104,6 +104,9 @@ class _FakeWorkflowDecisionService extends DecisionService {
     double? farmArea,
     String areaUnit = 'acres',
     bool? irrigationAvailable,
+    double? budgetInr,
+    String riskPreference = 'BALANCED',
+    Map<String, List<FarmerCostItemInput>>? farmerCostsByCrop,
   }) async {
     // Realistic non-ML cached mandi + cost response (forecast_verified=false)
     return {

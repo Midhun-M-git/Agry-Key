@@ -11,6 +11,7 @@ from app.intelligence.forecasting.price_forecaster import price_forecaster_servi
 from app.intelligence.forecasting.yield_forecaster import yield_forecaster
 from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
 from app.models.user import User, UserRole
+from app.services.forecast_evaluation import ACTUAL_EVALUATION_VERSION
 from app.routers.auth import get_current_user
 
 router = APIRouter(prefix="/models", tags=["Forecasting Models"])
@@ -189,7 +190,21 @@ def get_prediction_history(
                 "expected_price": float(r.expected_price) if r.expected_price is not None else None,
                 "lower_prediction_bound": float(r.lower_prediction_bound) if r.lower_prediction_bound is not None else None,
                 "upper_prediction_bound": float(r.upper_prediction_bound) if r.upper_prediction_bound is not None else None,
-                "actual_price": float(r.actual_price) if r.actual_price is not None else None,
+                "actual_price": (
+                    float(r.actual_price)
+                    if r.actual_price is not None
+                    and r.actual_evaluation_version == ACTUAL_EVALUATION_VERSION
+                    else None
+                ),
+                "actual_evaluation_version": r.actual_evaluation_version,
+                "actual_price_status": (
+                    "VERIFIED"
+                    if r.actual_price is not None
+                    and r.actual_evaluation_version == ACTUAL_EVALUATION_VERSION
+                    else "LEGACY_UNVERIFIED"
+                    if r.actual_price is not None
+                    else "PENDING"
+                ),
                 "data_quality": r.data_quality,
                 "status": r.status,
             }

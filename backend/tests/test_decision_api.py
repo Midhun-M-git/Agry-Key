@@ -1,5 +1,6 @@
 """API security, authorization, ownership, and end-to-end integration tests for Decision & Onboarding APIs."""
 
+import asyncio
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -17,6 +18,8 @@ from app.models.activity import CropRecord
 from app.models.farm import AgriculturalPlot
 from app.models.soil import FarmerSoilHealthCard
 from app.models.user import FarmerProfile, User, UserRole
+from app.routers import decision as decision_router
+from app.schemas.decision import AutoDecisionRequest
 from app.schemas.onboarding import PlotInputSchema
 from app.services.agricultural_data_service import agricultural_data_service
 from app.services.decision_orchestration_service import (
@@ -114,6 +117,264 @@ def _valid_decision_payload(**overrides) -> dict:
     }
     payload.update(overrides)
     return payload
+
+
+def test_auto_recommend_request_forwards_not_applicable_farmer_cost_to_plan(monkeypatch):
+    profile = SimpleNamespace(
+        id=7,
+        plots=[],
+        state="Kerala",
+        district="Palakkad",
+        sub_district=None,
+        village=None,
+        latitude=10.60,
+        longitude=76.48,
+    )
+    request = AutoDecisionRequest(
+        state="Kerala",
+        district="Palakkad",
+        farm_area=1.0,
+        area_unit="acres",
+        farmer_costs_by_crop={
+            "paddy": [{"category": "packaging", "not_applicable": True}],
+        },
+    )
+    location_context = {
+        "state": "Kerala",
+        "district": "Palakkad",
+        "latitude": 10.60,
+        "longitude": 76.48,
+        "geo_resolution_status": "RESOLVED",
+        "nearest_reference_district_km": None,
+    }
+    loc_ctx = {
+        "location": location_context,
+        "geo_resolution": {"candidates": []},
+        "soil": {"status": "UNAVAILABLE"},
+        "weather": {
+            "status": "AVAILABLE",
+            "data_quality": "HISTORICAL",
+            "geographic_resolution": "DISTRICT",
+            "last_updated_at": None,
+        },
+        "market": {
+            "status": "AVAILABLE",
+            "data_quality": "HISTORICAL",
+            "geographic_resolution": "DISTRICT",
+            "last_updated_at": None,
+            "observation_days": 0,
+            "mandis": [],
+            "current_agmarknet": [],
+        },
+        "fuel": {"official": False},
+        "production_records_available": {},
+        "cultivation_cost_records_available": {},
+        "stale_warnings": [],
+    }
+    telemetry = {
+        "soilgrids": {
+            "ph_level": 6.2,
+            "organic_carbon_percent": 0.8,
+            "soil_texture": "ALLUVIAL",
+        },
+        "open_meteo": {"temperature_c": 27.0},
+        "fuel": None,
+        "season": "VIRIPPU",
+        "eligible": {"paddy"},
+        "missing": [],
+        "excluded": {},
+    }
+    captured = {}
+
+    async def fake_collect_telemetry(*args, **kwargs):
+        return telemetry
+
+    def fake_plan_farm_decisions(plan_request, **kwargs):
+        captured["costs"] = plan_request.farmer_costs_by_crop
+        captured["allow_validated_forecast"] = plan_request.preferences.allow_validated_forecast
+        return SimpleNamespace(ranking=SimpleNamespace(
+            primary_ranked_crops=[], conditional_ranked_crops=[], excluded_crops=[]
+        ))
+
+    monkeypatch.setattr(decision_router, "resolve_location_agricultural_context", lambda *args, **kwargs: loc_ctx)
+    monkeypatch.setattr(decision_router, "collect_telemetry", fake_collect_telemetry)
+    monkeypatch.setattr(decision_router, "district_yield_history", lambda *args, **kwargs: {})
+    monkeypatch.setattr(decision_router, "district_intensity", lambda *args, **kwargs: None)
+    monkeypatch.setattr(decision_router, "apply_authoritative_farm_profile", lambda plan_request, **kwargs: (plan_request, [], {}))
+    monkeypatch.setattr(decision_orchestration_service, "plan_farm_decisions", fake_plan_farm_decisions)
+    monkeypatch.setattr(decision_router, "_crop_advice_disclosures", lambda *args, **kwargs: [])
+
+    response = asyncio.run(decision_router.auto_recommend_crops_endpoint(request, profile, object()))
+
+    assert response.geo_resolution_status == "RESOLVED"
+    assert captured["costs"]["paddy"][0].amount is None
+    assert captured["costs"]["paddy"][0].not_applicable is True
+    assert captured["allow_validated_forecast"] is False
+    assert response.crop_financial_gate_results[0].status == "NOT_EVALUATED"
+    assert response.crop_financial_gate_results[0].blocking_evidence == [
+        "financial_evaluation_unavailable"
+    ]
+
+    # Legacy telemetry only had one combined missing list. Market/fuel freshness
+    # gaps must not become blockers when the newer split fields are absent.
+    telemetry["missing"] = ["soil_ph", "agmarknet", "diesel"]
+    legacy_response = asyncio.run(
+        decision_router.auto_recommend_crops_endpoint(request, profile, object())
+    )
+    legacy_status = legacy_response.data_collection_status
+    assert "soil_ph" in legacy_status["blocking_missing_evidence"]
+    assert "agmarknet" not in legacy_status["blocking_missing_evidence"]
+    assert {"agmarknet", "diesel"}.issubset(legacy_status["non_blocking_evidence"])
+    assert legacy_response.seasonal_crop_ideas[0].suitability_status == "CONDITIONAL"
+    legacy_gate = legacy_response.crop_financial_gate_results[0]
+    assert legacy_gate.status == "NOT_EVALUATED"
+    assert "soil_ph" in legacy_gate.blocking_evidence
+    warning = next(
+        item for item in legacy_response.stale_warnings
+        if item.startswith("Income prediction withheld.")
+    )
+    assert "soil ph" in warning
+    assert "agmarknet" not in warning.lower()
+    assert "diesel" not in warning.lower()
+
+
+def test_financial_gate_blockers_are_auditable_and_reject_nonfinite_money():
+    def make_item(**financial_overrides):
+        financial = {
+            "cost_coverage_status": "COMPLETE_COSTS",
+            "total_costs_inr": 1000.0,
+            "cultivation_investment_inr": 500.0,
+            "financial_status": "complete",
+            "forecast_status": "VALIDATED_FORECAST",
+            "forecast_model_version": "promoted-model-v1",
+            "expected_price_inr_per_tonne": 20000.0,
+            "yield_model_status": "ML_VALIDATED",
+            "expected_net_return_inr": 500.0,
+            "conservative_return_inr": 100.0,
+        }
+        financial.update(financial_overrides)
+        return SimpleNamespace(
+            crop_id="paddy",
+            crop_name="Paddy",
+            financial_summary=SimpleNamespace(**financial),
+            risk_assessment=SimpleNamespace(yield_range_t_ha={"expected": 2.0, "mid": 2.0}),
+            feasibility_status=SimpleNamespace(value="FEASIBLE"),
+            meets_evidence_threshold=True,
+            qualification_warnings=[],
+            evidence_quality="HIGH",
+        )
+
+    assert decision_router._financial_gate_blockers(
+        make_item(), agronomically_eligible=True
+    ) == []
+
+    mid_only_yield = make_item()
+    mid_only_yield.risk_assessment.yield_range_t_ha = {"expected": None, "mid": 2.0}
+    assert decision_router._financial_gate_blockers(
+        mid_only_yield, agronomically_eligible=True
+    ) == []
+
+    zero_expected_yield = make_item()
+    zero_expected_yield.risk_assessment.yield_range_t_ha = {"expected": 0.0, "mid": 2.0}
+    assert "yield_forecast" in decision_router._financial_gate_blockers(
+        zero_expected_yield, agronomically_eligible=True
+    )
+
+    unversioned_price_forecast = make_item(forecast_model_version=None)
+    assert "price_forecast" in decision_router._financial_gate_blockers(
+        unversioned_price_forecast, agronomically_eligible=True
+    )
+
+    zero_price_forecast = make_item(expected_price_inr_per_tonne=0.0)
+    assert "price_forecast" in decision_router._financial_gate_blockers(
+        zero_price_forecast, agronomically_eligible=True
+    )
+
+    incomplete = make_item(
+        cost_coverage_status="PARTIAL",
+        total_costs_inr=float("nan"),
+        financial_status="incomplete",
+        forecast_status="LATEST_OBSERVED",
+        forecast_model_version=None,
+        yield_model_status="UNAVAILABLE",
+        expected_net_return_inr=float("inf"),
+        conservative_return_inr=None,
+    )
+    incomplete.feasibility_status = SimpleNamespace(value="CONDITIONAL")
+    incomplete.meets_evidence_threshold = False
+    incomplete.evidence_quality = "LOW"
+    blockers = set(decision_router._financial_gate_blockers(
+        incomplete, agronomically_eligible=False
+    ))
+    assert blockers == {
+        "agronomic_evidence",
+        "crop_feasibility",
+        "evidence_coverage",
+        "cost_coverage",
+        "financial_data",
+        "price_forecast",
+        "yield_forecast",
+        "positive_net_return",
+        "downside_scenario",
+    }
+
+    nonfinite = make_item()
+    nonfinite.financial_summary.expected_price_inr_per_tonne = float("nan")
+    nonfinite.financial_summary.cultivation_investment_inr = float("nan")
+    nonfinite.risk_assessment.yield_range_t_ha["expected"] = float("inf")
+    nonfinite_blockers = set(decision_router._financial_gate_blockers(
+        nonfinite, agronomically_eligible=True
+    ))
+    assert {"price_forecast", "yield_forecast", "investment_requirement"}.issubset(
+        nonfinite_blockers
+    )
+
+    negative_investment = make_item(cultivation_investment_inr=-1.0)
+    assert "investment_requirement" in decision_router._financial_gate_blockers(
+        negative_investment, agronomically_eligible=True
+    )
+
+    idea = decision_router.SeasonalCropIdea(
+        crop_id="paddy",
+        crop_name="Paddy",
+        suitability_status="SEASONAL_CANDIDATE",
+    )
+    ranking = SimpleNamespace(
+        primary_ranked_crops=[make_item()],
+        conditional_ranked_crops=[],
+        excluded_crops=[],
+    )
+    passed = decision_router._crop_financial_gate_results(
+        seasonal_ideas=[idea],
+        ranking=ranking,
+        eligible_crop_ids={"paddy"},
+        budget_inr=None,
+    )
+    assert passed[0].status == "FINANCIAL_CHECKS_PASSED"
+    assert passed[0].blocking_evidence == []
+
+    budget_blocked = decision_router._crop_financial_gate_results(
+        seasonal_ideas=[idea],
+        ranking=ranking,
+        eligible_crop_ids={"paddy"},
+        budget_inr=100.0,
+    )
+    assert budget_blocked[0].status == "BUDGET_CONSTRAINED"
+    assert budget_blocked[0].blocking_evidence == ["budget_match"]
+
+    conditional_ranking = SimpleNamespace(
+        primary_ranked_crops=[],
+        conditional_ranked_crops=[make_item()],
+        excluded_crops=[],
+    )
+    conditional = decision_router._crop_financial_gate_results(
+        seasonal_ideas=[idea],
+        ranking=conditional_ranking,
+        eligible_crop_ids={"paddy"},
+        budget_inr=None,
+    )
+    assert conditional[0].status == "BLOCKED"
+    assert conditional[0].blocking_evidence == ["primary_ranking"]
 
 
 def test_unauthenticated_requests_rejected_401():
@@ -405,6 +666,58 @@ def test_decision_plan_valid_request_returns_200_with_ranking_and_allocation():
     assert summary["price_upper_inr_per_tonne"] is None
     assert len(body["allocation"]["crop_allocations"]) > 0
     assert body["allocation"]["allocated_area_ha"] <= expected_ha + 1e-4
+
+
+def test_decision_plan_accepts_and_forwards_amountless_not_applicable_cost(monkeypatch):
+    _, token = _register_and_token(
+        phone_number="+919876543081",
+        role=UserRole.FARMER,
+        full_name="Not Applicable Cost Farmer",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    onboard = client.post(
+        "/api/v1/onboarding/farm",
+        headers=headers,
+        json={
+            "state": "Kerala",
+            "district": "Palakkad",
+            "plots": [{
+                "plot_name": "Main Plot",
+                "acreage": 2.0,
+                "soil_type": "ALLUVIAL",
+                "water_source": "Canal",
+            }],
+        },
+    )
+    assert onboard.status_code == 200, onboard.text
+
+    original_plan = decision_orchestration_service.plan_farm_decisions
+    observed = {}
+
+    def capture_cost_input(request, **kwargs):
+        observed["packaging"] = request.farmer_costs_by_crop["paddy"][1]
+        return original_plan(request, **kwargs)
+
+    monkeypatch.setattr(decision_orchestration_service, "plan_farm_decisions", capture_cost_input)
+    response = client.post(
+        "/api/v1/decision/plan",
+        headers=headers,
+        json=_valid_decision_payload(
+            farmer_costs_by_crop={
+                "paddy": [
+                    {"category": "land_preparation", "amount": 45000.0, "unit": "INR/ha"},
+                    {"category": "packaging", "not_applicable": True},
+                ],
+                "banana": [
+                    {"category": "land_preparation", "amount": 180000.0, "unit": "INR/ha"},
+                ],
+            }
+        ),
+    )
+
+    assert response.status_code == 200, response.text
+    assert observed["packaging"].amount is None
+    assert observed["packaging"].not_applicable is True
 
 
 def test_persisted_farm_profile_precedence_and_bound_revalidation():

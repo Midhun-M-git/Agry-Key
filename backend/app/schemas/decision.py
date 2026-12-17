@@ -7,7 +7,7 @@ without reimplementing engine mathematics or silently fabricating missing inputs
 
 from datetime import date
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.intelligence.constants import DataQuality
@@ -341,33 +341,70 @@ class CropAreaBoundInput(BaseModel):
 
 
 class FarmerCostItemPlanInput(BaseModel):
-    """Caller-supplied crop cultivation cost line item validated against canonical cost units."""
+    """Caller-supplied cost, or an explicit farmer attestation that it does not apply."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     category: str = Field(..., min_length=1, max_length=60)
-    amount: float = Field(..., ge=0.0, le=100000000.0)
+    amount: Optional[float] = Field(default=None, ge=0.0, le=100000000.0)
     unit: str = Field(default="INR/acre", min_length=1, max_length=24)
     notes: Optional[str] = Field(default=None, max_length=120)
+    not_applicable: bool = False
+    applicable: Optional[bool] = None
 
     def canonical_downstream_unit(self) -> str:
         return canonicalize_cost_unit(self.unit)
 
     @model_validator(mode="after")
     def validate_cost_unit_and_category(self) -> "FarmerCostItemPlanInput":
-        _ensure_finite(self.amount, "amount")
+        if self.amount is not None:
+            _ensure_finite(self.amount, "amount")
         if normalize_cost_category(self.category) is None:
             raise ValueError(
                 f"Unknown cultivation cost category '{self.category}'. "
                 f"Supported categories: {', '.join(COST_CATEGORIES)}."
             )
+        if self.not_applicable and self.applicable is True:
+            raise ValueError("not_applicable=true conflicts with applicable=true")
+        is_not_applicable = self.not_applicable or self.applicable is False
+        if is_not_applicable and self.amount is not None:
+            raise ValueError("A not-applicable farmer cost must omit amount")
+        if self.amount is None and not is_not_applicable:
+            raise ValueError("An applicable farmer cost requires an amount")
         canon_unit = canonicalize_cost_unit(self.unit)
-        try:
-            m1_unit = "INR" if canon_unit == "TOTAL_INR" else canon_unit
-            cost_to_inr_per_ha(self.amount, m1_unit, area_ha=1.0)
-        except UnitConversionError as exc:
-            raise ValueError(str(exc)) from exc
+        if self.amount is not None:
+            try:
+                m1_unit = "INR" if canon_unit == "TOTAL_INR" else canon_unit
+                cost_to_inr_per_ha(self.amount, m1_unit, area_ha=1.0)
+            except UnitConversionError as exc:
+                raise ValueError(str(exc)) from exc
         return self
+
+
+def _validate_farmer_cost_crop_keys(
+    farmer_costs_by_crop: Optional[Dict[str, List[FarmerCostItemPlanInput]]],
+) -> None:
+    """Ensure farmer costs target supported crop profiles and reject canonical aliases twice."""
+    if not farmer_costs_by_crop:
+        return
+
+    seen_cost_ids: Dict[str, str] = {}
+    for crop_key in farmer_costs_by_crop:
+        profile = agricultural_data_service.get_crop_profile(crop_key)
+        if profile is None:
+            supported = ", ".join(
+                p.crop_id for p in agricultural_data_service.list_supported_crops()
+            )
+            raise ValueError(
+                f"Unsupported crop '{crop_key}' in farmer_costs_by_crop. "
+                f"Supported crops: {supported}."
+            )
+        if profile.crop_id in seen_cost_ids:
+            raise ValueError(
+                f"Duplicate canonical crop entry in farmer_costs_by_crop: '{crop_key}' and "
+                f"'{seen_cost_ids[profile.crop_id]}' both resolve to '{profile.crop_id}'."
+            )
+        seen_cost_ids[profile.crop_id] = crop_key
 
 
 class FarmerPriceOverridePlanInput(BaseModel):
@@ -532,16 +569,7 @@ class DecisionPlanRequest(BaseModel):
                     f"Combined must_plant minimum areas ({total_forced_min:.6f} ha) exceed farm_area ({farm_ha:.6f} ha)."
                 )
 
-        if self.farmer_costs_by_crop:
-            seen_cost_ids: Dict[str, str] = {}
-            for crop_key in self.farmer_costs_by_crop:
-                cid = _normalize_crop_identifier(crop_key)
-                if cid in seen_cost_ids:
-                    raise ValueError(
-                        f"Duplicate canonical crop entry in farmer_costs_by_crop: '{crop_key}' and "
-                        f"'{seen_cost_ids[cid]}' both resolve to '{cid}'."
-                    )
-                seen_cost_ids[cid] = crop_key
+        _validate_farmer_cost_crop_keys(self.farmer_costs_by_crop)
 
         if self.farmer_prices_by_crop:
             seen_price_ids: Dict[str, str] = {}
@@ -633,7 +661,13 @@ class AutoDecisionRequest(BaseModel):
     irrigation_available: Optional[bool] = None
     budget_inr: Optional[float] = Field(default=None, gt=0.0)
     risk_preference: RiskPreferenceLevel = RiskPreferenceLevel.BALANCED
+    farmer_costs_by_crop: Optional[Dict[str, List[FarmerCostItemPlanInput]]] = None
     allow_remote_soil: bool = False
+
+    @model_validator(mode="after")
+    def validate_farmer_cost_inputs(self) -> "AutoDecisionRequest":
+        _validate_farmer_cost_crop_keys(self.farmer_costs_by_crop)
+        return self
 
 
 class AutoAlternativeCropItem(BaseModel):
@@ -671,6 +705,35 @@ class AutoAlternativeCropItem(BaseModel):
     explanation: str
 
 
+class SeasonalCropIdea(BaseModel):
+    """Season-window candidate kept separate from financially verified alternatives."""
+
+    model_config = ConfigDict(frozen=True)
+
+    crop_id: str
+    crop_name: str
+    suitability_status: Literal["SEASONAL_CANDIDATE", "CONDITIONAL"]
+    unverified_inputs: List[str] = Field(default_factory=list)
+    profit_estimate_status: Literal["NOT_ESTIMATED"] = "NOT_ESTIMATED"
+
+
+class CropFinancialGateResult(BaseModel):
+    """Per-crop financial gate summary, with blockers but no unverified returns."""
+
+    model_config = ConfigDict(frozen=True)
+
+    crop_id: str
+    crop_name: str
+    status: Literal[
+        "NOT_EVALUATED",
+        "BLOCKED",
+        "BUDGET_CONSTRAINED",
+        "FINANCIAL_CHECKS_PASSED",
+    ]
+    blocking_evidence: List[str] = Field(default_factory=list)
+    explanation: List[str] = Field(default_factory=list)
+
+
 class AutoDecisionResponse(BaseModel):
     """Location-aware automatic recommendation response preserving M1-M6 determinism."""
 
@@ -680,6 +743,16 @@ class AutoDecisionResponse(BaseModel):
     geo_resolution_status: str = "UNRESOLVED"
     geo_candidates: List[Dict[str, Any]] = Field(default_factory=list)
     data_collection_status: Dict[str, Any]
+    recommendation_status: Literal[
+        "VALIDATED_FINANCIAL",
+        "BUDGET_CONSTRAINED",
+        "CROP_IDEAS_ONLY",
+        "NO_SEASONAL_CANDIDATE",
+        "LOCATION_REQUIRED",
+        "INSUFFICIENT_AGRONOMIC_EVIDENCE",
+    ] = "INSUFFICIENT_AGRONOMIC_EVIDENCE"
+    seasonal_crop_ideas: List[SeasonalCropIdea] = Field(default_factory=list)
+    crop_financial_gate_results: List[CropFinancialGateResult] = Field(default_factory=list)
     original_crop_id: Optional[str] = None
     original_crop_net_profit_inr: Optional[float] = None
     active_plot_id: Optional[int] = None

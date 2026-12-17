@@ -258,23 +258,29 @@ class CropAreaBoundInput {
 
 class FarmerCostItemInput {
   final String category;
-  final double amount;
+  final double? amount;
   final String unit;
   final String? notes;
+  final bool notApplicable;
+  final bool? applicable;
 
   const FarmerCostItemInput({
     required this.category,
-    required this.amount,
+    this.amount,
     this.unit = 'INR/acre',
     this.notes,
+    this.notApplicable = false,
+    this.applicable,
   });
 
   Map<String, dynamic> toJson() {
     return {
       'category': category,
-      'amount': amount,
+      if (amount != null) 'amount': amount,
       'unit': unit,
       if (notes != null && notes!.trim().isNotEmpty) 'notes': notes!.trim(),
+      if (notApplicable) 'not_applicable': true,
+      if (applicable != null) 'applicable': applicable,
     };
   }
 }

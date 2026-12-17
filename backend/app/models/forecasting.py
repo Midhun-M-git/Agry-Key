@@ -2,7 +2,18 @@
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -56,6 +67,13 @@ class ForecastModelVersion(Base):
 class PriceForecastHistory(Base):
     """Stores generated harvest-horizon forecasts, uncertainty bounds, and observed outcomes."""
     __tablename__ = "price_forecast_history"
+    __table_args__ = (
+        CheckConstraint(
+            "(actual_price IS NULL AND actual_evaluation_version IS NULL) OR "
+            "(actual_price IS NOT NULL AND actual_evaluation_version IS NOT NULL)",
+            name="ck_price_forecast_actual_evaluation_pair",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     model_version_id: Mapped[int | None] = mapped_column(
@@ -76,6 +94,7 @@ class PriceForecastHistory(Base):
     upper_prediction_bound: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
     confidence_level: Mapped[float] = mapped_column(Float, default=0.80)
     actual_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    actual_evaluation_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     data_quality: Mapped[str] = mapped_column(String(24), default="UNAVAILABLE", index=True)
     status: Mapped[str] = mapped_column(String(24), default="UNAVAILABLE", index=True)

@@ -27,6 +27,39 @@ void main() {
     TokenService.clientOverride = null;
   });
 
+  test('autoRecommendCrops serializes budget, risk, and farmer not-applicable costs', () async {
+    ApiService.clientOverride = MockClient((req) async {
+      expect(req.method, 'POST');
+      expect(req.url.path, '/api/v1/decision/auto-recommend');
+      final body = jsonDecode(req.body) as Map<String, dynamic>;
+      expect(body['budget_inr'], 25000.0);
+      expect(body['risk_preference'], 'CONSERVATIVE');
+      expect(body['farmer_costs_by_crop'], {
+        'paddy': [
+          {
+            'category': 'packaging',
+            'unit': 'INR/acre',
+            'not_applicable': true,
+          },
+        ],
+      });
+      return http.Response(jsonEncode({'recommended_alternatives': []}), 200);
+    });
+
+    final result = await service.autoRecommendCrops(
+      district: 'Palakkad',
+      state: 'Kerala',
+      budgetInr: 25000.0,
+      riskPreference: 'CONSERVATIVE',
+      farmerCostsByCrop: {
+        'paddy': const [
+          FarmerCostItemInput(category: 'packaging', notApplicable: true),
+        ],
+      },
+    );
+    expect(result['recommended_alternatives'], isEmpty);
+  });
+
   test('getSavedFarmProfile succeeds on 200 GET', () async {
     ApiService.clientOverride = MockClient((req) async {
       expect(req.method, 'GET');
