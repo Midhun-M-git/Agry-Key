@@ -120,9 +120,13 @@ Widget _paymentApp({
 }
 
 Future<void> _startOnlineCheckout(WidgetTester tester) async {
-  await tester.tap(find.text('Razorpay Online Payment'));
+  final onlineOption = find.text('Razorpay Online Payment');
+  await tester.ensureVisible(onlineOption);
+  await tester.tap(onlineOption);
   await tester.pumpAndSettle();
-  await tester.tap(find.text('Pay INR 125.50'));
+  final payButton = find.text('Pay INR 125.50');
+  await tester.ensureVisible(payButton);
+  await tester.tap(payButton);
   // Checkout remains active with an indeterminate progress indicator until
   // the fake SDK emits a success or failure callback.
   await tester.pump();
@@ -239,7 +243,9 @@ void main() {
     expect(paymentService.createOrderCalls, 1);
     expect(paymentService.verifyCalls, 1);
 
-    await tester.tap(find.text('Retry Payment Verification'));
+    final retryButton = find.text('Retry Payment Verification');
+    await tester.ensureVisible(retryButton);
+    await tester.tap(retryButton);
     await tester.pumpAndSettle();
 
     expect(paymentService.createOrderCalls, 1);
@@ -277,7 +283,9 @@ void main() {
       _paymentApp(paymentService: paymentService, checkout: checkout),
     );
 
-    await tester.tap(find.text('Confirm Cash On Delivery (INR 125.50)'));
+    final codButton = find.text('Confirm Cash On Delivery (INR 125.50)');
+    await tester.ensureVisible(codButton);
+    await tester.tap(codButton);
     await tester.pumpAndSettle();
 
     expect(paymentService.confirmCodCalls, 1);
