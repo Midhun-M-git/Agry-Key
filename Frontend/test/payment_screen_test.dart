@@ -276,6 +276,30 @@ void main() {
     expect(find.text('Payment Confirmed Successfully'), findsNothing);
   });
 
+  testWidgets('rejects an amount that rounds below one paise with clear guidance',
+      (tester) async {
+    final paymentService = _FakePaymentService(
+      gatewayOrder: const {
+        'order_id': 42,
+        'razorpay_order_id': 'order_test_42',
+        'razorpay_key_id': 'rzp_test_public_key',
+        'amount': 0.001,
+        'currency': 'INR',
+      },
+    );
+    final checkout = _FakeRazorpayCheckout();
+    await tester.pumpWidget(
+      _paymentApp(paymentService: paymentService, checkout: checkout),
+    );
+
+    await _startOnlineCheckout(tester);
+
+    expect(checkout.openedOptions, isNull);
+    expect(find.textContaining('invalid or too small'), findsOneWidget);
+    expect(find.textContaining('choose Cash on Delivery'), findsOneWidget);
+    expect(find.text('Payment Confirmed Successfully'), findsNothing);
+  });
+
   testWidgets('keeps COD confirmation on the backend path', (tester) async {
     final paymentService = _FakePaymentService();
     final checkout = _FakeRazorpayCheckout();

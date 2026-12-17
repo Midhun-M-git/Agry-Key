@@ -32,6 +32,10 @@ class PaymentScreen extends StatefulWidget {
 }
 
 class _PaymentScreenState extends State<PaymentScreen> {
+  static const String _invalidPaymentAmountMessage =
+      "The payment amount returned by the server is invalid or too small for online checkout. "
+      "Please refresh the order, choose Cash on Delivery, or contact support.";
+
   late final PaymentService _paymentService;
   late final RazorpayCheckout _razorpayCheckout;
 
@@ -52,6 +56,19 @@ class _PaymentScreenState extends State<PaymentScreen> {
   late String _effectiveUnit;
 
   bool get _hasExplicitOrder => widget.orderId != null || widget.totalAmount != null;
+
+  bool get _canSelectPaymentMethod =>
+      !_isProcessing &&
+      _pendingRazorpayPayment == null &&
+      !_paymentVerificationBlocked &&
+      _paymentSuccessData == null;
+
+  void _handlePaymentMethodChanged(String? value) {
+    if (!_canSelectPaymentMethod || value == null || value == selectedPayment) {
+      return;
+    }
+    setState(() => selectedPayment = value);
+  }
 
   @override
   void initState() {
@@ -140,11 +157,11 @@ class _PaymentScreenState extends State<PaymentScreen> {
 
       final amount = (gatewayOrder["amount"] as num?)?.toDouble();
       if (amount == null || !amount.isFinite || amount <= 0) {
-        throw Exception("The server returned an invalid payment amount.");
+        throw Exception(_invalidPaymentAmountMessage);
       }
       final amountInPaise = (amount * 100).round();
       if (amountInPaise <= 0) {
-        throw Exception("The server returned an invalid payment amount.");
+        throw Exception(_invalidPaymentAmountMessage);
       }
       final currency =
           (gatewayOrder["currency"] as String? ?? "INR").trim().toUpperCase();
@@ -497,20 +514,27 @@ class _PaymentScreenState extends State<PaymentScreen> {
               ),
               const SizedBox(height: 10),
 
-              _paymentOptionTile(
-                value: "RAZORPAY",
-                title: "Razorpay Online Payment",
-                subtitle:
-                    "Choose UPI, card, net banking or an available "
-                    "wallet in secure checkout.",
-                icon: Icons.account_balance_wallet,
-              ),
-
-              _paymentOptionTile(
-                value: "COD",
-                title: "Cash On Delivery / Farmgate Settlement",
-                subtitle: "Pay farmer directly upon verified receipt of produce",
-                icon: Icons.local_shipping,
+              RadioGroup<String>(
+                groupValue: selectedPayment,
+                onChanged: _handlePaymentMethodChanged,
+                child: Column(
+                  children: [
+                    _paymentOptionTile(
+                      value: "RAZORPAY",
+                      title: "Razorpay Online Payment",
+                      subtitle:
+                          "Choose UPI, card, net banking or an available "
+                          "wallet in secure checkout.",
+                      icon: Icons.account_balance_wallet,
+                    ),
+                    _paymentOptionTile(
+                      value: "COD",
+                      title: "Cash On Delivery / Farmgate Settlement",
+                      subtitle: "Pay farmer directly upon verified receipt of produce",
+                      icon: Icons.local_shipping,
+                    ),
+                  ],
+                ),
               ),
 
               if (_errorMessage != null) ...[
@@ -703,22 +727,12 @@ class _PaymentScreenState extends State<PaymentScreen> {
       ),
       child: RadioListTile<String>(
         value: value,
-        groupValue: selectedPayment,
+        selected: selectedPayment == value,
+        enabled: _canSelectPaymentMethod,
         activeColor: Colors.green.shade800,
         secondary: Icon(icon, color: Colors.green.shade800),
         title: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
         subtitle: Text(subtitle, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-        onChanged: _isProcessing ||
-                _pendingRazorpayPayment != null ||
-                _paymentVerificationBlocked ||
-                _paymentSuccessData != null
-            ? null
-            : (val) {
-                if (val == null) return;
-                setState(() {
-                  selectedPayment = val;
-                });
-              },
       ),
     );
   }
