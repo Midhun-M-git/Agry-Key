@@ -1,3 +1,5 @@
+import '../widgets/crop_reason.dart';
+import '../widgets/crop_options.dart';
 import '../widgets/decision_evidence.dart';
 import '../utils/date_time_utils.dart';
 import '../utils/decision_evidence_utils.dart';
@@ -157,9 +159,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final result = snap['result'] as Map<String, dynamic>;
       final saved = tryParseTimestamp(snap['time']);
       final savedAge = saved == null ? null : DateTime.now().difference(saved);
-      final kb = savedAge != null &&
-              !savedAge.isNegative &&
-              savedAge < const Duration(hours: 24)
+      final fresh = savedAge != null &&
+          !savedAge.isNegative &&
+          savedAge < const Duration(hours: 24);
+      final kb = fresh
           ? _knowledgeBaseFromAutoRecommendation(result,
               areaAcres: area, location: loc, district: district)
           : null;
@@ -171,13 +174,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       setState(() {
         _homePlotId = snap['id'];
         _homeMeasuredPlot = plot;
-        _homeDataStatus = _evidenceStatus(result);
+        _homeDataStatus = fresh ? _evidenceStatus(result) : {};
         _homeKnowledgeBase = kb;
         _restorePlanting(
             key, snap['reported'] as String?, snap['cropSowed'] as bool?);
-        _savedAt = saved == null
-            ? null
-            : saved.toLocal().toString().substring(0, 16);
+        _savedAt = saved?.toLocal().toString().substring(0, 16);
         AppState.activeFarm = LocationState(
             district: district,
             state: loc.state,
@@ -442,6 +443,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       try {
         result = await ref.read(decisionServiceProvider).autoRecommendCrops(
               plotId: _homePlotId,
+              originalCrop: _planted,
               latitude: latitude,
               longitude: longitude,
               village: _homePlotId == null ? profile.village : null,
@@ -603,6 +605,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         totalInputCostInr: cost,
         expectedNetIncomeInr: net,
         rationaleLocal: [
+          if (item['explanation'] is String) item['explanation'],
           if (item['conservative_return_inr'] is num)
             'Downside scenario ₹${item["conservative_return_inr"]}',
           if (item['main_risks'] is List)
@@ -614,8 +617,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       ));
     }
     if (crops.isEmpty) return null;
-    crops.sort(
-        (a, b) => b.expectedNetIncomeInr.compareTo(a.expectedNetIncomeInr));
+    // Preserve the risk-aware ranking supplied by the decision service.
 
     final status = result['data_collection_status'] is Map
         ? Map<String, dynamic>.from(result['data_collection_status'] as Map)
@@ -1406,6 +1408,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   Widget _buildHomeIncomeSection(String languageCode) {
+    Widget options() => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: CropOptions(
+        status: _homeDataStatus,
+        current: _planted ?? _activeHomeCrop?.cropId,
+        ml: languageCode == 'ml',
+        onAsk: (name) => Navigator.push(context, MaterialPageRoute(
+          builder: (_) => AIAssistantScreen(
+            plantedCrop: _planted,
+            initialQuestion: languageCode == 'ml'
+                ? '$name കൃഷി ചെയ്യുന്നതിന് മുമ്പ് എന്തൊക്കെ പരിശോധിക്കണം?'
+                : 'What should I check before choosing $name for my next crop?',
+          ),
+        )),
+      ),
+    );
     final knowledgeBase = _homeKnowledgeBase;
     final plot = _homeMeasuredPlot;
     final crop = _activeHomeCrop;
@@ -1429,6 +1447,24 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               _read(text);
             },
           ),
+          if (!_homeIsSowed)
+            Card(
+              color: const Color(0xfff2f8f3),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: CropReason(
+                  key: ObjectKey(_homeDataStatus['byCrop']?[crop.cropId]),
+                  name: crop.cropNameEn,
+                  id: crop.cropId,
+                  acres: knowledgeBase.plotAreaAcres,
+                  status: _homeDataStatus,
+                  item: _homeDataStatus['byCrop']?[crop.cropId] ?? const {},
+                  best: crop.cropId == knowledgeBase.recommendedCrop.cropId,
+                  ml: languageCode == 'ml',
+                ),
+              ),
+            ),
+          if (_homeIsSowed || recommendations.isEmpty) options(),
           if (!_homeIsSowed && recommendations.isNotEmpty) ...[
             const SizedBox(height: 12),
             Container(
@@ -1997,6 +2033,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
       ),
       const SizedBox(height: 10),
+      if (!_isHomeCropLoading && _homeMeasuredPlot != null) options(),
       Container(
         decoration: BoxDecoration(
           color: Colors.white,

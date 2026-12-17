@@ -1,3 +1,6 @@
+import '../widgets/crop_reason.dart';
+import '../widgets/crop_options.dart';
+import '../services/planting_cycle.dart';
 import '../widgets/decision_evidence.dart';
 import '../utils/date_time_utils.dart';
 import '../utils/decision_evidence_utils.dart';
@@ -544,6 +547,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
   Future<void> _runAutoLocationRecommend({String? overrideGeoType}) async {
     if (!mounted) return;
     setState(() {
+      _autoRecommendResult = null;
       _isAutoRecommending = true;
       _autoRecommendError = null;
     });
@@ -856,7 +860,11 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
 
   Widget _buildAutoLocationCard(SavedFarmProfile farm) {
     final locText = [farm.district, farm.state].whereType<String>().join(', ');
-    final alts = (_autoRecommendResult?['recommended_alternatives'] as List<dynamic>?) ?? const [];
+    final current = _autoRecommendResult?['original_crop_id']?.toString() ??
+        (farm.primaryPlot?.cropSowed == false ? null : farm.primaryPlot?.currentCrop);
+    final alts = ((_autoRecommendResult?['recommended_alternatives'] as List?) ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .where((item) => !sameCrop(current, '${item['crop_id']}', '${item['crop_name']}'));
     final staleWarnings = (_autoRecommendResult?['stale_warnings'] as List<dynamic>?) ?? const [];
     final dataStatus = _autoRecommendResult?['data_collection_status'] as Map<String, dynamic>?;
     final history = dataStatus?['district_yield_history'];
@@ -1110,12 +1118,12 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             ],
             for (final raw in alts.take(3))
               Builder(builder: (_) {
-                final item = raw as Map<String, dynamic>;
+                final item = raw;
                 final verified = isVerifiedFinancialScenario(item);
                 final diff = verified ? item['profit_difference_vs_original_inr'] : null;
                 final risks = (item['main_risks'] as List<dynamic>?) ?? const [];
                 final suitability = '${item['suitability_status'] ?? 'UNKNOWN'}';
-                final isSuitable = suitability.toUpperCase() == 'SUITABLE';
+                final isSuitable = const {'SUITABLE', 'FEASIBLE'}.contains(suitability.toUpperCase());
                 return Container(
                   margin: const EdgeInsets.only(top: 12),
                   padding: const EdgeInsets.all(14),
@@ -1307,7 +1315,17 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                           ),
                         ),
                       ],
-                      if (item['explanation'] != null) ...[
+                      if (verified)
+                        CropReason(
+                          key: ObjectKey(item),
+                          name: item['crop_name'].toString(),
+                          id: item['crop_id'].toString(),
+                          item: item,
+                          status: dataStatus ?? const {},
+                          best: identical(item, alts.first),
+                          ml: Localizations.localeOf(context).languageCode == 'ml',
+                        )
+                      else if (item['explanation'] != null) ...[
                         const SizedBox(height: 8),
                         Text(
                           '${item['explanation']}',
@@ -1319,6 +1337,9 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 );
               }),
             if (_autoRecommendResult != null && geoStatus != 'AMBIGUOUS' && alts.isEmpty) ...[
+              if (dataStatus != null)
+                CropOptions(status: dataStatus, current: current,
+                    ml: Localizations.localeOf(context).languageCode == 'ml'),
               const SizedBox(height: 10),
               Container(
                 padding: const EdgeInsets.all(12),

@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 import pytest
+from types import SimpleNamespace
 
 from app.core.database import SessionLocal, get_db
 from app.core.security import create_access_token
@@ -152,8 +153,144 @@ def test_selected_plot_does_not_bypass_missing_evidence(db_session, monkeypatch)
     assert body["original_crop_net_profit_inr"] is None
 
 
+def test_auto_recommend_withholds_validated_forecast_without_promoted_model(db_session, monkeypatch):
+    """Validated-but-unpromoted price models must not power financial recommendations.
+
+    Auto recommendations only opt into explicitly PROMOTED models. An observed
+    market price without a promoted forecast remains advisory, not a forecast.
+    """
+    import app.routers.decision as decision_module
+
+    user, _, plot = _create_farmer_with_plot(db_session, "+919876591002")
+
+    async def eligible_telemetry(*args, **kwargs):
+        return {
+            "missing": [],
+            "eligible": ["paddy"],
+            "fuel": None,
+            "excluded": {},
+            "season": "VIRIPPU",
+            "open_meteo": {"temperature_c": 28.5},
+            "soilgrids": {"ph_level": 6.5, "organic_carbon_percent": 1.2, "soil_texture": "loam"},
+        }
+
+    monkeypatch.setattr("app.routers.decision.collect_telemetry", eligible_telemetry)
+
+    captured: dict = {}
+
+    def fake_apply_authoritative_farm_profile(plan_req, *, profile, db):
+        captured["allow_validated_forecast"] = plan_req.preferences.allow_validated_forecast
+        return plan_req, [], {}
+
+    monkeypatch.setattr(
+        "app.routers.decision.apply_authoritative_farm_profile",
+        fake_apply_authoritative_farm_profile,
+    )
+
+    financial_summary = SimpleNamespace(
+        cost_coverage_status="COMPLETE_COSTS",
+        financial_status="complete",
+        forecast_status="UNAVAILABLE_NO_PROMOTED_MODEL",
+        forecast_model_version=None,
+        yield_model_status="ML_VALIDATED",
+        yield_model_version="paddy-yield-v1",
+        included_transport_inr=1250.0,
+        expected_net_return_inr=60000.0,
+        total_costs_inr=20000.0,
+        conservative_return_inr=35000.0,
+        optimistic_return_inr=80000.0,
+        cultivation_investment_inr=20000.0,
+        expected_price_inr_per_tonne=25000.0,
+        price_source_type="OBSERVED_MARKET_PRICE",
+        price_source="District mandi observations",
+        price_observation_date=None,
+        price_target_date=None,
+        price_is_stale=False,
+        price_lower_inr_per_tonne=23000.0,
+        price_upper_inr_per_tonne=27000.0,
+    )
+    ranked_item = SimpleNamespace(
+        crop_id="paddy",
+        crop_name="Paddy",
+        feasibility_status=SimpleNamespace(value="FEASIBLE"),
+        meets_evidence_threshold=True,
+        evidence_quality="HIGH",
+        evidence_coverage_pct=100.0,
+        financial_summary=financial_summary,
+        risk_assessment=SimpleNamespace(yield_range_t_ha={"expected": 3.2}, disclaimer="not a probability"),
+        risks=["Weather risk"],
+        rank_explanation="No promoted price model is available for a farmer-facing forecast.",
+        qualification_warnings=[],
+    )
+
+    def fake_plan_farm_decisions(plan_req, **kwargs):
+        captured["planner_allow_validated_forecast"] = plan_req.preferences.allow_validated_forecast
+        return SimpleNamespace(
+            ranking=SimpleNamespace(
+                primary_ranked_crops=[ranked_item],
+                conditional_ranked_crops=[],
+                excluded_crops=[],
+            ),
+            warnings=[],
+        )
+
+    monkeypatch.setattr(
+        decision_module.decision_orchestration_service, "plan_farm_decisions", fake_plan_farm_decisions
+    )
+
+    response = TestClient(app).post(
+        "/api/v1/decision/auto-recommend",
+        headers={"Authorization": f"Bearer {create_access_token(subject=str(user.id))}"},
+        json={"plot_id": plot.id},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert captured["allow_validated_forecast"] is False
+    assert captured["planner_allow_validated_forecast"] is False
+    assert body["recommendation_status"] == "CROP_IDEAS_ONLY"
+    assert body["data_collection_status"]["recommendation_status"] == "EVIDENCE_INSUFFICIENT"
+    assert body["recommended_alternatives"] == []
+    assert body["crop_financial_gate_results"][0]["status"] == "BLOCKED"
+    assert body["crop_financial_gate_results"][0]["blocking_evidence"] == ["price_forecast"]
+    assert body["data_collection_status"]["financial_missing_evidence"] == ["price_forecast"]
+    assert "paddy" in body["data_collection_status"]["telemetry"]["crop_outlook"]
+
+
 def test_learning_prediction_matches_migration_float():
     from sqlalchemy import Float
     from app.models.learning import LearningObservation
 
     assert type(LearningObservation.__table__.c.prediction_before.type) is Float
+
+def test_crop_outlook_counts_only_other_recent_plots_and_contiguous_forecasts(db_session):
+    from datetime import datetime, timedelta, timezone
+    from app.intelligence.processing.evidence import today_ist
+    from app.models.climate import WeatherObservation
+    from app.services.crop_outlook import crop_outlook
+
+    db = db_session
+    district = "Outlook test"
+    _, profile, own = _create_farmer_with_plot(db, "+919876591001", district=district)
+    _, _, other = _create_farmer_with_plot(db, "+919876591002", district=district)
+    now = datetime.now(timezone.utc)
+    for plot, crop in [(own, "Paddy"), (other, "Banana")]:
+        plot.crop_sowed, plot.current_crop, plot.sowed_at = True, crop, now
+    for offset in [0, 1, 3]:
+        db.add(WeatherObservation(
+            district=district, state="Kerala", latitude=10, longitude=76,
+            observation_date=today_ist() + timedelta(days=offset), observation_type="FORECAST_DAILY",
+            temp_min_c=21, temp_max_c=40 if offset == 1 else 28,
+            fetched_at=now, dedupe_key=f"outlook-{offset}",
+        ))
+    db.flush()
+    result = crop_outlook(db, "Kerala", district, profile.id, ["paddy", "banana"])
+    assert result["paddy"]["matching_plot_reports"] == 0
+    assert result["paddy"]["other_plot_reports"] == result["banana"]["matching_plot_reports"] == 1
+    assert result["paddy"]["forecast_days"] == 2
+    assert result["paddy"]["temperature_days_in_range"] == 1
+    live = crop_outlook(db, "Kerala", district, profile.id, ["paddy"], {today_ist().isoformat(): [20, 30]})
+    assert live["paddy"]["forecast_days"] == live["paddy"]["temperature_days_in_range"] == 1
+    other.sowed_at = now - timedelta(days=91)
+    db.flush()
+    assert crop_outlook(db, "Kerala", district, profile.id, ["banana"])["banana"]["other_plot_reports"] == 0

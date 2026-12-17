@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import os
 import threading
@@ -47,7 +48,14 @@ class DataIngestionScheduler:
         try:
             for district in self._priority_districts():
                 run = market_ingestor.ingest_paginated_from_data_gov(db, district=district, resume=True)
-                results.append({"district": district, "status": run.status, "inserted": run.records_inserted})
+                item = {"district": district, "status": run.status, "inserted": run.records_inserted}
+                if run.status == "SKIPPED":
+                    item["reason"] = "No market records available. Check API configuration and filters."
+                for field in ("earliest_observation_date", "latest_observation_date"):
+                    observed = getattr(run, field, None)
+                    if observed:
+                        item[field] = observed.isoformat()
+                results.append(item)
         finally:
             db.close()
         return results
@@ -64,14 +72,16 @@ class DataIngestionScheduler:
         return results
 
     def run_history_job(self) -> Dict[str, Any]:
-        path = getattr(settings, "MARKET_HISTORY_CSV_PATH", None)
+        path = settings.resolve_market_history_csv()
         if not path:
             return {"status": "SKIPPED", "reason": "No historical market export configured"}
-        if not os.path.exists(path):
-            return {"status": "FAILED", "error": "FileNotFoundError"}
+        if not os.path.isfile(path):
+            return {"status": "SKIPPED", "reason": "Historical market CSV missing"}
         try:
             with SessionLocal() as db:
                 run = market_ingestor.ingest_historical_csv(db, path)
+                if getattr(run, "records_fetched", None) == 0:
+                    return {"status": "SKIPPED", "reason": "Archive contains no daily market rows"}
                 return {"status": run.status, "inserted": run.records_inserted, "rejected": run.records_rejected}
         except Exception as exc:
             logger.exception("[DataIngestionScheduler] Historical market CSV import failed")
@@ -133,13 +143,21 @@ class DataIngestionScheduler:
         with SessionLocal() as db:
             return evaluate_matured(db)
 
+    @staticmethod
+    def _csv_job(ingestor, path, label):
+        if not path or not os.path.isfile(path):
+            return {"status": "SKIPPED", "reason": f"{label} CSV not configured or missing"}
+        with SessionLocal() as db:
+            run = ingestor.ingest_from_csv(db, csv_path=path)
+            result = {"status": run.status, "source": label, "inserted": run.records_inserted}
+            for name in ("fetched", "rejected", "flagged", "skipped_duplicate"):
+                result[name] = getattr(run, f"records_{name}", 0)
+            if run.status == "SKIPPED":
+                result["reason"] = f"{label} CSV contains no rows"
+            return result
+
     def run_cost_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
-        db = SessionLocal()
-        try:
-            run = cost_ingestor.ingest_from_csv(db, csv_path=csv_path or settings.CULTIVATION_COST_CSV_PATH)
-            return {"status": run.status, "inserted": run.records_inserted}
-        finally:
-            db.close()
+        return self._csv_job(cost_ingestor, csv_path or settings.resolve_cultivation_cost_csv(), "Cultivation cost")
 
     def run_fuel_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
         resolved_path = csv_path or os.getenv("FUEL_PPAC_CSV_PATH")
@@ -162,15 +180,7 @@ class DataIngestionScheduler:
             db.close()
 
     def run_production_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
-        resolved_path = csv_path or settings.CROP_PRODUCTION_CSV_PATH
-        if not resolved_path or not os.path.exists(resolved_path):
-            return {"status": "SKIPPED", "reason": "No DES/UPAg production CSV path configured"}
-        db = SessionLocal()
-        try:
-            run = production_ingestor.ingest_from_csv(db, csv_path=resolved_path)
-            return {"status": run.status, "inserted": run.records_inserted}
-        finally:
-            db.close()
+        return self._csv_job(production_ingestor, csv_path or settings.resolve_crop_production_csv(), "Production")
 
     def run_data_processing_job(self) -> Dict[str, Any]:
         """Job D: Marks aged LIVE market rows as STALE and generates summary DataQualityReport."""
@@ -326,7 +336,22 @@ class DataIngestionScheduler:
             failed_steps = [
                 name for name, result in step_results.items() if self._result_contains_failure(result)
             ]
+            metrics = step_results["freshness_and_drift"]
+            alerts = []
+            if failed_steps:
+                alerts.append("failed_steps")
+            if metrics.get("drift_alert"):
+                alerts.append("forecast_drift")
+            threshold = settings.MARKET_STALE_ALERT_COUNT
+            if metrics.get("stale_market_records", 0) >= threshold:
+                alerts.append("stale_market")
+            logger.log(logging.ERROR if alerts else logging.INFO, json.dumps({
+                "event": "ingestion_cycle", "failed_steps": failed_steps, "alerts": alerts,
+                "stale_threshold": threshold, "stale_records": metrics.get("stale_market_records"),
+                "drift_alert": metrics.get("drift_alert"),
+            }))
             return {
+                "alerts": alerts,
                 "status": "PARTIAL" if failed_steps else "COMPLETED",
                 "failed_steps": failed_steps,
                 "operational_timezone": "Asia/Kolkata",
@@ -340,13 +365,14 @@ class DataIngestionScheduler:
         assert self._stop_event is not None
         while not self._stop_event.is_set():
             try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=interval_seconds)
+                return
+            except asyncio.TimeoutError:
+                pass
+            try:
                 await asyncio.to_thread(self.run_full_cycle)
             except Exception as exc:
                 logger.error(f"[DataIngestionScheduler] Loop iteration error: {exc}")
-            try:
-                await asyncio.wait_for(self._stop_event.wait(), timeout=interval_seconds)
-            except asyncio.TimeoutError:
-                continue
 
     def start(self) -> None:
         if not getattr(settings, "ENABLE_BACKGROUND_SCHEDULER", False):

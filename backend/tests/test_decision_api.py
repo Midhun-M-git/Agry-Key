@@ -200,6 +200,7 @@ def test_auto_recommend_request_forwards_not_applicable_farmer_cost_to_plan(monk
     monkeypatch.setattr(decision_router, "collect_telemetry", fake_collect_telemetry)
     monkeypatch.setattr(decision_router, "district_yield_history", lambda *args, **kwargs: {})
     monkeypatch.setattr(decision_router, "district_intensity", lambda *args, **kwargs: None)
+    monkeypatch.setattr(decision_router, "crop_outlook", lambda *args, **kwargs: {})
     monkeypatch.setattr(decision_router, "apply_authoritative_farm_profile", lambda plan_request, **kwargs: (plan_request, [], {}))
     monkeypatch.setattr(decision_orchestration_service, "plan_farm_decisions", fake_plan_farm_decisions)
     monkeypatch.setattr(decision_router, "_crop_advice_disclosures", lambda *args, **kwargs: [])

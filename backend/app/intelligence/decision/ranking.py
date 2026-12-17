@@ -1261,6 +1261,7 @@ class MCDACropRankingEngine:
                 financial_status=fin_res.get("status", "incomplete_data"),
                 expected_revenue_inr=fin_res.get("expected_revenue_inr"),
                 cultivation_investment_inr=fin_res.get("cultivation_investment_inr"),
+                included_transport_inr=fin_res.get("included_transport_inr"),
                 total_costs_inr=fin_res.get("total_costs_inr"),
                 cost_per_ha_inr=cost_per_ha,
                 expected_net_return_inr=fin_res.get("expected_net_profit_inr"),

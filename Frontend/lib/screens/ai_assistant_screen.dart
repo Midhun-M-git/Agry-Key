@@ -47,6 +47,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       _messages.add({'isUser': false, 'text': widget.initialAnswer});
       _speak = true;
       _scrollToBottom();
+    } else if (widget.initialQuestion != null) {
+      questionController.text = widget.initialQuestion!;
     }
   }
 
@@ -117,7 +119,9 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       });
       if (!mounted ||
           session != _micSession ||
-          ModalRoute.of(context)?.isCurrent != true) return;
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
       if (!available) throw StateError('speech unavailable');
       setState(() {
         isListening = true;

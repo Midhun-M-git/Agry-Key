@@ -117,6 +117,14 @@ class _FakeWorkflowDecisionService extends DecisionService {
         'soil': {'status': 'AVAILABLE', 'provenance': 'FARMER_LABORATORY'},
         'market': {'status': 'AVAILABLE', 'data_quality': 'HISTORICAL'},
         'fuel': {'status': 'UNAVAILABLE'},
+        'telemetry': {
+          'season': 'RABI',
+          'seasonal_candidates': ['paddy', 'banana'],
+          'seasonal_details': {
+            'banana': {'crop_name': 'Banana', 'region': 'Kerala', 'window': 'ALL_SEASON'},
+            'paddy': {'crop_name': 'Paddy', 'region': 'Kerala', 'window': 'PUNCHA'},
+          },
+        },
       },
       'recommended_alternatives': [
         {
@@ -263,7 +271,7 @@ void main() {
   });
 
   testWidgets(
-      'Selecting Already grown locks active crop workflow and hides alternate crop ideas',
+      'Recording Paddy keeps other seasonal options and explanations visible',
       (tester) async {
     await _withExpectedMockFallbackLogsSuppressed(() async {
       final service = _FakeWorkflowDecisionService(storedCropSowed: null);
@@ -288,6 +296,10 @@ void main() {
 
       expect(service.storedCropSowed, isTrue);
       expect(service.storedCurrentCrop, 'Paddy');
+      expect(find.text('Alternative crops'), findsOneWidget);
+      expect(find.textContaining('Kerala ALL SEASON'), findsOneWidget);
+      expect(find.textContaining('Kerala PUNCHA'), findsNothing);
+      expect(find.textContaining('Profit is unverified'), findsOneWidget);
       expect(find.byKey(const Key('plot_crop_status_prompt_card')), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });

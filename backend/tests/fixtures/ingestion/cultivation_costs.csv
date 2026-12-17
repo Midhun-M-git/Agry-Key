@@ -1,0 +1,15 @@
+state,district,crop,cost_category,amount,unit,effective_date,source
+Kerala,Palakkad,Banana,land_preparation,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,seeds_and_seedlings,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,sowing_and_planting,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,organic_fertilizers,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,chemical_fertilizers,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,irrigation_and_water,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,labour,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,pest_and_disease_management,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,equipment_and_machinery,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,harvesting,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,packaging,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,transportation,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,miscellaneous,100,INR/acre,2020-01-01,Test fixture
+Kerala,Palakkad,Banana,labour,-10,INR/acre,2020-01-01,Test fixture

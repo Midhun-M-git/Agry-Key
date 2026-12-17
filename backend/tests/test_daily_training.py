@@ -110,7 +110,7 @@ def test_case_insensitive_district_readiness_and_missing_history_csv(database, m
     missing_csv = str(tmp_path / "does_not_exist_agmarknet.csv")
     monkeypatch.setattr(scheduler.settings, "MARKET_HISTORY_CSV_PATH", missing_csv)
     hist_res = worker.run_history_job()
-    assert hist_res["status"] == "FAILED"
+    assert hist_res["status"] == "SKIPPED" and hist_res["reason"]
     assert missing_csv not in str(hist_res)
 
 
