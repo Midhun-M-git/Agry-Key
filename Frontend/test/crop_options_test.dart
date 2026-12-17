@@ -94,6 +94,8 @@ void main() {
           'crop_name': 'Banana',
           'forecast_verified': true,
           'expected_net_profit_inr': 12000,
+          'conservative_return_inr': -2000,
+          'optimistic_return_inr': 15000,
           'total_cultivation_cost_inr': 8000,
           'investment_requirement_inr': 7500,
           'included_transport_inr': 600
@@ -115,6 +117,10 @@ void main() {
     });
     expect(find.textContaining('The best crop to grow is Banana because'),
         findsOneWidget);
+    expect(find.textContaining('Net profit  ₹12000.00'), findsOneWidget);
+    expect(find.textContaining('Sales ₹20000.00 − total costs ₹8000.00'),
+        findsOneWidget);
+    expect(find.textContaining('net loss ₹2000.00'), findsOneWidget);
     expect(find.textContaining('includes ₹600.00'), findsOneWidget);
     expect(find.textContaining('0 reported Banana'), findsOneWidget);
     expect(find.textContaining('5 of 6 days'), findsOneWidget);
@@ -125,10 +131,35 @@ void main() {
       await tester.enterText(find.byType(TextFormField).at(i), inputs[i]);
       await tester.pump();
     }
+    expect(find.textContaining('net profit of ₹12100.00'), findsOneWidget);
     expect(find.textContaining('totalling ₹500.00'), findsOneWidget);
     expect(find.textContaining('50.00 kg'), findsOneWidget);
     await tester.enterText(find.byType(TextFormField).at(2), '0');
     await tester.pump();
     expect(find.textContaining('totalling'), findsNothing);
+  });
+
+  testWidgets(
+      'farmer figures show a separate estimate including loss and break-even',
+      (tester) async {
+    await show(tester, const {
+      'telemetry': {
+        'seasonal_candidates': ['banana']
+      }
+    });
+    await tester.tap(find.text('Calculate possible profit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).first, '5000');
+    await tester.pump();
+    expect(find.textContaining('Your estimate'), findsNothing);
+    for (final entry in {
+      '8000': 'Net loss  ₹3000.00',
+      '5000': 'Break-even  ₹0.00',
+      '4000': 'Net profit  ₹1000.00'
+    }.entries) {
+      await tester.enterText(find.byType(TextFormField).at(1), entry.key);
+      await tester.pump();
+      expect(find.text(entry.value), findsOneWidget);
+    }
   });
 }

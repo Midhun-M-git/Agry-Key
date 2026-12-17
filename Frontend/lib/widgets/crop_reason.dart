@@ -81,15 +81,39 @@ class _CropReasonState extends State<CropReason> {
         ok = facts['temperature_days_in_range'];
     final district = facts['district'];
     final lines = <String>[];
+    final costs = item['total_cultivation_cost_inr'];
+    final sales = values['sales'], expenses = values['expenses'];
+    final num? profit = verified && net is num
+        ? net
+        : sales != null && expenses != null
+            ? sales - expenses
+            : null;
+    String outcome(num value) => value == 0
+        ? t('Break-even', 'ലാഭമോ നഷ്ടമോ ഇല്ല')
+        : value < 0
+            ? t('Net loss', 'അറ്റനഷ്ടം')
+            : t('Net profit', 'അറ്റലാഭം');
     if (verified && net is num) {
       final why = item['explanation']?.toString().trim() ?? '';
       if (widget.best && net > 0) {
         lines.add(t(
-            'The best crop to grow is $name because it offers an estimated net return of ${money(net)} after costs and ranks first among the verified options for this plot.',
-            'പരിശോധിച്ച വിളകളിൽ ഈ കൃഷിയിടത്തിന് ഏറ്റവും അനുയോജ്യം $name ആണ്. പ്രതീക്ഷിക്കുന്ന അറ്റാദായം ${money(net)}.'));
+            'The best crop to grow is $name because it ranks first among the verified options for this plot.',
+            'പരിശോധിച്ച വിളകളിൽ ഈ കൃഷിയിടത്തിന് ഏറ്റവും അനുയോജ്യം $name ആണ്.'));
       } else {
-        lines.add(t('The estimated net return for $name is ${money(net)}.',
-            '$name കൃഷിയുടെ പ്രതീക്ഷിക്കുന്ന അറ്റാദായം ${money(net)}.'));
+        lines.add(t('This estimate covers the whole plot of $name.',
+            '$name കൃഷിയുടെ ആകെ കണക്കാണിത്.'));
+      }
+      final low = item['conservative_return_inr'];
+      final high = item['optimistic_return_inr'];
+      if (low is num &&
+          high is num &&
+          low.isFinite &&
+          high.isFinite &&
+          low <= net &&
+          net <= high) {
+        lines.add(t(
+            'Possible outcomes range from ${outcome(low).toLowerCase()} ${money(low.abs())} to ${outcome(high).toLowerCase()} ${money(high.abs())}.',
+            'സാധ്യതകൾ ${outcome(low)} ${money(low.abs())} മുതൽ ${outcome(high)} ${money(high.abs())} വരെ.'));
       }
       if (why.isNotEmpty) lines.add(why);
       if (investment is num) {
@@ -126,6 +150,16 @@ class _CropReasonState extends State<CropReason> {
       lines.add(t(
           'For ${trips.toInt()} round trips of $km km each way, petrol costs ${money(fuelCost)} and the driver costs ${money(pay)}, totalling ${money(fuelCost + pay)}. This separate estimate does not change the ranking.',
           '$km കി.മീ വീതം ${trips.toInt()} മടക്കയാത്രകൾക്ക് പെട്രോൾ ${money(fuelCost)}, ഡ്രൈവർ ${money(pay)}, ആകെ ${money(fuelCost + pay)}. റാങ്കിൽ മാറ്റമില്ല.'));
+      if (verified &&
+          net is num &&
+          included is num &&
+          included >= 0 &&
+          included <= costs) {
+        final adjusted = net + included - fuelCost - pay;
+        lines.add(t(
+            'Replacing the included transport allowance with just petrol and driver charges would give a ${outcome(adjusted).toLowerCase()} of ${money(adjusted.abs())}.',
+            'യാത്രാച്ചെലവിന് പകരം പെട്രോളും ഡ്രൈവർ ചെലവും മാത്രം ചേർത്താൽ ${outcome(adjusted)} ${money(adjusted.abs())}.'));
+      }
     } else {
       lines.add(t(
           'Enter trip details below to estimate petrol and driver costs.',
@@ -158,8 +192,44 @@ class _CropReasonState extends State<CropReason> {
           'പുതിയ പ്രാദേശിക കാലാവസ്ഥാ പ്രവചനം ലഭ്യമല്ല.'));
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (profit != null) ...[
+        Text(verified
+            ? t('Estimated for this plot', 'ഈ കൃഷിയിടത്തിലെ പ്രതീക്ഷിത തുക')
+            : t('Your estimate from entered figures',
+                'നിങ്ങൾ നൽകിയ കണക്കനുസരിച്ച്')),
+        Text('${outcome(profit)}  ${money(profit.abs())}',
+            style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: profit < 0
+                    ? const Color(0xff942d18)
+                    : const Color(0xff164830))),
+        Text(t(
+            'Sales ${money(verified ? profit + costs : sales!)} − total costs ${money(verified ? costs : expenses!)}',
+            'വിൽപ്പന ${money(verified ? profit + costs : sales!)} − ആകെ ചെലവ് ${money(verified ? costs : expenses!)}')),
+        const SizedBox(height: 8),
+      ],
       Text(lines.join(' '),
           style: const TextStyle(height: 1.45, color: Color(0xff163e2a))),
+      if (!verified)
+        ExpansionTile(
+            key: PageStorageKey('profit-${widget.id}'),
+            tilePadding: EdgeInsets.zero,
+            maintainState: true,
+            title: Text(t('Calculate possible profit', 'ലാഭം കണക്കാക്കുക')),
+            children: [
+              Text(t(
+                  'Use whole-plot figures for one crop cycle. Include transport once in total costs.',
+                  'ഒരു വിളക്കാലത്തെ ആകെ തുക നൽകുക. യാത്രാച്ചെലവ് ഒരിക്കൽ മാത്രം ഉൾപ്പെടുത്തുക.')),
+              field('sales',
+                  t('Expected sales (₹)', 'പ്രതീക്ഷിക്കുന്ന വിൽപ്പന (₹)'),
+                  zero: true),
+              field(
+                  'expenses',
+                  t('All costs including transport (₹)',
+                      'യാത്ര ഉൾപ്പെടെ ആകെ ചെലവ് (₹)'),
+                  zero: true),
+            ]),
       ExpansionTile(
           key: PageStorageKey('trip-${widget.id}'),
           tilePadding: EdgeInsets.zero,
