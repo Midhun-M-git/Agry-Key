@@ -349,6 +349,12 @@ async def auto_recommend_crops_endpoint(
         ),
         preferences=DecisionPreferencesInput(
             risk_preference=request.risk_preference,
+            # The ranked_items filter below only surfaces crops whose harvest
+            # price rests on a validated forecast. Allow the VALIDATED model
+            # tier so a crop backed by a validated (but not yet explicitly
+            # promoted) price model is still eligible; otherwise the filter can
+            # never be satisfied unless a model was manually promoted.
+            allow_validated_forecast=True,
             include_conditional_crops=False,
         ),
     )
