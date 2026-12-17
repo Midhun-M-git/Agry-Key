@@ -39,6 +39,7 @@ from app.services.decision_orchestration_service import (
     decision_orchestration_service,
 )
 from app.services.farm_telemetry import collect_telemetry
+from app.services.crop_outlook import crop_outlook
 from app.services.location_intelligence_service import resolve_location_agricultural_context
 
 logger = logging.getLogger(__name__)
@@ -243,6 +244,18 @@ async def auto_recommend_crops_endpoint(
             "evidence_type": "ESTIMATED", "confidence": "LOW",
             "geographic_resolution": "250 m", "is_plot_specific": False,
         }
+    orig_id = None
+    if request.original_crop:
+        orig_prof = agricultural_data_service.get_crop_profile(request.original_crop)
+        orig_id = orig_prof.crop_id if orig_prof else request.original_crop.strip().lower()
+    if eff_area and eff_unit.lower() in {"acre", "acres", "ha", "hectare", "hectares"}:
+        telemetry["area_acres"] = float(eff_area) * (1 if eff_unit.lower().startswith("acre") else 2.47105381)
+    if resolved_loc.get("nearest_reference_district_km") is None and len(plots) <= 1:
+        telemetry["crop_outlook"] = crop_outlook(
+            db, eff_state, eff_district, profile.id,
+            telemetry.get("seasonal_candidates") or telemetry.get("eligible"),
+            (telemetry.get("open_meteo") or {}).get("daily_temperature_c"),
+        )
     evidence["telemetry"] = telemetry
     evidence["fuel"] = telemetry["fuel"] or loc_ctx["fuel"]
     missing = list(telemetry["missing"])
@@ -261,7 +274,7 @@ async def auto_recommend_crops_endpoint(
         return AutoDecisionResponse(
             **plot_context,
             location_context=resolved_loc, geo_resolution_status=geo_status,
-            geo_candidates=geo_candidates, data_collection_status=evidence,
+            geo_candidates=geo_candidates, data_collection_status=evidence, original_crop_id=orig_id,
             recommended_alternatives=[], decision_plan=None,
             stale_warnings=list(loc_ctx.get("stale_warnings", [])) + [
                 "Income prediction withheld. Missing evidence includes " + ", ".join(s.replace("_", " ") for s in missing) + "."
@@ -391,11 +404,6 @@ async def auto_recommend_crops_endpoint(
             update={"warnings": _dedupe_preserve_order(list(plan_resp.warnings) + profile_notes)}
         )
 
-    orig_id = None
-    if request.original_crop:
-        orig_prof = agricultural_data_service.get_crop_profile(request.original_crop)
-        orig_id = orig_prof.crop_id if orig_prof else request.original_crop.strip().lower()
-
     # Keep the risk-aware ranking. Do not show provisional scores or spot-price
     # scenarios as an actionable harvest forecast.
     ranked_items = []
@@ -446,7 +454,12 @@ async def auto_recommend_crops_endpoint(
             if (net_p is not None and orig_net_profit is not None)
             else None
         )
+        distance = next((score for score in getattr(item, "criterion_scores", ())
+                         if score.criterion_id == "market_accessibility" and score.raw_unit == "km"), None)
         alt_obj = AutoAlternativeCropItem(
+            included_transport_inr=getattr(item.financial_summary, "included_transport_inr", None),
+            market_distance_km=distance.raw_value if distance else None,
+            market_distance_source=distance.source_provenance if distance else None,
             crop_id=item.crop_id,
             crop_name=item.crop_name,
             suitability_status=item.feasibility_status.value,

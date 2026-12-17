@@ -197,6 +197,7 @@ def test_auto_recommend_surfaces_validated_forecast_without_promoted_model(db_se
         forecast_model_version="paddy-price-v1",
         yield_model_status="ML_VALIDATED",
         yield_model_version="paddy-yield-v1",
+        included_transport_inr=1250.0,
         expected_net_return_inr=60000.0,
         total_costs_inr=20000.0,
         conservative_return_inr=35000.0,
@@ -245,6 +246,8 @@ def test_auto_recommend_surfaces_validated_forecast_without_promoted_model(db_se
     alternative = body["recommended_alternatives"][0]
     assert alternative["crop_id"] == "paddy"
     assert alternative["forecast_verified"] is True
+    assert alternative["included_transport_inr"] == 1250
+    assert "paddy" in body["data_collection_status"]["telemetry"]["crop_outlook"]
 
 
 def test_learning_prediction_matches_migration_float():
@@ -252,3 +255,35 @@ def test_learning_prediction_matches_migration_float():
     from app.models.learning import LearningObservation
 
     assert type(LearningObservation.__table__.c.prediction_before.type) is Float
+
+def test_crop_outlook_counts_only_other_recent_plots_and_contiguous_forecasts(db_session):
+    from datetime import datetime, timedelta, timezone
+    from app.intelligence.processing.evidence import today_ist
+    from app.models.climate import WeatherObservation
+    from app.services.crop_outlook import crop_outlook
+
+    db = db_session
+    district = "Outlook test"
+    _, profile, own = _create_farmer_with_plot(db, "+919876591001", district=district)
+    _, _, other = _create_farmer_with_plot(db, "+919876591002", district=district)
+    now = datetime.now(timezone.utc)
+    for plot, crop in [(own, "Paddy"), (other, "Banana")]:
+        plot.crop_sowed, plot.current_crop, plot.sowed_at = True, crop, now
+    for offset in [0, 1, 3]:
+        db.add(WeatherObservation(
+            district=district, state="Kerala", latitude=10, longitude=76,
+            observation_date=today_ist() + timedelta(days=offset), observation_type="FORECAST_DAILY",
+            temp_min_c=21, temp_max_c=40 if offset == 1 else 28,
+            fetched_at=now, dedupe_key=f"outlook-{offset}",
+        ))
+    db.flush()
+    result = crop_outlook(db, "Kerala", district, profile.id, ["paddy", "banana"])
+    assert result["paddy"]["matching_plot_reports"] == 0
+    assert result["paddy"]["other_plot_reports"] == result["banana"]["matching_plot_reports"] == 1
+    assert result["paddy"]["forecast_days"] == 2
+    assert result["paddy"]["temperature_days_in_range"] == 1
+    live = crop_outlook(db, "Kerala", district, profile.id, ["paddy"], {today_ist().isoformat(): [20, 30]})
+    assert live["paddy"]["forecast_days"] == live["paddy"]["temperature_days_in_range"] == 1
+    other.sowed_at = now - timedelta(days=91)
+    db.flush()
+    assert crop_outlook(db, "Kerala", district, profile.id, ["banana"])["banana"]["other_plot_reports"] == 0

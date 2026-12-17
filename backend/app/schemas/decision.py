@@ -661,6 +661,9 @@ class AutoAlternativeCropItem(BaseModel):
     expected_price_inr_per_tonne: Optional[float] = None
     total_cultivation_cost_inr: Optional[float] = None
     expected_net_profit_inr: Optional[float] = None
+    included_transport_inr: Optional[float] = None
+    market_distance_km: Optional[float] = None
+    market_distance_source: Optional[str] = None
     profit_difference_vs_original_inr: Optional[float] = None
     investment_requirement_inr: Optional[float] = None
     crop_duration_days: Optional[int] = None
