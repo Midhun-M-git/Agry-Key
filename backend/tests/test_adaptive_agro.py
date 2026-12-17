@@ -119,6 +119,13 @@ def test_sowing_and_extremes_are_hard_gates():
     assert "banana" in dec_res["seasonal_candidates"]
     assert "groundnut" in dec_res["seasonal_candidates"]
     assert "paddy" in dec_res["eligible"]
+    detail = dec_res["seasonal_details"]["paddy"]
+    assert detail["source"] and detail["region"] and detail["window"]
+    assert detail["ph_range"][0] <= 5.7 <= detail["ph_range"][1]
+    assert detail["temperature_range_c"][0] <= 28 <= detail["temperature_range_c"][1]
+    no_soil = build_energy_coupled_knowledge_base(**{**args, "soil": None})
+    assert no_soil["seasonal_details"]["paddy"]["ph_range"] is None
+    assert "paddy" not in build_energy_coupled_knowledge_base(**{**args, "state": ""})["seasonal_candidates"]
 
 
 def test_cache_deduplicates_concurrent_fetches():

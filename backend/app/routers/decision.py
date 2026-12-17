@@ -243,6 +243,10 @@ async def auto_recommend_crops_endpoint(
             "evidence_type": "ESTIMATED", "confidence": "LOW",
             "geographic_resolution": "250 m", "is_plot_specific": False,
         }
+    orig_id = None
+    if request.original_crop:
+        orig_prof = agricultural_data_service.get_crop_profile(request.original_crop)
+        orig_id = orig_prof.crop_id if orig_prof else request.original_crop.strip().lower()
     evidence["telemetry"] = telemetry
     evidence["fuel"] = telemetry["fuel"] or loc_ctx["fuel"]
     missing = list(telemetry["missing"])
@@ -261,7 +265,7 @@ async def auto_recommend_crops_endpoint(
         return AutoDecisionResponse(
             **plot_context,
             location_context=resolved_loc, geo_resolution_status=geo_status,
-            geo_candidates=geo_candidates, data_collection_status=evidence,
+            geo_candidates=geo_candidates, data_collection_status=evidence, original_crop_id=orig_id,
             recommended_alternatives=[], decision_plan=None,
             stale_warnings=list(loc_ctx.get("stale_warnings", [])) + [
                 "Income prediction withheld. Missing evidence includes " + ", ".join(s.replace("_", " ") for s in missing) + "."
@@ -390,11 +394,6 @@ async def auto_recommend_crops_endpoint(
         plan_resp = plan_resp.model_copy(
             update={"warnings": _dedupe_preserve_order(list(plan_resp.warnings) + profile_notes)}
         )
-
-    orig_id = None
-    if request.original_crop:
-        orig_prof = agricultural_data_service.get_crop_profile(request.original_crop)
-        orig_id = orig_prof.crop_id if orig_prof else request.original_crop.strip().lower()
 
     # Keep the risk-aware ranking. Do not show provisional scores or spot-price
     # scenarios as an actionable harvest forecast.
