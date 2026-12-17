@@ -204,6 +204,13 @@ def test_full_cycle_treats_optional_skips_as_non_failures(monkeypatch):
     summary = scheduler.run_full_cycle()
     assert summary["status"] == "COMPLETED"
     assert summary["failed_steps"] == []
+    assert summary["alerts"] == []
+
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "MARKET_STALE_ALERT_COUNT", 3)
+    monkeypatch.setattr(scheduler, "check_freshness_and_drift",
+                        lambda: {"stale_market_records": 3, "drift_alert": True})
+    assert scheduler.run_full_cycle()["alerts"] == ["forecast_drift", "stale_market"]
 
 
 def test_full_cycle_skips_when_another_cycle_owns_the_lock():

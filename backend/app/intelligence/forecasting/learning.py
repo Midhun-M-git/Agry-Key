@@ -68,6 +68,13 @@ def training_report(db, districts):
             key = lower_to_key.get(str(district).strip().lower())
             if key is not None:
                 report[key]["versions"][status] = report[key]["versions"].get(status, 0) + int(count)
+    for district, entry in report.items():
+        if not entry["ready_series"]:
+            entry["reason"] = (
+                f"{district} eligible months in longest series: {entry['longest_observed_months']}. "
+                f"Need {MIN_MONTHS} per commodity/unit with at most {MAX_GAP:.0%} gaps. "
+                "Supply an AGMARKNET archive via MARKET_HISTORY_CSV_PATH if live pages are insufficient."
+            )
     return {"minimum_observed_months": MIN_MONTHS, "maximum_missing_fraction": MAX_GAP, "districts": report}
 
 
