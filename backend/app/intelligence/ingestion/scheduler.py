@@ -64,7 +64,7 @@ class DataIngestionScheduler:
         return results
 
     def run_history_job(self) -> Dict[str, Any]:
-        path = getattr(settings, "MARKET_HISTORY_CSV_PATH", None)
+        path = settings.resolve_market_history_csv()
         if not path:
             return {"status": "SKIPPED", "reason": "No historical market export configured"}
         if not os.path.exists(path):
@@ -136,7 +136,7 @@ class DataIngestionScheduler:
     def run_cost_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
         db = SessionLocal()
         try:
-            run = cost_ingestor.ingest_from_csv(db, csv_path=csv_path or settings.CULTIVATION_COST_CSV_PATH)
+            run = cost_ingestor.ingest_from_csv(db, csv_path=csv_path or settings.resolve_cultivation_cost_csv())
             return {"status": run.status, "inserted": run.records_inserted}
         finally:
             db.close()
@@ -162,7 +162,7 @@ class DataIngestionScheduler:
             db.close()
 
     def run_production_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
-        resolved_path = csv_path or settings.CROP_PRODUCTION_CSV_PATH
+        resolved_path = csv_path or settings.resolve_crop_production_csv()
         if not resolved_path or not os.path.exists(resolved_path):
             return {"status": "SKIPPED", "reason": "No DES/UPAg production CSV path configured"}
         db = SessionLocal()

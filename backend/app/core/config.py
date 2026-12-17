@@ -61,6 +61,33 @@ class Settings(BaseSettings):
         """True for any deployed environment (staging, production, etc.); False only for local development/test."""
         return str(self.ENVIRONMENT).lower() not in ("development", "dev", "test", "testing", "local")
 
+    @property
+    def data_dir(self) -> str:
+        """Directory that holds operator-supplied ingestion datasets."""
+        if self.DATA_DIR:
+            return self.DATA_DIR
+        return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "data"))
+
+    def _resolve_dataset_path(self, explicit: Optional[str], filename: str) -> Optional[str]:
+        """Prefer an explicitly configured path; otherwise fall back to a file of
+        the conventional name inside ``data_dir`` when one exists."""
+        if explicit:
+            return explicit
+        candidate = os.path.normpath(os.path.join(self.data_dir, filename))
+        return candidate if os.path.exists(candidate) else None
+
+    def resolve_market_history_csv(self) -> Optional[str]:
+        """Resolved path to the AGMARKNET historical market export, or None."""
+        return self._resolve_dataset_path(self.MARKET_HISTORY_CSV_PATH, "market_history.csv")
+
+    def resolve_crop_production_csv(self) -> Optional[str]:
+        """Resolved path to the DES/UPAg crop production export, or None."""
+        return self._resolve_dataset_path(self.CROP_PRODUCTION_CSV_PATH, "crop_production.csv")
+
+    def resolve_cultivation_cost_csv(self) -> Optional[str]:
+        """Resolved path to the verified cultivation cost export, or None."""
+        return self._resolve_dataset_path(self.CULTIVATION_COST_CSV_PATH, "cultivation_costs.csv")
+
     @model_validator(mode="after")
     def validate_production_guards(self) -> "Settings":
         is_render = bool(os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID"))
@@ -129,10 +156,21 @@ class Settings(BaseSettings):
     OPEN_METEO_ARCHIVE_URL: str = Field(default="https://archive-api.open-meteo.com/v1/archive")
 
     # Automated Data Ingestion & Background Scheduler Settings
+    # Conventional directory where operators drop official ingestion datasets
+    # (market_history.csv, crop_production.csv, cultivation_costs.csv). When the
+    # explicit *_CSV_PATH settings below are unset, a file of the conventional
+    # name found here is used. Defaults to app/data when left empty.
+    DATA_DIR: str = Field(default="")
     MARKET_HISTORY_CSV_PATH: str | None = None
     CROP_PRODUCTION_CSV_PATH: str | None = None
     CULTIVATION_COST_CSV_PATH: str | None = None
     ENABLE_BACKGROUND_SCHEDULER: bool = Field(default=False)
+    # Run a single ingestion cycle as soon as the process starts. Off by default
+    # because it performs outbound network fetches; enable it per environment.
+    RUN_INGESTION_ON_STARTUP: bool = Field(default=False)
+    # Load bundled crop suitability/cost templates on startup when the catalog is
+    # empty. A strict no-op when the shipped templates carry no rows (the default).
+    BOOTSTRAP_CROP_DATA_ON_STARTUP: bool = Field(default=True)
     MARKET_INGESTION_INTERVAL_MINUTES: int = Field(default=360)
     WEATHER_INGESTION_INTERVAL_MINUTES: int = Field(default=180)
     COST_INGESTION_INTERVAL_MINUTES: int = Field(default=1440)
