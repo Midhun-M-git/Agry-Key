@@ -1,6 +1,6 @@
 """Authenticated farm decision planning router."""
 
-from datetime import date, datetime, timezone
+from datetime import date
 import logging
 import json
 from pathlib import Path
@@ -200,7 +200,7 @@ async def auto_recommend_crops_endpoint(
             recommended_alternatives=[],
             decision_plan=None,
             stale_warnings=[ambiguity_msg],
-            last_updated_at=datetime.now(timezone.utc).isoformat(),
+            last_updated_at=None,
             crop_advice_availability=_crop_advice_disclosures(
                 db, state=request.state or profile.state, district=request.district or profile.district,
                 requested=[request.original_crop] if request.original_crop else None,
@@ -212,6 +212,11 @@ async def auto_recommend_crops_endpoint(
     plots = [selected] if selected else list(profile.plots or [])
     eff_area = sum(float(p.acreage or 0) for p in plots) or request.farm_area
     eff_unit = "acres" if any(p.acreage for p in plots) else request.area_unit
+    last_updated = max(
+        (stamp for key in ("weather", "market")
+         if (stamp := loc_ctx[key].get("last_updated_at"))),
+        default=None,
+    )
     evidence = {key: loc_ctx.get(key) for key in (
         "weather", "market", "soil", "fuel", "production_records_available", "cultivation_cost_records_available"
     )}
@@ -260,7 +265,7 @@ async def auto_recommend_crops_endpoint(
             recommended_alternatives=[], decision_plan=None,
             stale_warnings=list(loc_ctx.get("stale_warnings", [])) + [
                 "Income prediction withheld. Missing evidence includes " + ", ".join(s.replace("_", " ") for s in missing) + "."
-            ], last_updated_at=datetime.now(timezone.utc).isoformat(),
+            ], last_updated_at=last_updated,
             crop_advice_availability=_crop_advice_disclosures(
                 db, state=eff_state, district=eff_district,
                 requested=[request.original_crop] if request.original_crop else None,
@@ -447,6 +452,16 @@ async def auto_recommend_crops_endpoint(
             investment_requirement_inr=inv_req,
             crop_duration_days=KAU_ICAR_SUPPLEMENTAL_METADATA.get(item.crop_id, {}).get("duration_days_typical"),
             forecast_verified=True,
+            price_source_type=item.financial_summary.price_source_type,
+            price_source=item.financial_summary.price_source,
+            price_observation_date=item.financial_summary.price_observation_date,
+            price_target_date=item.financial_summary.price_target_date,
+            price_is_stale=item.financial_summary.price_is_stale,
+            price_lower_inr_per_tonne=item.financial_summary.price_lower_inr_per_tonne,
+            price_upper_inr_per_tonne=item.financial_summary.price_upper_inr_per_tonne,
+            yield_model_version=item.financial_summary.yield_model_version,
+            evidence_coverage_pct=item.evidence_coverage_pct,
+            optimistic_return_inr=item.financial_summary.optimistic_return_inr,
             forecast_model=item.financial_summary.forecast_model_version,
             conservative_return_inr=item.financial_summary.conservative_return_inr,
             market_availability=market_avail,
@@ -462,12 +477,6 @@ async def auto_recommend_crops_endpoint(
             missing = ["budget_match"]
         else:
             missing = sorted(evidence_gaps) or ["verified_crop_match"]
-
-    last_updated_candidates = [
-        loc_ctx["weather"].get("last_updated_at"),
-        loc_ctx["market"].get("last_updated_at"),
-    ]
-    last_updated = max((t for t in last_updated_candidates if t), default=datetime.now(timezone.utc).isoformat())
 
     extra_warnings = list(loc_ctx["stale_warnings"])
     if budget_excluded_unknown:

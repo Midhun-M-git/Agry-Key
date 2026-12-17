@@ -398,6 +398,11 @@ def test_decision_plan_valid_request_returns_200_with_ranking_and_allocation():
     assert body["farm_context"]["authorized_farmer_profile_id"] == profile_id
     assert body["farm_context"]["farm_area_ha"] == pytest.approx(expected_ha, rel=1e-4)
     assert len(body["ranking"]["primary_ranked_crops"]) > 0
+    summary = body["ranking"]["primary_ranked_crops"][0]["financial_summary"]
+    assert summary["price_source_type"] == "FARMER_PROVIDED"
+    assert summary["forecast_model_version"] is None
+    assert summary["price_lower_inr_per_tonne"] is None
+    assert summary["price_upper_inr_per_tonne"] is None
     assert len(body["allocation"]["crop_allocations"]) > 0
     assert body["allocation"]["allocated_area_ha"] <= expected_ha + 1e-4
 

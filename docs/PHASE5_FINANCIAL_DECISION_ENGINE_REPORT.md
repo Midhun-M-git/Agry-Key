@@ -133,3 +133,33 @@ If status is not `"complete"`, confidence is `"INSUFFICIENT"`. In `compare_crops
 2. Itemized `cultivation_cost_records` and `crop_costs` tables hold `0` local rows until verified DES Kerala or farmer cost records are supplied, so financial comparison defaults to `incomplete_data` unless farmer costs are entered or `allow_scale_of_finance_estimates=True` is requested (`LOW` confidence).
 3. Composite `Vegetables` yield (`10–25 t/ha`) spans multiple distinct mandi commodities (`Brinjal`, `Bhindi`, `Cucumber`, etc.); single-commodity vegetable mapping should be added before vegetable-specific profit comparisons.
 
+
+
+## Decision API and allocation checks (#114, #115)
+
+Each ranked crop in `POST /api/v1/decision/plan` exposes a `financial_summary`.
+Read `price_source_type` independently from `forecast_status`. A latest quote
+(`LATEST_OBSERVED`), historical observations (`OBSERVED_WITH_HISTORY`) and
+`FARMER_PROVIDED` input do not establish a `VALIDATED_FORECAST`. Source and
+freshness come from `price_source`, `price_observation_date` (forecast origin
+for predictions), `price_target_date` and `price_is_stale`. A null date means
+unknown. For forecast intervals, `price_lower_inr_per_tonne` and
+`price_upper_inr_per_tonne` use the same units as `expected_price_inr_per_tonne`.
+Missing or unconvertible bounds remain null. Check `yield_model_status` and
+`yield_model_version` separately from `forecast_model_version`.
+
+The same source, dates, price bounds and yield version accompany verified
+alternatives in `POST /api/v1/decision/auto-recommend`, alongside `forecast_model`,
+`evidence_coverage_pct`, and conservative and optimistic returns in INR.
+Coverage is the share of weighted criteria supported by evidence. It is
+not a probability. Inspect `stale_warnings` and `data_collection_status` even
+when no alternatives pass the recommendation gates.
+
+The allocation regression uses controlled model outputs for Palakkad paddy
+at 0.5, 2 and 3 hectares. With 100% marketable yield, 5 t/ha times INR 25/kg
+(or 2,500/quintal or 25,000/tonne) gives INR 125,000/ha per cycle. Subtracting
+45,000 cultivation and 5,000 transport once leaves 75,000/ha. Scenario
+returns span 30,000 to 130,000/ha. M4 includes three catalog cycles and
+runs sensitivity analysis. Real projections apply the specified or disclosed
+marketable percentage before pricing. These fixtures validate the arithmetic
+and interfaces independently of model promotion and local data availability.

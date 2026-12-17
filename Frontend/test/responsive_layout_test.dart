@@ -1,3 +1,4 @@
+import 'package:agrikey/widgets/decision_evidence.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -102,6 +103,29 @@ void main() {
       () {
     for (final size in testViewports) {
       for (final scale in textScales) {
+        testWidgets('Decision sources wrap at $size and $scale', (tester) async {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          await tester.pumpWidget(buildResponsiveWrapper(
+            textScale: scale,
+            child: const Scaffold(body: SingleChildScrollView(child: DecisionEvidence(
+              malayalam: true,
+              status: {
+                'soil': {'source_classification': 'SOILGRIDS_SPATIAL_ESTIMATE', 'source': 'ISRIC SoilGrids v2.0'},
+                'stale_warnings': ['Old market price, please refresh before planning.'],
+              },
+              price: {
+                'forecast_verified': true, 'price_source_type': 'VALIDATED_FORECAST',
+                'price_lower_inr_per_tonne': 10000, 'price_upper_inr_per_tonne': 23456.78,
+                'price_source': 'Regional agricultural price forecast model',
+                'evidence_coverage_pct': 77,
+              },
+            ))),
+          ));
+          expect(tester.takeException(), isNull);
+        });
         testWidgets(
             'SchemeCard in ListView renders without overflow at ${size.width}x${size.height} @ scale $scale',
             (tester) async {

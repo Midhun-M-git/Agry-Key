@@ -1,3 +1,4 @@
+import 'decision_evidence.dart';
 import 'package:flutter/material.dart';
 import '../models/decision_plan.dart';
 
@@ -543,6 +544,7 @@ class DecisionResultsSection extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              DecisionEvidence(price: fin.priceEvidence),
               if (crop.qualificationWarnings.isNotEmpty)
                 for (final qw in crop.qualificationWarnings)
                   Text('⚠ $qw', style: TextStyle(fontSize: 12, color: Colors.orange.shade900)),

@@ -711,6 +711,7 @@ class FinancialSummarySnapshot {
   final String? priceUnit;
   final double? expectedPriceInrPerTonne;
   final String forecastStatus;
+  final Map<String, dynamic> priceEvidence;
   final String? forecastModelVersion;
   final List<String> forecastLimitations;
 
@@ -729,6 +730,7 @@ class FinancialSummarySnapshot {
     this.priceUnit,
     this.expectedPriceInrPerTonne,
     this.forecastStatus = 'unavailable',
+    this.priceEvidence = const {},
     this.forecastModelVersion,
     this.forecastLimitations = const [],
   });
@@ -749,6 +751,7 @@ class FinancialSummarySnapshot {
       priceUnit: json['price_unit'] as String?,
       expectedPriceInrPerTonne: _toDoubleOrNull(json['expected_price_inr_per_tonne']),
       forecastStatus: json['forecast_status'] as String? ?? 'unavailable',
+      priceEvidence: Map.unmodifiable(json),
       forecastModelVersion: json['forecast_model_version'] as String?,
       forecastLimitations: _toStringList(json['forecast_limitations']),
     );

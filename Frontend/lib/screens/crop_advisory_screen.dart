@@ -1,3 +1,4 @@
+import '../widgets/decision_evidence.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -932,6 +933,11 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                           ),
                         ],
                       ),
+                      if (verified)
+                        DecisionEvidence(
+                          price: item,
+                          malayalam: Localizations.localeOf(context).languageCode == 'ml',
+                        ),
                       const SizedBox(height: 10),
                       Container(
                         width: double.infinity,
@@ -1114,6 +1120,10 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               ),
             ],
             if (_autoRecommendResult != null) ...[
+              DecisionEvidence(
+                status: dataStatus ?? const {},
+                malayalam: Localizations.localeOf(context).languageCode == 'ml',
+              ),
               const SizedBox(height: 8),
               Text(
                 'Note: Estimated profits and yields are scenario-based projections, not guaranteed returns.',

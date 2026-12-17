@@ -645,6 +645,16 @@ class AutoAlternativeCropItem(BaseModel):
     crop_name: str
     suitability_status: str
     forecast_verified: bool = False
+    price_source_type: Optional[str] = None
+    price_source: Optional[str] = None
+    price_observation_date: Optional[str] = None
+    price_target_date: Optional[str] = None
+    price_is_stale: Optional[bool] = None
+    price_lower_inr_per_tonne: Optional[float] = None
+    price_upper_inr_per_tonne: Optional[float] = None
+    yield_model_version: Optional[str] = None
+    evidence_coverage_pct: Optional[float] = Field(default=None, ge=0, le=100)
+    optimistic_return_inr: Optional[float] = None
     forecast_model: Optional[str] = None
     conservative_return_inr: Optional[float] = None
     expected_yield_t_ha: Optional[float] = None
