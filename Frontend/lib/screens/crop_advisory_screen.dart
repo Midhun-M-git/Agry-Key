@@ -673,6 +673,21 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     );
   }
 
+  static String _missingEvidenceLabel(String key) {
+    switch (key) {
+      case 'price_forecast':
+        return 'a validated price forecast';
+      case 'yield_forecast':
+        return 'an ML-validated yield model';
+      case 'cost_coverage':
+        return 'a complete cultivation cost breakdown';
+      case 'verified_crop_match':
+        return 'a verified crop match for this location';
+      default:
+        return key.replaceAll('_', ' ');
+    }
+  }
+
   Widget _buildAutoLocationCard(SavedFarmProfile farm) {
     final locText = [farm.district, farm.state].whereType<String>().join(', ');
     final alts = (_autoRecommendResult?['recommended_alternatives'] as List<dynamic>?) ?? const [];
@@ -683,6 +698,17 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     final lastUpdated = _autoRecommendResult?['last_updated_at']?.toString();
     final geoStatus = _autoRecommendResult?['geo_resolution_status']?.toString();
     final geoCandidates = (_autoRecommendResult?['geo_candidates'] as List<dynamic>?) ?? const [];
+    // Surface the exact evidence gap so the empty state is actionable rather
+    // than a generic "no crops matched" message.
+    final missingEvidence = ((dataStatus?['missing_evidence'] as List<dynamic>?) ?? const [])
+        .map((e) => e.toString())
+        .toList();
+    final missingLabels = missingEvidence.map(_missingEvidenceLabel).toList();
+    final emptyRecommendationMessage = missingLabels.isEmpty
+        ? 'No crop currently clears the evidence bar for an actionable recommendation. '
+            'Add local mandi price history and a complete cultivation cost breakdown, then retry.'
+        : 'No crop currently clears the evidence bar for an actionable recommendation. '
+            'Missing: ${missingLabels.join(', ')}.';
 
     return Container(
       decoration: BoxDecoration(
@@ -1109,10 +1135,10 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   children: [
                     Icon(Icons.info_outline_rounded, size: 17, color: Colors.grey.shade700),
                     const SizedBox(width: 8),
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        'No budget-qualified or data-complete crop alternatives matched your current constraints.',
-                        style: TextStyle(fontSize: 12.5, color: Colors.black87, height: 1.35),
+                        emptyRecommendationMessage,
+                        style: const TextStyle(fontSize: 12.5, color: Colors.black87, height: 1.35),
                       ),
                     ),
                   ],

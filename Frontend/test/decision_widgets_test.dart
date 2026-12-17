@@ -581,8 +581,7 @@ void main() {
     expect(find.text('Chittur-Thathamangalam Municipality (MUNICIPALITY)'),
         findsOneWidget);
     expect(
-      find.text(
-          'No budget-qualified or data-complete crop alternatives matched your current constraints.'),
+      find.textContaining('No crop currently clears the evidence bar'),
       findsNothing,
     );
   });
@@ -620,8 +619,46 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(
-      find.text(
-          'No budget-qualified or data-complete crop alternatives matched your current constraints.'),
+      find.textContaining('No crop currently clears the evidence bar'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+      'CropAdvisoryScreen empty recommendation surfaces the missing evidence',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final service = _FakeDecisionService(
+      onGetFarm: () async => _sampleFarm(areaComplete: true),
+      onAutoRecommend: (geoType) async => {
+        'geo_resolution_status': 'RESOLVED',
+        'geo_candidates': [],
+        'recommended_alternatives': [],
+        'stale_warnings': [],
+        'data_collection_status': {
+          'weather': {'data_quality': 'UNAVAILABLE'},
+          'soil': {'provenance': 'UNAVAILABLE'},
+          'market': {'data_quality': 'UNAVAILABLE'},
+          'missing_evidence': ['price_forecast', 'yield_forecast', 'cost_coverage'],
+          'recommendation_status': 'EVIDENCE_INSUFFICIENT',
+        },
+      },
+    );
+
+    await tester.pumpWidget(_wrapScreen(const CropAdvisoryScreen(), service));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    await tester.ensureVisible(find.text('Recommend crops for this farm'));
+    await tester.tap(find.text('Recommend crops for this farm'));
+    await tester.runAsync(() async {
+      await Future.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(
+      find.textContaining('Missing: a validated price forecast'),
       findsOneWidget,
     );
   });
