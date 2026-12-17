@@ -85,6 +85,7 @@ class ProductionIngestor:
         db: Session,
         records: List[Dict[str, Any]],
         job_name: str = "production_ingestion",
+        require_provenance: bool = False,
     ) -> Any:
         started_at = datetime.now(timezone.utc)
         inserted = skipped_dup = flagged = rejected = 0
@@ -99,6 +100,14 @@ class ProductionIngestor:
 
         for raw in records:
             norm = self.adapter.parse_record(raw, started_at)
+            if require_provenance and (
+                not (raw.get("state") or "").strip()
+                or not (raw.get("official_source") or raw.get("source") or "").strip()
+                or not norm["publication_date"]
+                or not (raw.get("season") or "").strip()
+            ):
+                rejected += 1
+                continue
             area = norm["cultivated_area_ha"]
             prod = norm["production_tonnes"]
             if (
@@ -210,7 +219,7 @@ class ProductionIngestor:
     def ingest_from_csv(self, db: Session, csv_path: str) -> Any:
         with open(csv_path, "r", encoding="utf-8-sig") as fp:
             rows = list(csv.DictReader(fp))
-        return self.ingest_records(db, rows, job_name="production_csv_ingestion")
+        return self.ingest_records(db, rows, job_name="production_csv_ingestion", require_provenance=True)
 
 
 production_ingestor = ProductionIngestor()

@@ -1,0 +1,4 @@
+state,district,crop_name,season,agricultural_year,cultivated_area_ha,production_tonnes,publication_date,official_source
+Kerala,Palakkad,Banana,Annual,2022-23,10,220,2024-01-01,Test fixture
+Kerala,Palakkad,Banana,Annual,2023-24,0,220,2025-01-01,Test fixture
+Kerala,Palakkad,Banana,Annual,2023-24,10,220,2025-01-01,

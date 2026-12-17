@@ -24,6 +24,7 @@ class CostIngestor:
         db: Session,
         records: List[Dict[str, Any]],
         job_name: str = "cost_ingestion",
+        require_state: bool = False,
     ) -> IngestionRun:
         run = IngestionRun(
             job_name=job_name,
@@ -42,6 +43,9 @@ class CostIngestor:
 
         try:
             for raw in records:
+                if require_state and not (raw.get("state") or "").strip():
+                    rejected += 1
+                    continue
                 res = validate_cost_record(raw)
                 if res.status == ValidationStatus.REJECTED or res.normalized is None:
                     rejected += 1
@@ -158,9 +162,13 @@ class CostIngestor:
             db.refresh(run)
             return run
 
-        with open(csv_path, mode="r", encoding="utf-8") as f:
-            rows = [dict(r) for r in csv.DictReader(f)]
-        return self.ingest_records(db, rows, job_name="cost_ingestion")
+        with open(csv_path, mode="r", encoding="utf-8-sig") as f:
+            fetched = datetime.now(timezone.utc)
+            rows = list(csv.DictReader(f))
+            for row in rows:
+                if not row.get("fetched_at"):
+                    row["fetched_at"] = fetched
+        return self.ingest_records(db, rows, job_name="cost_ingestion", require_state=True)
 
 
 cost_ingestor = CostIngestor()

@@ -21,6 +21,13 @@ from app.intelligence.ingestion.weather_ingestor import weather_ingestor
 IST_TZ = ZoneInfo("Asia/Kolkata")
 
 
+def cycle_failed(summary):
+    return bool(
+        summary.get("failed_steps") or summary.get("alerts")
+        or ingestion_scheduler._result_contains_failure(summary)
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Agry-Key M6.7 Agricultural Knowledge Base Ingestion Worker")
     parser.add_argument("--mode", choices=["daily", "backfill", "learn", "readiness", "publish"], default="daily")
@@ -87,12 +94,7 @@ def main() -> int:
             cost_csv_path=args.cost_csv,
         )
         print(json.dumps(summary, indent=2, default=str))
-        has_failure = any(
-            (isinstance(v, dict) and v.get("status") == "FAILED")
-            or (isinstance(v, list) and any(isinstance(i, dict) and i.get("status") == "FAILED" for i in v))
-            for v in summary.values()
-        )
-        return 1 if summary.get("status") in ("FAILED", "PARTIAL") or has_failure else 0
+        return 1 if cycle_failed(summary) else 0
 
     # Backfill mode: resumable historical weather + market/soil/cost/fuel/production cycle
     from datetime import datetime
@@ -111,6 +113,8 @@ def main() -> int:
             )
             total_inserted = sum(r.records_inserted for r in runs)
             status = "COMPLETED" if runs else "SKIPPED"
+            if any(run.status in ("FAILED", "PARTIAL") for run in runs):
+                status = "PARTIAL"
             weather_runs.append({"district": district, "status": status, "inserted": total_inserted, "runs": len(runs)})
     finally:
         db.close()
@@ -120,10 +124,15 @@ def main() -> int:
         production_csv_path=args.production_csv,
         cost_csv_path=args.cost_csv,
     )
+    from app.intelligence.forecasting.learning import training_report
+    with SessionLocal() as db:
+        coverage = training_report(db, ingestion_scheduler._priority_districts())
+    failed = cycle_failed(cycle_summary) or ingestion_scheduler._result_contains_failure(weather_runs)
     print(
         json.dumps(
             {
-                "status": "BACKFILL_COMPLETED",
+                "status": "BACKFILL_PARTIAL" if failed else "BACKFILL_COMPLETED",
+                "readiness": coverage,
                 "operational_timezone": "Asia/Kolkata",
                 "weather_backfill_window": {"start": start_dt.isoformat(), "end": end_dt.isoformat()},
                 "weather_backfill": weather_runs,
@@ -133,7 +142,7 @@ def main() -> int:
             default=str,
         )
     )
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

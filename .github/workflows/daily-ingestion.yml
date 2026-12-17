@@ -16,7 +16,7 @@ on:
       districts:
         description: "Comma-separated priority districts"
         required: false
-        default: "Palakkad,Thrissur,Ernakulam"
+        default: "Palakkad,Thrissur,Ernakulam,Coimbatore"
       days_back:
         description: "Lookback days for backfill mode"
         required: false
@@ -63,7 +63,9 @@ jobs:
           OTP_PROVIDER: twilio
           TWILIO_VERIFY_SERVICE_SID: ${{ secrets.TWILIO_VERIFY_SERVICE_SID }}
           INGEST_MODE: ${{ inputs.mode || 'daily' }}
-          DISTRICTS: ${{ inputs.districts || vars.PRIORITY_DISTRICTS || 'Palakkad,Thrissur,Ernakulam' }}
+          DISTRICTS: ${{ inputs.districts || vars.PRIORITY_DISTRICTS || 'Palakkad,Thrissur,Ernakulam,Coimbatore' }}
+          MARKET_STALE_ALERT_COUNT: ${{ vars.MARKET_STALE_ALERT_COUNT || '1' }}
+          MARKET_STALE_HOURS: ${{ vars.MARKET_STALE_HOURS || '48' }}
           DAYS_BACK: ${{ inputs.days_back || '30' }}
           OMP_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"

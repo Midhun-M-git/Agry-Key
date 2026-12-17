@@ -20,9 +20,9 @@ from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.evaluation.model_metrics import compute_forecast_metrics
 from app.intelligence.forecasting.price_forecaster import price_forecaster_service
 from app.intelligence.ingestion.fuel_ingestor import calculate_transport_cost, fuel_ingestor
-from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
+from app.intelligence.processing.normalizer import normalize_commodity_name, normalize_district_name, normalize_state_name
 from app.intelligence.processing.evidence import market_evidence, today_ist
-from app.models.economics import MarketPriceTrend
+from app.models.economics import DistrictCropProduction, MarketPriceTrend
 from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
 from app.services.agricultural_data_service import agricultural_data_service
 from app.services.crop_suitability_service import crop_suitability_service
@@ -81,6 +81,28 @@ def is_reliable_financial_projection(item: Dict[str, Any]) -> bool:
         and item.get("cost_coverage_status") == "COMPLETE_COSTS"
         and item.get("confidence_level") in RELIABLE_CONFIDENCE_LEVELS
     )
+
+
+def _published_yield(db, crop, state, district, season):
+    """Report observed yield separately from model estimates and literature baselines."""
+    if db is None:
+        return None
+    production = DistrictCropProduction
+    row = (db.query(production).filter(
+        production.state.ilike(state),
+        production.district.ilike(district),
+        production.crop_name.ilike(normalize_commodity_name(crop)),
+        production.season.ilike(season or "ANNUAL"),
+        production.validation_status == ValidationStatus.VALID.value,
+        production.publication_date <= today_ist(),
+        production.calculated_yield_t_ha.isnot(None),
+    ).order_by(production.agricultural_year.desc(), production.publication_date.desc(),
+               production.id.desc()).first())
+    if row is None:
+        return None
+    return {"tonnes_per_ha": float(row.calculated_yield_t_ha), "source": row.official_source,
+            "year": row.agricultural_year, "season": row.season,
+            "published": row.publication_date.isoformat()}
 
 
 def _r2(v: Decimal) -> Decimal:
@@ -1035,6 +1057,7 @@ class FinancialDecisionService:
             "missing_information": list(dict.fromkeys(missing_info)),
             "data_provenance": {
                 "suitability_sources": suit_item.get("evidence_sources", []),
+                "observed_yield": _published_yield(db, profile.crop_name, norm_state, norm_district, season),
                 "yield_baseline": yield_res.get("baseline_yield_per_ha"),
                 "cost_summary": cost_res.get("data_provenance"),
                 "price_source": price_info,

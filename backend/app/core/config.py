@@ -174,6 +174,7 @@ class Settings(BaseSettings):
     MARKET_INGESTION_INTERVAL_MINUTES: int = Field(default=360)
     WEATHER_INGESTION_INTERVAL_MINUTES: int = Field(default=180)
     COST_INGESTION_INTERVAL_MINUTES: int = Field(default=1440)
+    MARKET_STALE_ALERT_COUNT: int = Field(default=1, ge=1)
     MARKET_STALE_HOURS: int = Field(default=48)
     PRIORITY_DISTRICTS: str = Field(default="Palakkad,Thrissur,Ernakulam,Coimbatore")
     OTP_PROVIDER: str = Field(default="twilio")
