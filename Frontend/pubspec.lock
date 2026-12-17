@@ -233,6 +233,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.1.0"
+  eventify:
+    dependency: transitive
+    description:
+      name: eventify
+      sha256: b829429f08586cc2001c628e7499e3e3c2493a1d895fd73b00ecb23351aa5a66
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.0.1"
   extension_discovery:
     dependency: transitive
     description:
@@ -845,6 +853,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.2.1"
+  razorpay_flutter:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: "v1.4.7"
+      resolved-ref: "3e56000a2e8f7398e219ab96a3e24899e555c91a"
+      url: "https://github.com/razorpay/razorpay-flutter.git"
+    source: git
+    version: "1.4.7"
   record:
     dependency: "direct main"
     description:

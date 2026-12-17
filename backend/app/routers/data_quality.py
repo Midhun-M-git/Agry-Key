@@ -83,21 +83,36 @@ def _dataset_summary(
     fetch_attr = "fetched_at" if hasattr(model, "fetched_at") else ("updated_at" if hasattr(model, "updated_at") else None)
     latest_fetch_row = db.query(func.max(getattr(model, fetch_attr))).first() if fetch_attr else None
 
+    record_counts_by_quality: Dict[str, int] = {}
+    if hasattr(model, quality_attr):
+        quality_column = getattr(model, quality_attr)
+        quality_rows = (
+            db.query(quality_column, func.count())
+            .group_by(quality_column)
+            .all()
+        )
+        record_counts_by_quality = {
+            str(quality or "UNCLASSIFIED"): int(count)
+            for quality, count in quality_rows
+        }
+
     if total == 0:
         status = DataQuality.UNAVAILABLE.value
-    elif hasattr(model, quality_attr) and db.query(model).filter(getattr(model, quality_attr) == DataQuality.LIVE.value).first():
+    elif record_counts_by_quality.get(DataQuality.LIVE.value, 0):
         status = DataQuality.LIVE.value
-    elif hasattr(model, quality_attr) and db.query(model).filter(getattr(model, quality_attr) == DataQuality.HISTORICAL.value).first():
+    elif record_counts_by_quality.get(DataQuality.HISTORICAL.value, 0):
         status = DataQuality.HISTORICAL.value
-    elif hasattr(model, quality_attr) and db.query(model).filter(getattr(model, quality_attr) == DataQuality.FARMER_PROVIDED.value).first():
+    elif record_counts_by_quality.get(DataQuality.FARMER_PROVIDED.value, 0):
         status = DataQuality.FARMER_PROVIDED.value
-    elif hasattr(model, quality_attr) and db.query(model).filter(getattr(model, quality_attr) == DataQuality.ESTIMATED.value).first():
+    elif record_counts_by_quality.get(DataQuality.ESTIMATED.value, 0):
         status = DataQuality.ESTIMATED.value
     else:
         status = DataQuality.STALE.value
 
     return {
         "data_quality": status,
+        "record_counts_by_quality": record_counts_by_quality,
+        "live_records": record_counts_by_quality.get(DataQuality.LIVE.value, 0),
         "provenance_classification": provenance_class,
         "total_records": total,
         "valid_records": valid,
