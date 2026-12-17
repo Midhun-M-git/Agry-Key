@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -44,6 +46,8 @@ from app.intelligence.ingestion.scheduler import ingestion_scheduler
 from app.routers.health import verify_startup_provenance
 from app.routers.schemes import seed_schemes
 
+logger = logging.getLogger("app.main")
+
 
 def get_expected_alembic_heads() -> set[str]:
     """Return expected Alembic head revision IDs configured in backend/alembic.ini."""
@@ -78,11 +82,35 @@ def verify_deployed_schema_migrated(target_engine=engine) -> None:
         )
 
 
+def bootstrap_crop_catalog_if_empty() -> None:
+    """Load bundled crop suitability/cost templates when the catalog is empty.
+
+    Idempotent and safe on every startup: it is a strict no-op once the catalog
+    holds rows, and the shipped templates carry no rows by default, so it performs
+    no writes unless an operator has supplied real benchmark data.
+    """
+    from app.models.economics import CropSuitability
+    from app.services.crop_data_loader import load_crop_suitability_and_costs
+
+    db = SessionLocal()
+    try:
+        if db.query(CropSuitability.id).first() is not None:
+            return
+        result = load_crop_suitability_and_costs(db)
+        if (result.get("suitability_loaded") or 0) + (result.get("costs_loaded") or 0):
+            logger.info(
+                "Bootstrapped crop catalog: %s suitability and %s cost rows",
+                result.get("suitability_loaded", 0),
+                result.get("costs_loaded", 0),
+            )
+    finally:
+        db.close()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Render deployment safety check
-    import os, sys, logging
-    logger = logging.getLogger("app.main")
+    import os, sys
     if os.environ.get("RENDER") and str(settings.ENVIRONMENT).lower() in ("development", "dev", "test", "testing", "local"):
         logger.critical(f"CRITICAL: Refusing to start on Render with ENVIRONMENT={settings.ENVIRONMENT}")
         raise RuntimeError(
@@ -99,16 +127,29 @@ async def lifespan(_app: FastAPI):
         # Deployment Lockdown: Fail-closed if demo seed data or demo users are detected in production
         lockdown_err = verify_startup_provenance(db, force=True)
         if lockdown_err and settings.is_deployed:
-            logger = logging.getLogger("app.main")
             logger.critical(f"CRITICAL: Production startup aborted! {lockdown_err}")
             sys.exit(1)
     finally:
         db.close()
 
+    if getattr(settings, "BOOTSTRAP_CROP_DATA_ON_STARTUP", True):
+        try:
+            bootstrap_crop_catalog_if_empty()
+        except Exception:
+            logger.exception("Crop catalog bootstrap failed; continuing startup")
+
     ingestion_scheduler.start()
+    startup_ingestion_task = None
+    if getattr(settings, "RUN_INGESTION_ON_STARTUP", False):
+        startup_ingestion_task = asyncio.create_task(
+            asyncio.to_thread(ingestion_scheduler.run_full_cycle)
+        )
+        logger.info("Startup ingestion cycle scheduled (RUN_INGESTION_ON_STARTUP=true)")
     try:
         yield
     finally:
+        if startup_ingestion_task is not None and not startup_ingestion_task.done():
+            startup_ingestion_task.cancel()
         await ingestion_scheduler.stop()
 
 
