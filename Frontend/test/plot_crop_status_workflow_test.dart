@@ -184,9 +184,10 @@ Widget _wrapApp(Widget home, DecisionService service) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  final DebugPrintCallback originalDebugPrint = debugPrint;
+  late DebugPrintCallback originalDebugPrint;
 
   setUp(() {
+    originalDebugPrint = debugPrint;
     debugPrint = (String? message, {int? wrapWidth}) {
       // These are expected fallback messages from mocked, offline dashboard tests.
       const benignMockPrefixes = [
