@@ -97,9 +97,10 @@ jobs:
                   elif event_type == "testStart":
                       test = event.get("test", {})
                       tests[test.get("id")] = test
-                  elif event_type == "error":
-                      failures.setdefault(event.get("testID"), []).append(
-                          event.get("error", "test failed")
+                  elif event_type in ("error", "print"):
+                      test_id = event.get("testID")
+                      failures.setdefault(test_id, []).append(
+                          json.dumps(event, ensure_ascii=False)
                       )
                   elif event_type == "testDone":
                       test_id = event.get("testID")
@@ -121,8 +122,8 @@ jobs:
                       file_path = "Frontend/test/unknown_test.dart"
                   line = test.get("line") or 1
                   name = test.get("name", f"test id {test_id}")
-                  detail = failures.get(test_id, ["test reported failure"])[0]
-                  detail = str(detail).replace("\r", " ").replace("\n", " ")[:500]
+                  detail = "\n".join(failures.get(test_id, ["test reported failure"]))
+                  detail = str(detail).replace("\r", " ").replace("\n", " ")[:2500]
                   message = f"{suite_path}: {name} — {detail}"
                   message = (message.replace("%", "%25")
                                      .replace("\r", "%0D")
