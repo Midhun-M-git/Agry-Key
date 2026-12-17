@@ -34,6 +34,14 @@ def test_dataset_summary_reports_estimated_instead_of_stale():
         )
         assert summary["total_records"] >= 1
         assert summary["data_quality"] == "ESTIMATED"
+        expected_estimated = db.query(PriceForecastHistory).filter(
+            PriceForecastHistory.data_quality == "ESTIMATED"
+        ).count()
+        expected_live = db.query(PriceForecastHistory).filter(
+            PriceForecastHistory.data_quality == "LIVE"
+        ).count()
+        assert summary["record_counts_by_quality"]["ESTIMATED"] == expected_estimated
+        assert summary["live_records"] == expected_live
     finally:
         db.delete(row)
         db.commit()

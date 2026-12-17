@@ -55,7 +55,8 @@ def test_scheduler_source_isolation_and_ist_timezone(monkeypatch):
     monkeypatch.setattr(sched, "check_freshness_and_drift", lambda: {"stale_market_records": 0, "drift_alert": False})
 
     res = sched.run_full_cycle()
-    assert res["status"] == "COMPLETED"
+    assert res["status"] == "PARTIAL"
+    assert res["failed_steps"] == ["market"]
     assert res["operational_timezone"] == "Asia/Kolkata"
     assert res["market"]["status"] == "FAILED"
     assert "agmarknet timeout" in res["market"]["error"]
@@ -315,6 +316,11 @@ def test_data_quality_status_endpoint_and_auto_recommend_workflow(db_session):
         dq_json = dq_res.json()
         assert dq_json["datasets"]["weather_observations"]["provenance_classification"] == "HISTORICAL_OBSERVATION"
         assert dq_json["datasets"]["farmer_soil_health_cards"]["provenance_classification"] == "FARMER_LABORATORY"
+        weather_quality = dq_json["datasets"]["weather_observations"]
+        assert weather_quality["record_counts_by_quality"][DataQuality.HISTORICAL.value] >= 1
+        assert weather_quality["live_records"] == weather_quality["record_counts_by_quality"].get(
+            DataQuality.LIVE.value, 0
+        )
         assert "failed_ingestion_count" in dq_json["source_configuration"]
 
         token = create_access_token(subject=str(user.id))

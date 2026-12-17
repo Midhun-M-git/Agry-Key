@@ -46,7 +46,7 @@ class DataIngestionScheduler:
         results = []
         try:
             for district in self._priority_districts():
-                run = market_ingestor.ingest_paginated_from_data_gov(db, district=district, resume=False)
+                run = market_ingestor.ingest_paginated_from_data_gov(db, district=district, resume=True)
                 results.append({"district": district, "status": run.status, "inserted": run.records_inserted})
         finally:
             db.close()
@@ -91,7 +91,7 @@ class DataIngestionScheduler:
                 try:
                     with SessionLocal() as db:
                         run = market_ingestor.ingest_paginated_from_data_gov(
-                            db, district=district, resume=False)
+                            db, district=district, resume=True)
                         markets.append({"district": district, "status": run.status,
                                         "inserted": run.records_inserted})
                 except Exception as exc:
@@ -280,6 +280,20 @@ class DataIngestionScheduler:
             logger.exception(f"[DataIngestionScheduler] Step '{name}' failed: {exc}")
             return {"status": "FAILED", "error": str(exc)}
 
+    @classmethod
+    def _result_contains_failure(cls, result: Any) -> bool:
+        """Detect failed/partial results, including per-district entries and learning counters."""
+        if isinstance(result, dict):
+            if str(result.get("status") or "").upper() in {"FAILED", "PARTIAL"}:
+                return True
+            failed_count = result.get("failed")
+            if isinstance(failed_count, (int, float)) and failed_count > 0:
+                return True
+            return any(cls._result_contains_failure(value) for value in result.values())
+        if isinstance(result, (list, tuple)):
+            return any(cls._result_contains_failure(item) for item in result)
+        return False
+
     def run_full_cycle(
         self,
         *,
@@ -291,36 +305,33 @@ class DataIngestionScheduler:
             return {"status": "SKIPPED", "reason": "Ingestion cycle already running"}
         try:
             now_ist = datetime.now(IST_TZ)
-            history_res = self._run_isolated_step("historical_market", self.run_history_job)
-            market_res = self._run_isolated_step("market", self.run_market_job)
-            weather_res = self._run_isolated_step("weather", self.run_weather_job)
-            forecast_weather_res = self._run_isolated_step("forecast_weather", self.run_forecast_weather_job)
-            soil_res = self._run_isolated_step("soil_spatial", self.run_soil_spatial_job)
-            fuel_res = self._run_isolated_step("fuel", lambda: self.run_fuel_job(csv_path=fuel_csv_path))
-            production_res = self._run_isolated_step(
-                "production", lambda: self.run_production_job(csv_path=production_csv_path)
-            )
-            cost_res = self._run_isolated_step("cost", lambda: self.run_cost_job(csv_path=cost_csv_path))
-            proc_res = self._run_isolated_step("processing", self.run_data_processing_job)
-            learning_res = self._run_isolated_step("learning", self.run_learning_job)
-            maturity_res = self._run_isolated_step("matured_forecasts", self._matured)
-            freshness_res = self._run_isolated_step("freshness_and_drift", self.check_freshness_and_drift)
+            step_results = {
+                "historical_market": self._run_isolated_step("historical_market", self.run_history_job),
+                "market": self._run_isolated_step("market", self.run_market_job),
+                "weather": self._run_isolated_step("weather", self.run_weather_job),
+                "forecast_weather": self._run_isolated_step("forecast_weather", self.run_forecast_weather_job),
+                "soil_spatial": self._run_isolated_step("soil_spatial", self.run_soil_spatial_job),
+                "fuel": self._run_isolated_step("fuel", lambda: self.run_fuel_job(csv_path=fuel_csv_path)),
+                "production": self._run_isolated_step(
+                    "production", lambda: self.run_production_job(csv_path=production_csv_path)
+                ),
+                "cost": self._run_isolated_step("cost", lambda: self.run_cost_job(csv_path=cost_csv_path)),
+                "processing": self._run_isolated_step("processing", self.run_data_processing_job),
+                "learning": self._run_isolated_step("learning", self.run_learning_job),
+                "matured_forecasts": self._run_isolated_step("matured_forecasts", self._matured),
+                "freshness_and_drift": self._run_isolated_step(
+                    "freshness_and_drift", self.check_freshness_and_drift
+                ),
+            }
+            failed_steps = [
+                name for name, result in step_results.items() if self._result_contains_failure(result)
+            ]
             return {
-                "status": "COMPLETED",
+                "status": "PARTIAL" if failed_steps else "COMPLETED",
+                "failed_steps": failed_steps,
                 "operational_timezone": "Asia/Kolkata",
                 "operational_date_ist": now_ist.date().isoformat(),
-                "historical_market": history_res,
-                "market": market_res,
-                "learning": learning_res,
-                "matured_forecasts": maturity_res,
-                "weather": weather_res,
-                "forecast_weather": forecast_weather_res,
-                "soil_spatial": soil_res,
-                "fuel": fuel_res,
-                "production": production_res,
-                "cost": cost_res,
-                "processing": proc_res,
-                "freshness_and_drift": freshness_res,
+                **step_results,
             }
         finally:
             self._lock.release()
