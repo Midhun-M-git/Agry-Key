@@ -27,6 +27,14 @@ from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
 from app.services.agricultural_data_service import agricultural_data_service
 from app.services.crop_suitability_service import crop_suitability_service
 from app.services.cultivation_cost_service import ACRES_PER_HECTARE, cultivation_cost_service
+from app.services.forecast_evaluation import (
+    ACTUAL_EVALUATION_VERSION,
+    aggregate_observed_price,
+    deduplicate_forecasts,
+    forecast_issued_before_target_period,
+    market_observation_query,
+    target_observation_window,
+)
 from app.services.yield_estimation_service import yield_estimation_service
 
 logger = logging.getLogger(__name__)
@@ -127,25 +135,54 @@ def reconcile_and_evaluate_forecasts(
     persist_actuals: bool = False,
 ) -> Dict[str, Any]:
     """
-    Reconciles stored PriceForecastHistory rows against MarketPriceTrend actuals without future leakage.
-    Strictly requires `origin_date < target_date <= cutoff_date` and requires >= 3 observations
-    before treating accuracy metrics as sufficient evidence.
+    Reconcile matured forecasts against observed prices for their full target periods.
+    Forecasts must be issued before the target period, have `origin_date < target_date`,
+    and have a closed target period by the cutoff; repeated runs for the same comparison
+    target count once. At least 3 unique outcomes are required for sufficient evidence.
     """
-    cutoff = as_of_date or date.today()
-    q = db.query(PriceForecastHistory).filter(
-        PriceForecastHistory.target_date <= cutoff,
-        PriceForecastHistory.expected_price.isnot(None),
+    # At runtime, exclude today's still-open market period. Explicit historical
+    # cutoffs are interpreted as end-of-day dates but can never extend into today or the future.
+    last_closed_day = today_ist() - timedelta(days=1)
+    cutoff = min(as_of_date, last_closed_day) if as_of_date else last_closed_day
+    q = (
+        db.query(PriceForecastHistory)
+        .join(
+            ForecastModelVersion,
+            ForecastModelVersion.id == PriceForecastHistory.model_version_id,
+        )
+        .filter(
+            ForecastModelVersion.passed_validation_gate.is_(True),
+            PriceForecastHistory.target_date <= cutoff,
+            PriceForecastHistory.expected_price.isnot(None),
+            PriceForecastHistory.status.in_(["AVAILABLE", "EVALUATED"]),
+        )
     )
     if commodity and commodity.strip():
         q = q.filter(PriceForecastHistory.commodity_name.ilike(f"%{commodity.strip()}%"))
     if district and district.strip():
         q = q.filter(PriceForecastHistory.district.ilike(f"%{district.strip()}%"))
 
-    forecasts = q.order_by(PriceForecastHistory.target_date.asc()).all()
+    candidates = q.order_by(
+        PriceForecastHistory.target_date.asc(),
+        PriceForecastHistory.created_at.desc(),
+        PriceForecastHistory.id.desc(),
+    ).all()
+    eligible_forecasts = []
+    for forecast in candidates:
+        if forecast.origin_date >= forecast.target_date:
+            continue
+        period_start, period_end = target_observation_window(
+            forecast.frequency, forecast.target_date
+        )
+        if period_end <= cutoff and forecast_issued_before_target_period(
+            forecast, period_start
+        ):
+            eligible_forecasts.append(forecast)
+    forecasts = deduplicate_forecasts(eligible_forecasts)
     if not forecasts:
         return {
             "status": "unavailable",
-            "reason": "No matured forecast history records exist on or before evaluation cutoff.",
+            "reason": "No pre-target forecast history records with closed target periods exist by the evaluation cutoff.",
             "as_of_date": cutoff.isoformat(),
             "sample_count": 0,
             "sufficient_evidence": False,
@@ -161,40 +198,41 @@ def reconcile_and_evaluate_forecasts(
     matched_records: List[Dict[str, Any]] = []
 
     for fc in forecasts:
-        # Enforce strict causal gap: prediction origin must predate target outcome
+        # Enforce strict causal gap and wait until the whole target period is known.
         if fc.origin_date >= fc.target_date:
             continue
+        period_start, period_end = target_observation_window(fc.frequency, fc.target_date)
+        if period_end > cutoff:
+            continue
 
-        actual_val: Optional[float] = float(fc.actual_price) if fc.actual_price is not None else None
-        if actual_val is None:
-            # Look up actual observed market price at target_date (never using future dates past target/cutoff)
-            m_q = db.query(MarketPriceTrend).filter(
-                MarketPriceTrend.commodity_name.ilike(fc.commodity_name),
-                MarketPriceTrend.district.ilike(fc.district),
-                MarketPriceTrend.price_unit == fc.price_unit,
-                MarketPriceTrend.observation_date == fc.target_date,
-                *market_evidence(),
-            )
-            if fc.market_name and fc.market_name != "ALL":
-                m_q = m_q.filter(MarketPriceTrend.mandi_name.ilike(fc.market_name))
-            obs = m_q.all()
-            if obs:
-                actual_val = round(mean(float(r.modal_price) for r in obs), 2)
-                if persist_actuals:
-                    fc.actual_price = Decimal(str(actual_val))
+        # Always derive the label from verified observations in the target period.
+        # Stored actuals from older evaluator versions are cached data, not authority.
+        m_q = market_observation_query(
+            db,
+            commodity=fc.commodity_name,
+            district=fc.district,
+            price_unit=fc.price_unit,
+            start_date=period_start,
+            end_date=period_end,
+            market_name=fc.market_name,
+        )
+        actual_val = aggregate_observed_price(m_q.all())
+        if actual_val is not None and persist_actuals:
+            fc.actual_price = Decimal(str(actual_val))
+            fc.actual_evaluation_version = ACTUAL_EVALUATION_VERSION
+            fc.status = "EVALUATED"
 
         if actual_val is None:
             continue
 
         # Also fetch origin price strictly at origin_date for directional accuracy (no lookahead)
         orig_row = (
-            db.query(MarketPriceTrend)
-            .filter(
-                MarketPriceTrend.commodity_name.ilike(fc.commodity_name),
-                MarketPriceTrend.district.ilike(fc.district),
-                MarketPriceTrend.price_unit == fc.price_unit,
-                MarketPriceTrend.observation_date <= fc.origin_date,
-                *market_evidence(),
+            market_observation_query(
+                db,
+                commodity=fc.commodity_name,
+                district=fc.district,
+                price_unit=fc.price_unit,
+                end_date=fc.origin_date,
             )
             .order_by(MarketPriceTrend.observation_date.desc())
             .first()
@@ -223,6 +261,7 @@ def reconcile_and_evaluate_forecasts(
             "target_date": fc.target_date.isoformat(),
             "predicted_price": pred_val,
             "actual_observed_price": actual_val,
+            "actual_evaluation_version": ACTUAL_EVALUATION_VERSION,
             "price_unit": fc.price_unit,
         })
 
@@ -233,7 +272,7 @@ def reconcile_and_evaluate_forecasts(
     if sample_count == 0:
         return {
             "status": "unavailable",
-            "reason": "No matched actual market observations available at target dates yet.",
+            "reason": "No matched actual market observations are available for closed target periods yet.",
             "as_of_date": cutoff.isoformat(),
             "sample_count": 0,
             "sufficient_evidence": False,

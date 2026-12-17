@@ -48,6 +48,22 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     'SUMMER',
   ];
 
+  static const Map<String, String> _costCategories = {
+    'land_preparation': 'Land preparation',
+    'seeds_and_seedlings': 'Seeds and seedlings',
+    'sowing_and_planting': 'Sowing and planting',
+    'organic_fertilizers': 'Organic fertilizers',
+    'chemical_fertilizers': 'Chemical fertilizers',
+    'irrigation_and_water': 'Irrigation and water',
+    'labour': 'Labour',
+    'pest_and_disease_management': 'Pest and disease management',
+    'equipment_and_machinery': 'Equipment and machinery',
+    'harvesting': 'Harvesting',
+    'packaging': 'Packaging',
+    'transportation': 'Transportation',
+    'miscellaneous': 'Miscellaneous',
+  };
+
   bool _isLoadingFarm = true;
   bool _isSubmittingPlan = false;
   bool _noSavedProfile = false;
@@ -60,6 +76,16 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
 
   bool _isAutoRecommending = false;
   String? _autoRecommendError;
+
+  // Automatic recommendation finance constraints (separate from manual planner settings).
+  bool _autoBudgetEnabled = false;
+  final TextEditingController _autoBudgetController = TextEditingController();
+  String _autoRiskPreference = 'BALANCED';
+
+  // Farmer-entered cost evidence is kept in this screen only and sent with a plan request.
+  // Empty amounts remain missing; only an explicit zero or not-applicable toggle is sent.
+  final Map<String, TextEditingController> _farmerCostControllers = {};
+  final Set<String> _farmerCostNotApplicable = {};
 
   // Farm area override / fallback when farmAreaComplete == false
   final TextEditingController _farmAreaController = TextEditingController();
@@ -129,6 +155,10 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     _availableWaterController.dispose();
     _effectiveRainfallController.dispose();
     _budgetController.dispose();
+    _autoBudgetController.dispose();
+    for (final controller in _farmerCostControllers.values) {
+      controller.dispose();
+    }
     _boundMinController.dispose();
     _boundMaxController.dispose();
     super.dispose();
@@ -214,6 +244,48 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       throw FormatException('$fieldName must be a valid finite number.');
     }
     return val;
+  }
+
+  String _costInputKey(String crop, String category) => '$crop::$category';
+
+  TextEditingController _farmerCostController(String crop, String category) {
+    final key = _costInputKey(crop, category);
+    return _farmerCostControllers.putIfAbsent(key, () => TextEditingController());
+  }
+
+  Map<String, List<FarmerCostItemInput>> _collectFarmerCostsByCrop({
+    Set<String>? onlyCrops,
+  }) {
+    final result = <String, List<FarmerCostItemInput>>{};
+    for (final crop in _supportedCrops) {
+      if (onlyCrops != null && !onlyCrops.contains(crop)) continue;
+      final items = <FarmerCostItemInput>[];
+      for (final category in _costCategories.keys) {
+        final key = _costInputKey(crop, category);
+        if (_farmerCostNotApplicable.contains(key)) {
+          items.add(FarmerCostItemInput(
+            category: category,
+            notApplicable: true,
+          ));
+          continue;
+        }
+        final raw = (_farmerCostControllers[key]?.text ?? '').trim();
+        if (raw.isEmpty) continue;
+        final amount = double.tryParse(raw);
+        if (amount == null || !amount.isFinite || amount < 0 || amount > 100000000) {
+          throw FormatException(
+            '${_costCategories[category]} for ${crop.toUpperCase()} must be between ₹0 and ₹100,000,000 per acre.',
+          );
+        }
+        items.add(FarmerCostItemInput(
+          category: category,
+          amount: amount,
+          unit: 'INR/acre',
+        ));
+      }
+      if (items.isNotEmpty) result[crop] = items;
+    }
+    return result;
   }
 
   int? _parseOptionalInt(TextEditingController ctrl, String fieldName) {
@@ -412,6 +484,9 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
         water: waterInput,
         budget: budgetInput,
         cropBounds: cropBounds,
+        farmerCostsByCrop: _collectFarmerCostsByCrop(
+          onlyCrops: _selectedCrops.isNotEmpty ? _selectedCrops : null,
+        ),
         preferences: DecisionPreferences(
           riskPreference: _riskPreference,
           includeConditionalCrops: _includeConditionalCrops,
@@ -488,6 +563,12 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       }
       final plot = farm.primaryPlot;
       final valid = SavedFarmProfile.validCoordinates(farm.latitude, farm.longitude);
+      final autoBudget = _autoBudgetEnabled
+          ? _parseOptionalDouble(_autoBudgetController, 'Auto-recommendation budget')
+          : null;
+      if (_autoBudgetEnabled && (autoBudget == null || autoBudget <= 0)) {
+        throw const FormatException('Enter a positive total-farm budget in INR or turn the budget constraint off.');
+      }
       final result = await ref.read(decisionServiceProvider).autoRecommendCrops(
         plotId: plot?.id,
         latitude: plot?.latitude ?? (valid ? farm.latitude : null),
@@ -505,12 +586,20 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
         farmArea: _parseOptionalDouble(_farmAreaController, 'Farm area'),
         areaUnit: _areaUnit,
         irrigationAvailable: _irrigationAvailable,
+        budgetInr: autoBudget,
+        riskPreference: _autoRiskPreference,
+        farmerCostsByCrop: _collectFarmerCostsByCrop(),
       );
       if (!mounted) return;
       setState(() {
-
         _autoRecommendResult = result;
         _isAutoRecommending = false;
+      });
+    } on FormatException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isAutoRecommending = false;
+        _autoRecommendError = e.message;
       });
     } catch (e) {
       if (!mounted) return;
@@ -694,6 +783,81 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     }
   }
 
+  Widget _buildFarmerCostInputs() {
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.only(bottom: 8),
+      title: const Text(
+        'Farmer-entered cultivation costs (optional)',
+        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+      ),
+      subtitle: const Text(
+        'Shared by both planners. Blank means unknown; 0 means confirmed zero. Mark N/A only when the category truly does not apply.',
+        style: TextStyle(fontSize: 11.5),
+      ),
+      children: [
+        for (final crop in _supportedCrops)
+          ExpansionTile(
+            key: PageStorageKey<String>('farmer-cost-crop-$crop'),
+            tilePadding: const EdgeInsets.symmetric(horizontal: 8),
+            childrenPadding: const EdgeInsets.symmetric(horizontal: 8),
+            title: Text(crop[0].toUpperCase() + crop.substring(1)),
+            children: [
+              for (final entry in _costCategories.entries)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _farmerCostController(crop, entry.key),
+                          enabled: !_farmerCostNotApplicable.contains(
+                            _costInputKey(crop, entry.key),
+                          ),
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: InputDecoration(
+                            labelText: entry.value,
+                            helperText: 'INR per acre; leave blank if unknown',
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Tooltip(
+                            message: 'Mark ${entry.value.toLowerCase()} as not applicable',
+                            child: Checkbox(
+                              value: _farmerCostNotApplicable.contains(
+                                _costInputKey(crop, entry.key),
+                              ),
+                              onChanged: (value) {
+                                final key = _costInputKey(crop, entry.key);
+                                setState(() {
+                                  if (value == true) {
+                                    _farmerCostNotApplicable.add(key);
+                                    _farmerCostController(crop, entry.key).clear();
+                                  } else {
+                                    _farmerCostNotApplicable.remove(key);
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                          const Text('N/A', style: TextStyle(fontSize: 10)),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+
   Widget _buildAutoLocationCard(SavedFarmProfile farm) {
     final locText = [farm.district, farm.state].whereType<String>().join(', ');
     final current = _autoRecommendResult?['original_crop_id']?.toString() ??
@@ -788,6 +952,39 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 ),
               ],
             ),
+            const SizedBox(height: 14),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Apply a total investment cap', style: TextStyle(fontSize: 13)),
+              subtitle: const Text('Filters alternatives by total-farm investment in INR.', style: TextStyle(fontSize: 11)),
+              value: _autoBudgetEnabled,
+              onChanged: (value) => setState(() => _autoBudgetEnabled = value),
+            ),
+            if (_autoBudgetEnabled) ...[
+              TextField(
+                controller: _autoBudgetController,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Total farm budget (INR)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            DropdownButtonFormField<String>(
+              initialValue: _autoRiskPreference,
+              decoration: const InputDecoration(
+                labelText: 'Automatic recommendation risk preference',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(value: 'CONSERVATIVE', child: Text('CONSERVATIVE')),
+                DropdownMenuItem(value: 'BALANCED', child: Text('BALANCED')),
+                DropdownMenuItem(value: 'AGGRESSIVE', child: Text('AGGRESSIVE')),
+              ],
+              onChanged: (value) => setState(() => _autoRiskPreference = value ?? 'BALANCED'),
+            ),
+            _buildFarmerCostInputs(),
             const SizedBox(height: 14),
             SizedBox(
               width: double.infinity,
@@ -1168,7 +1365,11 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             ],
             if (_autoRecommendResult != null) ...[
               DecisionEvidence(
-                status: dataStatus ?? const {},
+                status: {
+                  if (dataStatus != null) ...dataStatus,
+                  'crop_financial_gate_results':
+                      _autoRecommendResult?['crop_financial_gate_results'] ?? const [],
+                },
                 malayalam: Localizations.localeOf(context).languageCode == 'ml',
               ),
               const SizedBox(height: 8),

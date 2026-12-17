@@ -3,6 +3,7 @@
 from datetime import date
 import logging
 import json
+import math
 from pathlib import Path
 
 from app.intelligence.decision.models import MissingDataStatus, ProvenanceObservation
@@ -22,6 +23,8 @@ from app.schemas.decision import (
     AutoAlternativeCropItem,
     AutoDecisionRequest,
     AutoDecisionResponse,
+    CropFinancialGateResult,
+    SeasonalCropIdea,
     BudgetPlanInput,
     ClimateObservationInput,
     ClimatePlanInput,
@@ -44,6 +47,7 @@ from app.services.location_intelligence_service import resolve_location_agricult
 
 logger = logging.getLogger(__name__)
 _INTENSITY = json.loads((Path(__file__).parents[1] / "data" / "kerala_district_intensity.json").read_text(encoding="utf8"))
+_NON_BLOCKING_TELEMETRY_GAPS = frozenset({"diesel", "omc_source", "agmarknet"})
 
 
 def district_yield_history(db, state, district):
@@ -91,6 +95,156 @@ def _crop_advice_disclosures(db: Session, *, state, district, requested=None):
         crop_advice_availability(name, db=db, state=state, district=district)
         for name in names
     ]
+
+
+def _seasonal_crop_ideas(telemetry: dict) -> list[SeasonalCropIdea]:
+    """Build non-financial, explicitly conditional seasonal candidates from telemetry."""
+    profiles = {
+        profile.crop_id: profile
+        for profile in agricultural_data_service.list_supported_crops()
+    }
+    agronomic_missing = telemetry.get("agronomic_missing")
+    if agronomic_missing is None:
+        agronomic_missing = [
+            key for key in telemetry.get("missing", [])
+            if key not in _NON_BLOCKING_TELEMETRY_GAPS
+        ]
+    unverified = sorted(set(agronomic_missing or []))
+    status = "CONDITIONAL" if unverified else "SEASONAL_CANDIDATE"
+    ideas: list[SeasonalCropIdea] = []
+    candidate_ids = telemetry.get("seasonal_candidates")
+    if candidate_ids is None:
+        # Older test adapters and rolling deployments may expose only eligible.
+        candidate_ids = telemetry.get("eligible") or []
+    for crop_id in candidate_ids or []:
+        profile = profiles.get(str(crop_id))
+        if profile is None:
+            continue
+        ideas.append(SeasonalCropIdea(
+            crop_id=profile.crop_id,
+            crop_name=profile.crop_name,
+            suitability_status=status,
+            unverified_inputs=unverified,
+        ))
+    return ideas
+
+
+def _finite_number(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _finite_positive(value) -> bool:
+    return _finite_number(value) and value > 0
+
+
+def _financial_gate_blockers(item, *, agronomically_eligible: bool) -> list[str]:
+    """Return the same blockers used to decide whether an item can be a financial alternative."""
+    fin = item.financial_summary
+    blockers: list[str] = []
+    if not agronomically_eligible:
+        blockers.append("agronomic_evidence")
+    if item.feasibility_status.value != "FEASIBLE":
+        blockers.append("crop_feasibility")
+    if not item.meets_evidence_threshold or item.evidence_quality not in {"HIGH", "MEDIUM"}:
+        blockers.append("evidence_coverage")
+    if fin.cost_coverage_status != "COMPLETE_COSTS" or not _finite_positive(fin.total_costs_inr):
+        blockers.append("cost_coverage")
+    if fin.financial_status != "complete":
+        blockers.append("financial_data")
+    if (
+        fin.forecast_status != "VALIDATED_FORECAST"
+        or not fin.forecast_model_version
+        or not _finite_positive(fin.expected_price_inr_per_tonne)
+    ):
+        blockers.append("price_forecast")
+    yield_range = item.risk_assessment.yield_range_t_ha or {}
+    expected_yield = yield_range.get("expected")
+    if expected_yield is None:
+        expected_yield = yield_range.get("mid")
+    if fin.yield_model_status != "ML_VALIDATED" or not _finite_positive(expected_yield):
+        blockers.append("yield_forecast")
+    investment = fin.cultivation_investment_inr
+    if investment is not None and (not _finite_number(investment) or investment < 0):
+        blockers.append("investment_requirement")
+    if not _finite_positive(fin.expected_net_return_inr):
+        blockers.append("positive_net_return")
+    if not _finite_number(fin.conservative_return_inr):
+        blockers.append("downside_scenario")
+    return _dedupe_preserve_order(blockers)
+
+
+def _crop_financial_gate_results(
+    *,
+    seasonal_ideas: list[SeasonalCropIdea],
+    ranking,
+    eligible_crop_ids: set[str],
+    budget_inr: float | None,
+) -> list[CropFinancialGateResult]:
+    primary_ranked_ids = {item.crop_id for item in ranking.primary_ranked_crops}
+    ranked_by_id = {}
+    for item in [
+        *ranking.primary_ranked_crops,
+        *ranking.conditional_ranked_crops,
+    ]:
+        ranked_by_id.setdefault(item.crop_id, item)
+    excluded_by_id = {item.crop_id: item for item in ranking.excluded_crops}
+
+    results: list[CropFinancialGateResult] = []
+    for idea in seasonal_ideas:
+        item = ranked_by_id.get(idea.crop_id)
+        if item is None:
+            excluded = excluded_by_id.get(idea.crop_id)
+            if excluded is None:
+                blockers = ["financial_evaluation_unavailable"]
+                explanation = []
+            else:
+                blockers = ["crop_feasibility"]
+                if excluded.missing_inputs:
+                    blockers.append("agronomic_evidence")
+                explanation = _dedupe_preserve_order(
+                    list(excluded.exclusion_reasons) + list(excluded.missing_inputs)
+                )
+            results.append(CropFinancialGateResult(
+                crop_id=idea.crop_id,
+                crop_name=idea.crop_name,
+                status="NOT_EVALUATED",
+                blocking_evidence=blockers,
+                explanation=explanation,
+            ))
+            continue
+
+        blockers = _financial_gate_blockers(
+            item,
+            agronomically_eligible=idea.crop_id in eligible_crop_ids,
+        )
+        if idea.crop_id not in primary_ranked_ids:
+            blockers = _dedupe_preserve_order(blockers + ["primary_ranking"])
+        if blockers:
+            gate_status = "BLOCKED"
+        else:
+            investment = item.financial_summary.cultivation_investment_inr
+            if budget_inr is not None and (
+                not _finite_number(investment) or investment < 0
+            ):
+                blockers = ["investment_requirement"]
+                gate_status = "BUDGET_CONSTRAINED"
+            elif budget_inr is not None and investment > budget_inr:
+                blockers = ["budget_match"]
+                gate_status = "BUDGET_CONSTRAINED"
+            else:
+                gate_status = "FINANCIAL_CHECKS_PASSED"
+        results.append(CropFinancialGateResult(
+            crop_id=idea.crop_id,
+            crop_name=idea.crop_name,
+            status=gate_status,
+            blocking_evidence=blockers,
+            explanation=list(item.qualification_warnings),
+        ))
+    return results
 
 
 @router.post("/plan", response_model=DecisionPlanResponse)
@@ -197,7 +351,11 @@ async def auto_recommend_crops_endpoint(
                 "weather": {"status": "DEFERRED_AMBIGUOUS_LOCATION"},
                 "soil": {"status": "DEFERRED_AMBIGUOUS_LOCATION"},
                 "market": {"status": "DEFERRED_AMBIGUOUS_LOCATION"},
+                "recommendation_status": "EVIDENCE_INSUFFICIENT",
+                "missing_evidence": ["location"],
             },
+            recommendation_status="LOCATION_REQUIRED",
+            seasonal_crop_ideas=[],
             recommended_alternatives=[],
             decision_plan=None,
             stale_warnings=[ambiguity_msg],
@@ -258,26 +416,78 @@ async def auto_recommend_crops_endpoint(
         )
     evidence["telemetry"] = telemetry
     evidence["fuel"] = telemetry["fuel"] or loc_ctx["fuel"]
-    missing = list(telemetry["missing"])
-    if not telemetry["eligible"] and not missing:
-        exclusions = set((telemetry.get("excluded") or {}).values())
-        missing.append("sowing_window" if exclusions == {"sowing_window"} else "crop_match")
+    telemetry_missing = list(telemetry.get("missing") or [])
+    raw_non_blocking = telemetry.get("non_blocking_missing")
+    non_blocking_missing = (
+        list(raw_non_blocking or [])
+        if raw_non_blocking is not None
+        else [key for key in telemetry_missing if key in _NON_BLOCKING_TELEMETRY_GAPS]
+    )
+    raw_agronomic_missing = telemetry.get("agronomic_missing")
+    raw_blocking_missing = telemetry.get("blocking_missing")
+    if raw_blocking_missing is None:
+        raw_blocking_missing = (
+            raw_agronomic_missing
+            if raw_agronomic_missing is not None
+            else [key for key in telemetry_missing if key not in _NON_BLOCKING_TELEMETRY_GAPS]
+        )
+    blocking_missing = list(raw_blocking_missing or [])
+    agronomic_missing = list(
+        raw_agronomic_missing if raw_agronomic_missing is not None else blocking_missing
+    )
+    seasonal_ideas = _seasonal_crop_ideas(telemetry)
+    context_missing: list[str] = []
     if not eff_state or not eff_district or resolved_loc.get("nearest_reference_district_km") is not None:
-        missing.append("location")
+        context_missing.append("location")
     if not eff_area or eff_area <= 0:
-        missing.append("area")
+        context_missing.append("area")
     if len(plots) > 1:
-        missing.append("plot_selection")
-    if missing:
+        context_missing.append("plot_selection")
+    if "location" in context_missing:
+        # Do not present a state-level season match as a farm-specific idea when
+        # the administrative location cannot be resolved safely.
+        seasonal_ideas = []
+    if not seasonal_ideas and "location" not in context_missing:
+        exclusions = set((telemetry.get("excluded") or {}).values())
+        reason = "sowing_window" if exclusions == {"sowing_window"} else "crop_match"
+        blocking_missing = _dedupe_preserve_order(blocking_missing + [reason])
+        telemetry_missing = _dedupe_preserve_order(telemetry_missing + [reason])
+    blocking_missing = _dedupe_preserve_order(blocking_missing + context_missing)
+    if blocking_missing:
+        missing = _dedupe_preserve_order(telemetry_missing + context_missing)
+        recommendation_status = (
+            "CROP_IDEAS_ONLY" if seasonal_ideas
+            else "LOCATION_REQUIRED" if "location" in context_missing
+            else "NO_SEASONAL_CANDIDATE" if "sowing_window" in missing or "crop_match" in missing
+            else "INSUFFICIENT_AGRONOMIC_EVIDENCE"
+        )
         evidence["missing_evidence"] = missing
+        evidence["blocking_missing_evidence"] = blocking_missing
+        evidence["agronomic_missing_evidence"] = agronomic_missing
+        evidence["non_blocking_evidence"] = non_blocking_missing
         evidence["recommendation_status"] = "EVIDENCE_INSUFFICIENT"
         return AutoDecisionResponse(
             **plot_context,
             location_context=resolved_loc, geo_resolution_status=geo_status,
-            geo_candidates=geo_candidates, data_collection_status=evidence, original_crop_id=orig_id,
+            geo_candidates=geo_candidates,
+            data_collection_status=evidence,
+            original_crop_id=orig_id,
+            recommendation_status=recommendation_status,
+            seasonal_crop_ideas=seasonal_ideas,
+            crop_financial_gate_results=[
+                CropFinancialGateResult(
+                    crop_id=idea.crop_id,
+                    crop_name=idea.crop_name,
+                    status="NOT_EVALUATED",
+                    blocking_evidence=blocking_missing,
+                )
+                for idea in seasonal_ideas
+            ],
             recommended_alternatives=[], decision_plan=None,
             stale_warnings=list(loc_ctx.get("stale_warnings", [])) + [
-                "Income prediction withheld. Missing evidence includes " + ", ".join(s.replace("_", " ") for s in missing) + "."
+                "Income prediction withheld. Blocking evidence missing: "
+                + ", ".join(item.replace("_", " ") for item in blocking_missing)
+                + "."
             ], last_updated_at=last_updated,
             crop_advice_availability=_crop_advice_disclosures(
                 db, state=eff_state, district=eff_district,
@@ -285,6 +495,7 @@ async def auto_recommend_crops_endpoint(
             ),
         )
 
+    missing: list[str] = []
     soil_ctx = loc_ctx["soil"]
     soil_input = SoilObservationInput(
         soil_ph=telemetry["soilgrids"]["ph_level"],
@@ -360,14 +571,13 @@ async def auto_recommend_crops_endpoint(
             if request.budget_inr is not None
             else None
         ),
+        farmer_costs_by_crop=request.farmer_costs_by_crop,
         preferences=DecisionPreferencesInput(
             risk_preference=request.risk_preference,
-            # The ranked_items filter below only surfaces crops whose harvest
-            # price rests on a validated forecast. Allow the VALIDATED model
-            # tier so a crop backed by a validated (but not yet explicitly
-            # promoted) price model is still eligible; otherwise the filter can
-            # never be satisfied unless a model was manually promoted.
-            allow_validated_forecast=True,
+            # Farmer-facing financial alternatives require an explicitly
+            # promoted price model. VALIDATED-but-unpromoted candidates remain
+            # unavailable until the normal promotion workflow approves them.
+            allow_validated_forecast=False,
             include_conditional_crops=False,
         ),
     )
@@ -405,26 +615,31 @@ async def auto_recommend_crops_endpoint(
         )
 
     # Keep the risk-aware ranking. Do not show provisional scores or spot-price
-    # scenarios as an actionable harvest forecast.
+    # scenarios as an actionable harvest forecast. Seasonal candidates are
+    # returned separately and never pass through this financial filter.
     ranked_items = []
     evidence_gaps = set()
+    raw_seasonal_candidate_ids = telemetry.get("seasonal_candidates")
+    if raw_seasonal_candidate_ids is None:
+        raw_seasonal_candidate_ids = telemetry.get("eligible") or []
+    seasonal_candidate_ids = set(raw_seasonal_candidate_ids or [])
+    eligible_crop_ids = set(telemetry.get("eligible") or [])
     for item in plan_resp.ranking.primary_ranked_crops:
-        fin = item.financial_summary
-        if item.crop_id in telemetry["eligible"] and item.feasibility_status.value == "FEASIBLE":
-            if fin.cost_coverage_status != "COMPLETE_COSTS":
-                evidence_gaps.add("cost_coverage")
-            if fin.forecast_status != "VALIDATED_FORECAST" or not fin.forecast_model_version:
-                evidence_gaps.add("price_forecast")
-            if fin.yield_model_status != "ML_VALIDATED":
-                evidence_gaps.add("yield_forecast")
-        if (item.crop_id in telemetry["eligible"] and item.meets_evidence_threshold
-                and fin.cost_coverage_status == "COMPLETE_COSTS"
-                and item.feasibility_status.value == "FEASIBLE" and item.evidence_quality in {"HIGH", "MEDIUM"}
-                and fin.financial_status == "complete" and fin.forecast_status == "VALIDATED_FORECAST"
-                and fin.forecast_model_version and fin.yield_model_status == "ML_VALIDATED"
-                and fin.expected_net_return_inr is not None and fin.expected_net_return_inr > 0
-                and fin.total_costs_inr and fin.total_costs_inr > 0 and fin.conservative_return_inr is not None):
+        gate_blockers = _financial_gate_blockers(
+            item,
+            agronomically_eligible=item.crop_id in eligible_crop_ids,
+        )
+        if item.crop_id in seasonal_candidate_ids:
+            evidence_gaps.update(gate_blockers)
+        if item.crop_id in eligible_crop_ids and not gate_blockers:
             ranked_items.append(item)
+
+    crop_financial_gate_results = _crop_financial_gate_results(
+        seasonal_ideas=seasonal_ideas,
+        ranking=plan_resp.ranking,
+        eligible_crop_ids=eligible_crop_ids,
+        budget_inr=request.budget_inr,
+    )
     orig_net_profit = None
     for item in ranked_items:
         if orig_id and item.crop_id == orig_id:
@@ -444,7 +659,7 @@ async def auto_recommend_crops_endpoint(
         net_p = item.financial_summary.expected_net_return_inr
         inv_req = item.financial_summary.cultivation_investment_inr
         if request.budget_inr is not None:
-            if inv_req is None:
+            if not _finite_number(inv_req) or inv_req < 0:
                 budget_excluded_unknown.append(item.crop_name)
                 continue
             if inv_req > request.budget_inr:
@@ -494,13 +709,25 @@ async def auto_recommend_crops_endpoint(
     if not alt_items:
         if ranked_items and request.budget_inr is not None:
             missing = ["budget_match"]
+        elif evidence_gaps:
+            missing = sorted(evidence_gaps)
+        elif plan_resp.ranking.primary_ranked_crops:
+            missing = ["financial_validation"]
+        elif seasonal_ideas:
+            missing = ["no_financially_validated_candidate"]
         else:
-            missing = sorted(evidence_gaps) or ["verified_crop_match"]
+            missing = ["no_seasonal_candidate"]
 
+    recommendation_status = (
+        "VALIDATED_FINANCIAL" if alt_items
+        else "BUDGET_CONSTRAINED" if ranked_items and request.budget_inr is not None
+        else "CROP_IDEAS_ONLY" if seasonal_ideas
+        else "NO_SEASONAL_CANDIDATE"
+    )
     extra_warnings = list(loc_ctx["stale_warnings"])
     if budget_excluded_unknown:
         extra_warnings.append(
-            "Excluded from budget-qualified recommendations due to unknown investment requirement: "
+            "Excluded from budget-qualified recommendations due to an unknown or invalid investment requirement: "
             + ", ".join(budget_excluded_unknown)
             + "."
         )
@@ -510,6 +737,9 @@ async def auto_recommend_crops_endpoint(
         location_context=resolved_loc,
         geo_resolution_status=geo_status,
         geo_candidates=geo_candidates,
+        recommendation_status=recommendation_status,
+        seasonal_crop_ideas=seasonal_ideas,
+        crop_financial_gate_results=crop_financial_gate_results,
         data_collection_status={
             "weather": {
                 "status": weather_ctx["status"],
@@ -546,7 +776,13 @@ async def auto_recommend_crops_endpoint(
             "district_cropping_intensity": evidence["district_cropping_intensity"],
             "telemetry": telemetry,
             "missing_evidence": missing,
+            "blocking_missing_evidence": [],
+            "agronomic_missing_evidence": agronomic_missing,
+            "financial_missing_evidence": missing if not alt_items else [],
+            "non_blocking_evidence": non_blocking_missing,
             "advisory_gaps": evidence.get("advisory_gaps", []),
+            # Retain the legacy nested value while exposing a more specific
+            # top-level status for newer clients.
             "recommendation_status": "EVIDENCE_INSUFFICIENT" if not alt_items else "VALIDATED_FORECAST",
             "fuel": evidence["fuel"],
             "production_records_available": loc_ctx["production_records_available"],

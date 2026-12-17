@@ -526,6 +526,8 @@ class DecisionOrchestrationService:
                         "amount": item.amount,
                         "unit": item.canonical_downstream_unit(),
                         "notes": item.notes,
+                        "not_applicable": item.not_applicable,
+                        "applicable": item.applicable,
                     }
                     for item in items
                 ]

@@ -113,7 +113,7 @@ def _valid(value, low, high):
 
 
 def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, state, day):
-    """A missing measurement cannot become a default and authorize a crop."""
+    """Keep agronomic screening separate from spot-market and transport freshness checks."""
     soil, weather, nasa, fuel = soil or {}, weather or {}, nasa or {}, fuel or {}
     season = "KHARIF" if 6 <= day.month <= 9 else "ZAID" if 3 <= day.month <= 5 else "RABI"
     checks = {
@@ -129,12 +129,21 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
         "agmarknet": bool(market),
     }
     missing = [k for k, ok in checks.items() if not ok]
+    agronomic_checks = ("soil_ph", "clay", "organic_carbon", "temperature", "moisture", "et0", "rainfall")
+    agronomic_missing = [key for key in agronomic_checks if not checks[key]]
+    non_blocking_missing = [key for key in ("diesel", "omc_source", "agmarknet") if not checks[key]]
     market_names = {
-        profile.canonical_market_name.casefold() for name in market or ()
+        profile.canonical_market_name.casefold()
+        for name in market or ()
         if (profile := agricultural_data_service.get_crop_profile(name))
     }
-    eligible, seasonal_candidates, excluded = [], [], {}
-    seasonal_details = {}
+    eligible: list[str] = []
+    seasonal_candidates: list[str] = []
+    market_unmatched: list[str] = []
+    excluded: dict[str, str] = {}
+    seasonal_details: dict[str, dict] = {}
+    state_name = (state or "").casefold()
+
     for crop in agricultural_data_service.list_supported_crops():
         windows = KAU_ICAR_SUPPLEMENTAL_METADATA.get(crop.crop_id, {}).get("seasons", [])
         compatible = {
@@ -142,13 +151,27 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
             "RABI": {"RABI", "MUNDAKAN", "PUNCHA"},
             "ZAID": {"ZAID", "SUMMER", "PUNCHA"},
         }[season]
-        window = next((
-            w for w in windows if state and state.casefold() in w.region.casefold()
-            and (
-                (w.season_name in compatible and day.month in (w.planting_months or ()))
-                or (w.season_name == "ALL_SEASON" and (not w.planting_months or day.month in w.planting_months))
-            )
-        ), None)
+        window = next(
+            (
+                candidate
+                for candidate in windows
+                if state_name and state_name in candidate.region.casefold()
+                and (
+                    (
+                        candidate.season_name in compatible
+                        and day.month in (candidate.planting_months or ())
+                    )
+                    or (
+                        candidate.season_name == "ALL_SEASON"
+                        and (
+                            not candidate.planting_months
+                            or day.month in candidate.planting_months
+                        )
+                    )
+                )
+            ),
+            None,
+        )
         if window is None:
             excluded[crop.crop_id] = "sowing_window"
         elif checks["soil_ph"] and not crop.ph_tolerable[0] <= soil["ph_level"] <= crop.ph_tolerable[1]:
@@ -156,23 +179,49 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
         elif checks["temperature"] and not crop.temp_tolerable_c[0] <= weather["temperature_c"] <= crop.temp_tolerable_c[1]:
             excluded[crop.crop_id] = "temperature"
         else:
-            # Agronomically suitable for this season/soil/temp even when profit
-            # forecast inputs (fuel/cost/24-mo price model) are still incomplete.
+            # A seasonal possibility is not a verified profit estimate or a
+            # claim that every crop-specific agronomic condition has passed.
             seasonal_candidates.append(crop.crop_id)
             seasonal_details[crop.crop_id] = {
-                "crop_name": crop.crop_name, "region": window.region,
-                "window": window.season_name, "source": window.source,
-                "notes": window.notes, "as_of": day.isoformat(),
+                "crop_name": crop.crop_name,
+                "region": window.region,
+                "window": window.season_name,
+                "source": window.source,
+                "notes": window.notes,
+                "as_of": day.isoformat(),
                 "ph_range": list(crop.ph_tolerable) if checks["soil_ph"] else None,
-                "temperature_range_c": list(crop.temp_tolerable_c) if checks["temperature"] else None,
+                "temperature_range_c": list(crop.temp_tolerable_c)
+                if checks["temperature"]
+                else None,
             }
-            if not (market_names & {crop.crop_name.casefold(), crop.canonical_market_name.casefold()}):
-                excluded[crop.crop_id] = "agmarknet"
-            elif not missing:
+            if not (
+                market_names
+                & {crop.crop_name.casefold(), crop.canonical_market_name.casefold()}
+            ):
+                market_unmatched.append(crop.crop_id)
+            # Financial services enforce price, yield, and cost gates. A same-day
+            # mandi quote or diesel reading is contextual evidence, not a blanket
+            # prerequisite when valid historical evidence may still be available.
+            if not agronomic_missing:
                 eligible.append(crop.crop_id)
-    return dict(season=season, missing=missing, eligible=eligible,
-                seasonal_candidates=seasonal_candidates, seasonal_details=seasonal_details, excluded=excluded,
-                soilgrids=soil, open_meteo=weather, nasa_power=nasa, fuel=fuel, agmarknet=market or [])
+
+    return {
+        "season": season,
+        "missing": missing,
+        "agronomic_missing": agronomic_missing,
+        "blocking_missing": agronomic_missing,
+        "non_blocking_missing": non_blocking_missing,
+        "eligible": eligible,
+        "seasonal_candidates": seasonal_candidates,
+        "seasonal_details": seasonal_details,
+        "market_unmatched_candidates": market_unmatched,
+        "excluded": excluded,
+        "soilgrids": soil,
+        "open_meteo": weather,
+        "nasa_power": nasa,
+        "fuel": fuel,
+        "agmarknet": market or [],
+    }
 
 
 async def collect_telemetry(latitude, longitude, state, district, official_fuel=None, current_market=()):

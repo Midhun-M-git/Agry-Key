@@ -350,7 +350,34 @@ def test_data_quality_status_endpoint_and_auto_recommend_workflow(db_session):
         assert body["data_collection_status"]["soil"]["geographic_resolution"] == "FARM_LEVEL"
         assert body["decision_plan"] is None
         assert body["recommended_alternatives"] == []
+        assert isinstance(body["seasonal_crop_ideas"], list)
+        assert isinstance(body["crop_financial_gate_results"], list)
+        assert all(
+            result["status"] == "NOT_EVALUATED"
+            and "expected_net_profit_inr" not in result
+            for result in body["crop_financial_gate_results"]
+        )
+        assert body["recommendation_status"] in {
+            "CROP_IDEAS_ONLY", "NO_SEASONAL_CANDIDATE", "INSUFFICIENT_AGRONOMIC_EVIDENCE"
+        }
+        assert all(
+            idea["profit_estimate_status"] == "NOT_ESTIMATED"
+            and "expected_net_profit_inr" not in idea
+            for idea in body["seasonal_crop_ideas"]
+        )
         assert "agmarknet" in body["data_collection_status"]["missing_evidence"]
+        assert "agmarknet" in body["data_collection_status"]["non_blocking_evidence"]
+        blocking = set(body["data_collection_status"]["blocking_missing_evidence"])
+        non_blocking = set(body["data_collection_status"]["non_blocking_evidence"])
+        assert blocking.isdisjoint(non_blocking)
+        withholding_warnings = [
+            warning for warning in body["stale_warnings"]
+            if warning.startswith("Income prediction withheld.")
+        ]
+        assert len(withholding_warnings) == 1
+        assert "Blocking evidence missing:" in withholding_warnings[0]
+        assert "agmarknet" not in withholding_warnings[0].lower()
+        assert "diesel" not in withholding_warnings[0].lower()
     finally:
         app.dependency_overrides.clear()
 

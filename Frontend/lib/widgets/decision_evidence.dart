@@ -126,16 +126,157 @@ class DecisionEvidence extends StatelessWidget {
       line(warning, label('Price data is stale', 'വില വിവരം പഴയതാണ്'),
           warning: true);
     }
-    for (final key in ['missing_evidence', 'stale_warnings']) {
-      final items = status[key];
-      if (items is List && items.isNotEmpty) {
-        line(
-            key == 'missing_evidence'
-                ? label('Missing data', 'ലഭ്യമല്ലാത്ത വിവരം')
-                : warning,
-            items.map(readable).join(' · '),
-            warning: true);
+
+    String gateStatusLabel(Object? value) {
+      switch (value) {
+        case 'BLOCKED':
+          return label('financial checks not met', 'സാമ്പത്തിക പരിശോധനകൾ പൂർത്തിയായിട്ടില്ല');
+        case 'BUDGET_CONSTRAINED':
+          return label('does not fit the entered budget', 'നൽകിയ ബജറ്റിൽ പൊരുത്തപ്പെടുന്നില്ല');
+        case 'NOT_EVALUATED':
+          return label('profit not evaluated', 'ലാഭം വിലയിരുത്തിയിട്ടില്ല');
+        default:
+          return readable(value);
       }
+    }
+
+    String gateEvidenceLabel(Object? value) {
+      final key = value.toString();
+      if (malayalam) {
+        switch (key) {
+          case 'agronomic_evidence':
+            return 'കൃഷി വിവരങ്ങൾ';
+          case 'crop_feasibility':
+            return 'വിളയുടെ കൃഷിയോഗ്യത';
+          case 'evidence_coverage':
+            return 'ആവശ്യമായ തെളിവുകൾ';
+          case 'cost_coverage':
+            return 'പൂർണ്ണ കൃഷിച്ചെലവ് വിവരങ്ങൾ';
+          case 'financial_data':
+            return 'സമ്പൂർണ്ണ സാമ്പത്തിക വിവരങ്ങൾ';
+          case 'price_forecast':
+            return 'അംഗീകരിച്ച വില പ്രവചനം';
+          case 'yield_forecast':
+            return 'പരിശോധിച്ച വിളവ് മാതൃക';
+          case 'positive_net_return':
+            return 'പോസിറ്റീവ് അറ്റാദായം';
+          case 'downside_scenario':
+            return 'പ്രതികൂല സാഹചര്യത്തിലെ കണക്ക്';
+          case 'investment_requirement':
+            return 'ആവശ്യമായ നിക്ഷേപ തുക';
+          case 'budget_match':
+            return 'ബജറ്റിനുള്ളിലെ കണക്ക്';
+          case 'financial_evaluation_unavailable':
+            return 'സാമ്പത്തിക വിലയിരുത്തൽ ലഭ്യമല്ല';
+          case 'primary_ranking':
+            return 'പ്രധാന റാങ്കിംഗ് പരിശോധന';
+          default:
+            return readable(value);
+        }
+      }
+      switch (key) {
+        case 'agronomic_evidence':
+          return 'agronomic evidence';
+        case 'crop_feasibility':
+          return 'crop feasibility';
+        case 'evidence_coverage':
+          return 'sufficient evidence coverage';
+        case 'cost_coverage':
+          return 'complete cultivation costs';
+        case 'financial_data':
+          return 'complete financial data';
+        case 'price_forecast':
+          return 'promoted, validated price forecast';
+        case 'yield_forecast':
+          return 'ML-validated yield model';
+        case 'positive_net_return':
+          return 'positive net return';
+        case 'downside_scenario':
+          return 'conservative downside scenario';
+        case 'investment_requirement':
+          return 'known investment requirement';
+        case 'budget_match':
+          return 'a budget-compatible scenario';
+        case 'financial_evaluation_unavailable':
+          return 'financial evaluation unavailable';
+        case 'primary_ranking':
+          return 'primary ranking requirements';
+        default:
+          return readable(value);
+      }
+    }
+
+    final rawGateResults = status['crop_financial_gate_results'];
+    if (rawGateResults is List) {
+      final unverifiedGates = rawGateResults
+          .whereType<Map>()
+          .where((result) => result['status'] != 'FINANCIAL_CHECKS_PASSED')
+          .toList();
+      for (final result in unverifiedGates.take(4)) {
+        final crop = (result['crop_name'] ?? result['crop_id'] ?? '').toString();
+        if (crop.trim().isEmpty) continue;
+        final blockers = result['blocking_evidence'];
+        final blockerText = blockers is List
+            ? blockers.map(gateEvidenceLabel).toSet().join(' · ')
+            : '';
+        final explanations = result['explanation'];
+        final explanationText = explanations is List
+            ? explanations.take(2).map(readable).join(' · ')
+            : '';
+        line(
+          crop,
+          [
+            gateStatusLabel(result['status']),
+            if (blockerText.isNotEmpty) blockerText,
+            if (explanationText.isNotEmpty) explanationText,
+          ].join(' — '),
+          warning: true,
+        );
+      }
+      if (unverifiedGates.length > 4) {
+        line(
+          label('More crops', 'മറ്റു വിളകൾ'),
+          label('${unverifiedGates.length - 4} more not financially verified',
+              '${unverifiedGates.length - 4} വിളകൾക്ക് സാമ്പത്തിക സ്ഥിരീകരണം ലഭിച്ചിട്ടില്ല'),
+          warning: true,
+        );
+      }
+    }
+
+    final hasStructuredGaps = status.containsKey('agronomic_missing_evidence') ||
+        status.containsKey('financial_missing_evidence') ||
+        status.containsKey('non_blocking_evidence') ||
+        status.containsKey('blocking_missing_evidence');
+    if (hasStructuredGaps) {
+      final agronomic = status['agronomic_missing_evidence'];
+      final blocking = status['blocking_missing_evidence'];
+      final contextOnly = blocking is List
+          ? blocking.where((item) => agronomic is! List || !agronomic.contains(item)).toList()
+          : const [];
+      void gapLine(String key, String en, String ml) {
+        final items = status[key];
+        if (items is List && items.isNotEmpty) {
+          line(label(en, ml), items.map(readable).join(' · '), warning: true);
+        }
+      }
+
+      if (contextOnly.isNotEmpty) {
+        line(label('Farm details needed', 'കൃഷിയിട വിവരം ആവശ്യമാണ്'),
+            contextOnly.map(readable).join(' · '), warning: true);
+      }
+      gapLine('agronomic_missing_evidence', 'Agronomy checks', 'കൃഷി പരിശോധനകൾ');
+      gapLine('financial_missing_evidence', 'Profit checks', 'ലാഭ കണക്കിനുള്ള പരിശോധനകൾ');
+      gapLine('non_blocking_evidence', 'Market or fuel context unavailable', 'വിപണി / ഇന്ധന വിവരം ലഭ്യമല്ല');
+    } else {
+      final items = status['missing_evidence'];
+      if (items is List && items.isNotEmpty) {
+        line(label('Missing data', 'ലഭ്യമല്ലാത്ത വിവരം'),
+            items.map(readable).join(' · '), warning: true);
+      }
+    }
+    final staleWarnings = status['stale_warnings'];
+    if (staleWarnings is List && staleWarnings.isNotEmpty) {
+      line(warning, staleWarnings.map(readable).join(' · '), warning: true);
     }
     if (lines.isEmpty) return const SizedBox.shrink();
     return Container(

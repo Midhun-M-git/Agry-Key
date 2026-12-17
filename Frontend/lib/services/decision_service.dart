@@ -238,6 +238,9 @@ class DecisionService {
     double? farmArea,
     String areaUnit = 'acres',
     bool? irrigationAvailable,
+    double? budgetInr,
+    String riskPreference = 'BALANCED',
+    Map<String, List<FarmerCostItemInput>>? farmerCostsByCrop,
   }) async {
     final body = <String, dynamic>{
       if (plotId != null) 'plot_id': plotId,
@@ -257,6 +260,12 @@ class DecisionService {
       if (farmArea != null && farmArea > 0) 'farm_area': farmArea,
       if (irrigationAvailable != null)
         'irrigation_available': irrigationAvailable,
+      if (budgetInr != null) 'budget_inr': budgetInr,
+      'risk_preference': riskPreference,
+      if (farmerCostsByCrop != null && farmerCostsByCrop.isNotEmpty)
+        'farmer_costs_by_crop': farmerCostsByCrop.map(
+          (crop, lines) => MapEntry(crop, lines.map((line) => line.toJson()).toList()),
+        ),
     };
     return ApiService.requestJson(
       method: 'POST',

@@ -1,5 +1,6 @@
-import 'package:agrikey/widgets/decision_evidence.dart';
 import 'dart:async';
+
+import 'package:agrikey/widgets/decision_evidence.dart';
 import 'package:agrikey/l10n/app_localizations.dart';
 import 'package:agrikey/main.dart';
 import 'package:agrikey/models/decision_plan.dart';
@@ -69,6 +70,9 @@ class _FakeDecisionService extends DecisionService {
     double? farmArea,
     String areaUnit = 'acres',
     bool? irrigationAvailable,
+    double? budgetInr,
+    String riskPreference = 'BALANCED',
+    Map<String, List<FarmerCostItemInput>>? farmerCostsByCrop,
   }) {
     if (onAutoRecommend != null) return onAutoRecommend!(geoType);
     return Future.value({});
@@ -235,6 +239,35 @@ void main() {
     }
     expect(find.textContaining('Prediction interval', findRichText: true), findsNothing);
   });
+  testWidgets('per-crop financial gates explain withheld profit scenarios', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DecisionEvidence(
+      status: {
+        'crop_financial_gate_results': [
+          {
+            'crop_id': 'paddy',
+            'crop_name': 'Paddy',
+            'status': 'BLOCKED',
+            'blocking_evidence': ['price_forecast', 'cost_coverage'],
+            'explanation': ['The available price model is not promoted.'],
+          },
+          {
+            'crop_id': 'banana',
+            'crop_name': 'Banana',
+            'status': 'NOT_EVALUATED',
+            'blocking_evidence': ['soil_ph'],
+          },
+        ],
+      },
+    ))));
+
+    expect(find.textContaining('Paddy', findRichText: true), findsOneWidget);
+    expect(find.textContaining('promoted, validated price forecast', findRichText: true), findsOneWidget);
+    expect(find.textContaining('complete cultivation costs', findRichText: true), findsOneWidget);
+    expect(find.textContaining('not promoted', findRichText: true), findsOneWidget);
+    expect(find.textContaining('Banana', findRichText: true), findsOneWidget);
+    expect(find.textContaining('soil ph', findRichText: true), findsOneWidget);
+  });
+
   testWidgets('verified interval, dates and coverage are kept with the forecast', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DecisionEvidence(
       price: {
@@ -634,6 +667,14 @@ void main() {
         'geo_resolution_status': 'RESOLVED',
         'geo_candidates': [],
         'recommended_alternatives': [],
+        'crop_financial_gate_results': [
+          {
+            'crop_id': 'paddy',
+            'crop_name': 'Paddy',
+            'status': 'BLOCKED',
+            'blocking_evidence': ['price_forecast'],
+          },
+        ],
         'stale_warnings': [],
         'data_collection_status': {
           'weather': {'data_quality': 'UNAVAILABLE'},
@@ -659,6 +700,10 @@ void main() {
 
     expect(
       find.textContaining('Missing: a validated price forecast'),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('promoted, validated price forecast', findRichText: true),
       findsOneWidget,
     );
   });

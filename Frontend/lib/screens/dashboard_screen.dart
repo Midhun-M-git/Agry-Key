@@ -488,6 +488,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           'time': DateTime.now().toUtc().toIso8601String(),
           'result': {
             'data_collection_status': result['data_collection_status'],
+            'recommendation_status': result['recommendation_status'],
+            'seasonal_crop_ideas': result['seasonal_crop_ideas'],
+            'crop_financial_gate_results': result['crop_financial_gate_results'],
             'stale_warnings': result['stale_warnings'],
             'recommended_alternatives': result['recommended_alternatives']
           }
@@ -553,6 +556,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final alternatives = result['recommended_alternatives'];
     return {
       if (raw is Map) ...Map<String, dynamic>.from(raw),
+      if (result['recommendation_status'] is String)
+        'recommendation_status': result['recommendation_status'],
+      'seasonal_crop_ideas': seasonalCropIdeasFromResponse(result),
+      'crop_financial_gate_results': result['crop_financial_gate_results'],
       'stale_warnings': result['stale_warnings'],
       if (alternatives is List)
         'byCrop': {
@@ -1508,8 +1515,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             const SizedBox(height: 2),
                             Text(
                               languageCode == 'ml'
-                                  ? 'മണ്ണ്, കാലാവസ്ഥ, വെള്ളം, ഇപ്പോഴത്തെ സീസൺ എന്നിവ പരിഗണിച്ച്'
-                                  : 'Based on your farm, weather, water and current season',
+                                  ? 'സീസൺ അടിസ്ഥാനത്തിലുള്ള സാധ്യതകൾ മാത്രം; പൊരുത്തവും ലാഭവും സ്ഥിരീകരിച്ചിട്ടില്ല.'
+                                  : 'Season-window candidates only; full suitability and profit are not confirmed.',
                               style: TextStyle(
                                 fontSize: 12.5,
                                 color: Colors.grey.shade700,
@@ -1608,6 +1615,136 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
 
     final ml = languageCode == 'ml';
+    final rawIdeas = _homeDataStatus['seasonal_crop_ideas'];
+    final seasonalIdeas = rawIdeas is List
+        ? rawIdeas.whereType<Map>().map(Map<String, dynamic>.from).toList()
+        : const <Map<String, dynamic>>[];
+    final seasonalCrops = seasonalIdeas
+        .map((idea) => (idea['crop_id'] ?? '').toString().trim().toLowerCase())
+        .where((id) => id.isNotEmpty)
+        .toList();
+    final recommendationStatus =
+        (_homeDataStatus['recommendation_status'] ?? '').toString();
+
+    List<String> evidenceKeys(String key) {
+      final raw = _homeDataStatus[key];
+      if (raw is! List) return const [];
+      return raw.map((value) => value.toString()).toSet().toList();
+    }
+
+    String evidenceLabel(String key) {
+      if (ml) {
+        switch (key) {
+          case 'price_forecast':
+            return 'പരിശോധിച്ച വില പ്രവചനം';
+          case 'yield_forecast':
+            return 'പരിശോധിച്ച വിളവ് മാതൃക';
+          case 'cost_coverage':
+            return 'പൂർണ്ണ കൃഷിച്ചെലവ് വിവരങ്ങൾ';
+          case 'soil_ph':
+            return 'മണ്ണിന്റെ pH';
+          case 'temperature':
+            return 'താപനില വിവരം';
+          case 'moisture':
+            return 'മണ്ണിലെ ഈർപ്പം';
+          case 'rainfall':
+            return 'മഴവിവരം';
+          case 'area':
+            return 'കൃഷിയിട വിസ്തീർണം';
+          case 'location':
+            return 'സ്ഥല വിവരം';
+          case 'plot_selection':
+            return 'ഒരു കൃഷിയിടം തിരഞ്ഞെടുക്കുക';
+          default:
+            return key.replaceAll('_', ' ');
+        }
+      }
+      switch (key) {
+        case 'price_forecast':
+          return 'validated price forecast';
+        case 'yield_forecast':
+          return 'ML-validated yield model';
+        case 'cost_coverage':
+          return 'complete cultivation costs';
+        case 'evidence_coverage':
+          return 'sufficient evidence coverage';
+        case 'financial_data':
+          return 'complete financial inputs';
+        case 'positive_net_return':
+          return 'positive net return';
+        case 'downside_scenario':
+          return 'conservative return estimate';
+        case 'soil_ph':
+          return 'soil pH';
+        case 'organic_carbon':
+          return 'soil organic carbon';
+        case 'temperature':
+          return 'current temperature';
+        case 'moisture':
+          return 'soil moisture';
+        case 'et0':
+          return 'evapotranspiration';
+        case 'rainfall':
+          return 'rainfall';
+        case 'budget_match':
+          return 'a budget-compatible scenario';
+        case 'location':
+          return 'a resolved farm location';
+        case 'area':
+          return 'confirmed plot area';
+        case 'plot_selection':
+          return 'one selected plot';
+        case 'sowing_window':
+          return 'a supported planting window';
+        case 'crop_match':
+        case 'no_seasonal_candidate':
+          return 'a crop matching the season and known conditions';
+        case 'agmarknet':
+          return 'a current local mandi observation';
+        case 'diesel':
+        case 'omc_source':
+          return 'official same-day diesel data';
+        case 'financial_validation':
+        case 'no_financially_validated_candidate':
+          return 'a crop passing all financial checks';
+        default:
+          return key.replaceAll('_', ' ');
+      }
+    }
+
+    final financialGaps = evidenceKeys('financial_missing_evidence');
+    final agronomicGaps = evidenceKeys('agronomic_missing_evidence');
+    final contextGaps = evidenceKeys('blocking_missing_evidence');
+    final reasonKeys = financialGaps.isNotEmpty
+        ? financialGaps
+        : agronomicGaps.isNotEmpty
+            ? agronomicGaps
+            : contextGaps.isNotEmpty
+                ? contextGaps
+                : evidenceKeys('missing_evidence');
+    final reasonText = reasonKeys.map(evidenceLabel).join(', ');
+
+    String cropDisplayLabel(String id) {
+      switch (id) {
+        case 'paddy':
+          return ml ? 'നെല്ല്' : 'Paddy';
+        case 'banana':
+          return ml ? 'വാഴ' : 'Banana';
+        case 'groundnut':
+          return ml ? 'നിലക്കടല' : 'Groundnut';
+        case 'coconut':
+          return ml ? 'തെങ്ങ്' : 'Coconut';
+        case 'tapioca':
+          return ml ? 'കപ്പ' : 'Tapioca';
+        case 'ginger':
+          return ml ? 'ഇഞ്ചി' : 'Ginger';
+        case 'vegetables':
+          return ml ? 'പച്ചക്കറികൾ' : 'Vegetables';
+        default:
+          return id;
+      }
+    }
+
     final statusText = _isHomeCropLoading
         ? (ml
             ? 'നിങ്ങളുടെ കൃഷിയിടം പരിശോധിക്കുന്നു…'
@@ -1621,9 +1758,29 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ? (ml
                     ? 'കൃത്യമായ ലാഭ കണക്കിനായി നിങ്ങളുടെ കൃഷിയിടത്തിന്റെ വിവരങ്ങൾ ചേർക്കുക.'
                     : 'Add your farm location and plot size to unlock profit estimates.')
-                : (ml
-                    ? 'ലാഭ പ്രവചനത്തിന് പ്രാദേശിക ചെലവും വിലചരിത്രവും ആവശ്യമാണ്. ഇപ്പോൾ AI ഉപദേശം ചോദിക്കാം അല്ലെങ്കിൽ സ്വന്തം കണക്ക് ചേർക്കാം.'
-                    : 'Profit numbers need local costs and price history. Ask AI for live advice now, or enter your own figures below.');
+                : recommendationStatus == 'CROP_IDEAS_ONLY'
+                    ? (ml
+                        ? 'സീസണിലെ സാധ്യതകൾ മാത്രം — ഇത് ലാഭ പ്രവചനമല്ല. ${reasonText.isEmpty ? 'ലാഭം കണക്കാക്കാൻ ആവശ്യമായ തെളിവുകൾ ഇതുവരെ ലഭ്യമല്ല.' : 'ഇനിയും പരിശോധിക്കേണ്ടത്: $reasonText.'}'
+                        : 'Seasonal possibilities only—not a profit forecast. ${reasonText.isEmpty ? 'Evidence required for a profit estimate is still unavailable.' : 'Still to verify: $reasonText.'}')
+                    : recommendationStatus == 'BUDGET_CONSTRAINED'
+                        ? (ml
+                            ? 'പരിശോധിച്ച കണക്ക് നൽകിയ ബജറ്റിനുള്ളിൽ പൊരുത്തപ്പെടുന്നില്ല അല്ലെങ്കിൽ നിക്ഷേപ തുക ലഭ്യമല്ല.'
+                            : 'No verified scenario fits the entered budget, or its investment requirement is unavailable.')
+                        : recommendationStatus == 'LOCATION_REQUIRED'
+                            ? (ml
+                                ? 'വിള വിവരം ലഭിക്കാൻ കൃഷിയിടത്തിന്റെ സ്ഥലം സ്ഥിരീകരിക്കുക.'
+                                : 'Confirm the farm location before showing crop ideas.')
+                            : recommendationStatus == 'NO_SEASONAL_CANDIDATE'
+                                ? (ml
+                                    ? 'നിലവിലെ സീസണും ലഭ്യമായ കൃഷി വിവരങ്ങളും പൊരുത്തപ്പെടുന്ന വിള കണ്ടെത്തിയില്ല.'
+                                    : 'No catalog crop matched the current season and known conditions.')
+                                : recommendationStatus == 'INSUFFICIENT_AGRONOMIC_EVIDENCE'
+                                    ? (ml
+                                        ? 'മണ്ണ് അല്ലെങ്കിൽ കാലാവസ്ഥാ വിവരങ്ങൾ അപൂർണ്ണമാണ്; വിളയുടെ പൊരുത്തം സ്ഥിരീകരിച്ചിട്ടില്ല.'
+                                        : 'Soil or weather evidence is incomplete; crop suitability has not been confirmed.')
+                                    : (ml
+                                        ? 'ലാഭ പ്രവചനത്തിന് പ്രാദേശിക ചെലവും പരിശോധിച്ച വിലയും വിളവ് വിവരങ്ങളും ആവശ്യമാണ്.'
+                                        : 'A profit estimate requires validated local price, yield, and cost evidence.');
 
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Container(
@@ -1745,6 +1902,56 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ],
               ),
             ),
+            if (seasonalCrops.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                ml
+                    ? 'സീസണിലെ സാധ്യതകൾ — ലാഭ കണക്കല്ല'
+                    : 'Seasonal possibilities — no profit estimate',
+                style: const TextStyle(
+                  color: Color(0xFFCCF5E5),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final id in seasonalCrops)
+                    ActionChip(
+                      color: const WidgetStatePropertyAll(Color(0xFF315C49)),
+                      side: BorderSide(
+                          color:
+                              const Color(0xFFB7D7C6).withValues(alpha: 0.8)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                        side: BorderSide.none,
+                      ),
+                      label: Text(
+                        cropDisplayLabel(id),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      onPressed: () {
+                        final label = cropDisplayLabel(id);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => AIAssistantScreen(
+                              plantedCrop: label,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Row(
               children: [

@@ -182,6 +182,29 @@ def test_farmer_input_precedence_over_db_and_estimates():
         db.close()
 
 
+def test_farmer_not_applicable_costs_are_accounted_without_becoming_zero_or_missing():
+    res = cultivation_cost_service.estimate_cost(
+        crop_name="Paddy",
+        area_acres=1.0,
+        farmer_costs=[
+            {"category": "packaging", "not_applicable": True},
+            {"category": "transportation", "applicable": False},
+            {"category": "labour", "amount": 0.0, "unit": "INR/acre"},
+        ],
+    )
+    by_category = {item["category"]: item for item in res["expense_breakdown"]}
+
+    assert by_category["packaging"]["status"] == "NOT_APPLICABLE"
+    assert by_category["packaging"]["total_cost_inr"] is None
+    assert by_category["packaging"]["metadata"]["attestation"] == "farmer_marked_not_applicable"
+    assert by_category["transportation"]["status"] == "NOT_APPLICABLE"
+    assert by_category["labour"]["status"] == "FARMER_PROVIDED"
+    assert by_category["labour"]["total_cost_inr"] == 0.0
+    assert "packaging" not in res["missing_expense_categories"]
+    assert "transportation" not in res["missing_expense_categories"]
+    assert "labour" not in res["missing_expense_categories"]
+
+
 def test_multiple_cultivation_areas_and_confidence_classification():
     """7 & 8. Verifies scaling across multiple cultivation areas and HIGH/MEDIUM/LOW/INSUFFICIENT confidence."""
     inputs = [

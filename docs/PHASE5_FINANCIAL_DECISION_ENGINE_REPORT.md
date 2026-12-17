@@ -163,3 +163,27 @@ returns span 30,000 to 130,000/ha. M4 includes three catalog cycles and
 runs sensitivity analysis. Real projections apply the specified or disclosed
 marketable percentage before pricing. These fixtures validate the arithmetic
 and interfaces independently of model promotion and local data availability.
+
+## Forecast outcome integrity addendum (2026-12-17)
+
+- Forecast actuals now carry `actual_evaluation_version`. The `target_period_v1`
+  evaluator recomputes outcomes from valid market evidence for the complete
+  target period (calendar month, Monday–Sunday week, or exact day), and refuses
+  to evaluate until that period is closed and the forecast was created before
+  the period began. Repeated requests for one model/scope/origin/target period
+  are treated as one comparison.
+- The `b8a9c0d1e2f3` migration marks prior actuals `legacy_unverified`, clears
+  cached observed counts/MAE so they cannot continue to influence live metrics,
+  and enforces that a stored actual value and its evaluation-version marker are
+  present together. The prediction-history endpoint withholds numeric legacy
+  actuals and identifies them as unverified until recomputed from evidence.
+- Current local validation: **500 backend tests passed, 4 skipped, 10 warnings**;
+  the SQLite Alembic chain upgraded, passed `alembic check`, downgraded to base,
+  and upgraded again. A migration regression also verifies legacy-label
+  backfill, metric invalidation, the provenance constraint, and downgrade/
+  re-upgrade behavior.
+- These tests are not a PostgreSQL deployment run, Flutter test/build, staging
+  acceptance, or production-data audit. Synthetic regression fixtures do not
+  prove forecast accuracy or farmer outcomes; production decisions still
+  require real, source-verified, chronologically held-out observations and
+  monitored pilot results.

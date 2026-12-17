@@ -18,6 +18,7 @@ from app.routers.onboarding import get_authorized_farmer_profile
 from app.services.adaptive_agro_engine import AdaptiveAgroEngine
 from app.services.farm_telemetry import build_energy_coupled_knowledge_base, cached
 from app.services.market_routes import _routed_markets
+from app.routers.decision import _seasonal_crop_ideas
 
 
 def test_prequential_errors_are_before_update_not_training_errors():
@@ -126,6 +127,37 @@ def test_sowing_and_extremes_are_hard_gates():
     no_soil = build_energy_coupled_knowledge_base(**{**args, "soil": None})
     assert no_soil["seasonal_details"]["paddy"]["ph_range"] is None
     assert "paddy" not in build_energy_coupled_knowledge_base(**{**args, "state": ""})["seasonal_candidates"]
+
+
+def test_market_and_fuel_freshness_do_not_block_crop_candidates_or_create_profit():
+    day = date(2026, 6, 10)
+    args = dict(
+        day=day,
+        state="Kerala",
+        soil={"ph_level": 6, "clay_percent": 20, "organic_carbon_percent": 1},
+        weather={"temperature_c": 26, "topsoil_m3_m3": 0.2, "et0_mm": 4},
+        nasa={"annual_rainfall_mm": 2000},
+        market=[],
+        fuel=None,
+    )
+    result = build_energy_coupled_knowledge_base(**args)
+
+    assert result["agronomic_missing"] == []
+    assert {"diesel", "omc_source", "agmarknet"}.issubset(result["non_blocking_missing"])
+    assert {"diesel", "omc_source", "agmarknet"}.issubset(result["missing"])
+    assert "paddy" in result["seasonal_candidates"]
+    assert "paddy" in result["eligible"]
+
+    # Unknown agronomic values can yield a conditional seasonal possibility,
+    # but never an authorized crop or an estimated return.
+    args["soil"] = None
+    conditional = build_energy_coupled_knowledge_base(**args)
+    assert "paddy" in conditional["seasonal_candidates"]
+    assert "paddy" not in conditional["eligible"]
+    paddy = next(idea for idea in _seasonal_crop_ideas(conditional) if idea.crop_id == "paddy")
+    assert paddy.suitability_status == "CONDITIONAL"
+    assert paddy.profit_estimate_status == "NOT_ESTIMATED"
+    assert not hasattr(paddy, "expected_net_profit_inr")
 
 
 def test_cache_deduplicates_concurrent_fetches():

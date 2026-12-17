@@ -153,14 +153,11 @@ def test_selected_plot_does_not_bypass_missing_evidence(db_session, monkeypatch)
     assert body["original_crop_net_profit_inr"] is None
 
 
-def test_auto_recommend_surfaces_validated_forecast_without_promoted_model(db_session, monkeypatch):
-    """A crop backed by a VALIDATED (not yet PROMOTED) price model must still be
-    recommended.
+def test_auto_recommend_withholds_validated_forecast_without_promoted_model(db_session, monkeypatch):
+    """Validated-but-unpromoted price models must not power financial recommendations.
 
-    The endpoint filter requires ``forecast_status == "VALIDATED_FORECAST"``, which
-    only a model in the allowed ``PROMOTED``/``VALIDATED`` tier can produce. If the
-    request preferences do not allow the VALIDATED tier, that filter can never be
-    satisfied and ``recommended_alternatives`` is silently empty.
+    Auto recommendations only opt into explicitly PROMOTED models. An observed
+    market price without a promoted forecast remains advisory, not a forecast.
     """
     import app.routers.decision as decision_module
 
@@ -193,8 +190,8 @@ def test_auto_recommend_surfaces_validated_forecast_without_promoted_model(db_se
     financial_summary = SimpleNamespace(
         cost_coverage_status="COMPLETE_COSTS",
         financial_status="complete",
-        forecast_status="VALIDATED_FORECAST",
-        forecast_model_version="paddy-price-v1",
+        forecast_status="UNAVAILABLE_NO_PROMOTED_MODEL",
+        forecast_model_version=None,
         yield_model_status="ML_VALIDATED",
         yield_model_version="paddy-yield-v1",
         included_transport_inr=1250.0,
@@ -204,8 +201,8 @@ def test_auto_recommend_surfaces_validated_forecast_without_promoted_model(db_se
         optimistic_return_inr=80000.0,
         cultivation_investment_inr=20000.0,
         expected_price_inr_per_tonne=25000.0,
-        price_source_type="VALIDATED_FORECAST",
-        price_source="MarketPriceForecaster",
+        price_source_type="OBSERVED_MARKET_PRICE",
+        price_source="District mandi observations",
         price_observation_date=None,
         price_target_date=None,
         price_is_stale=False,
@@ -222,11 +219,20 @@ def test_auto_recommend_surfaces_validated_forecast_without_promoted_model(db_se
         financial_summary=financial_summary,
         risk_assessment=SimpleNamespace(yield_range_t_ha={"expected": 3.2}, disclaimer="not a probability"),
         risks=["Weather risk"],
-        rank_explanation="Ranked first on complete, validated evidence.",
+        rank_explanation="No promoted price model is available for a farmer-facing forecast.",
+        qualification_warnings=[],
     )
 
-    def fake_plan_farm_decisions(*args, **kwargs):
-        return SimpleNamespace(ranking=SimpleNamespace(primary_ranked_crops=[ranked_item]), warnings=[])
+    def fake_plan_farm_decisions(plan_req, **kwargs):
+        captured["planner_allow_validated_forecast"] = plan_req.preferences.allow_validated_forecast
+        return SimpleNamespace(
+            ranking=SimpleNamespace(
+                primary_ranked_crops=[ranked_item],
+                conditional_ranked_crops=[],
+                excluded_crops=[],
+            ),
+            warnings=[],
+        )
 
     monkeypatch.setattr(
         decision_module.decision_orchestration_service, "plan_farm_decisions", fake_plan_farm_decisions
@@ -240,13 +246,14 @@ def test_auto_recommend_surfaces_validated_forecast_without_promoted_model(db_se
     assert response.status_code == 200, response.text
     body = response.json()
 
-    assert captured["allow_validated_forecast"] is True
-    assert body["data_collection_status"]["recommendation_status"] == "VALIDATED_FORECAST"
-    assert len(body["recommended_alternatives"]) == 1
-    alternative = body["recommended_alternatives"][0]
-    assert alternative["crop_id"] == "paddy"
-    assert alternative["forecast_verified"] is True
-    assert alternative["included_transport_inr"] == 1250
+    assert captured["allow_validated_forecast"] is False
+    assert captured["planner_allow_validated_forecast"] is False
+    assert body["recommendation_status"] == "CROP_IDEAS_ONLY"
+    assert body["data_collection_status"]["recommendation_status"] == "EVIDENCE_INSUFFICIENT"
+    assert body["recommended_alternatives"] == []
+    assert body["crop_financial_gate_results"][0]["status"] == "BLOCKED"
+    assert body["crop_financial_gate_results"][0]["blocking_evidence"] == ["price_forecast"]
+    assert body["data_collection_status"]["financial_missing_evidence"] == ["price_forecast"]
     assert "paddy" in body["data_collection_status"]["telemetry"]["crop_outlook"]
 
 
