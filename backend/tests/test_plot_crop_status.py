@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 import pytest
+from types import SimpleNamespace
 
 from app.core.database import SessionLocal, get_db
 from app.core.security import create_access_token
@@ -150,6 +151,100 @@ def test_selected_plot_does_not_bypass_missing_evidence(db_session, monkeypatch)
     assert body["recommended_alternatives"] == []
     assert body["decision_plan"] is None
     assert body["original_crop_net_profit_inr"] is None
+
+
+def test_auto_recommend_surfaces_validated_forecast_without_promoted_model(db_session, monkeypatch):
+    """A crop backed by a VALIDATED (not yet PROMOTED) price model must still be
+    recommended.
+
+    The endpoint filter requires ``forecast_status == "VALIDATED_FORECAST"``, which
+    only a model in the allowed ``PROMOTED``/``VALIDATED`` tier can produce. If the
+    request preferences do not allow the VALIDATED tier, that filter can never be
+    satisfied and ``recommended_alternatives`` is silently empty.
+    """
+    import app.routers.decision as decision_module
+
+    user, _, plot = _create_farmer_with_plot(db_session, "+919876591002")
+
+    async def eligible_telemetry(*args, **kwargs):
+        return {
+            "missing": [],
+            "eligible": ["paddy"],
+            "fuel": None,
+            "excluded": {},
+            "season": "VIRIPPU",
+            "open_meteo": {"temperature_c": 28.5},
+            "soilgrids": {"ph_level": 6.5, "organic_carbon_percent": 1.2, "soil_texture": "loam"},
+        }
+
+    monkeypatch.setattr("app.routers.decision.collect_telemetry", eligible_telemetry)
+
+    captured: dict = {}
+
+    def fake_apply_authoritative_farm_profile(plan_req, *, profile, db):
+        captured["allow_validated_forecast"] = plan_req.preferences.allow_validated_forecast
+        return plan_req, [], {}
+
+    monkeypatch.setattr(
+        "app.routers.decision.apply_authoritative_farm_profile",
+        fake_apply_authoritative_farm_profile,
+    )
+
+    financial_summary = SimpleNamespace(
+        cost_coverage_status="COMPLETE_COSTS",
+        financial_status="complete",
+        forecast_status="VALIDATED_FORECAST",
+        forecast_model_version="paddy-price-v1",
+        yield_model_status="ML_VALIDATED",
+        yield_model_version="paddy-yield-v1",
+        expected_net_return_inr=60000.0,
+        total_costs_inr=20000.0,
+        conservative_return_inr=35000.0,
+        optimistic_return_inr=80000.0,
+        cultivation_investment_inr=20000.0,
+        expected_price_inr_per_tonne=25000.0,
+        price_source_type="VALIDATED_FORECAST",
+        price_source="MarketPriceForecaster",
+        price_observation_date=None,
+        price_target_date=None,
+        price_is_stale=False,
+        price_lower_inr_per_tonne=23000.0,
+        price_upper_inr_per_tonne=27000.0,
+    )
+    ranked_item = SimpleNamespace(
+        crop_id="paddy",
+        crop_name="Paddy",
+        feasibility_status=SimpleNamespace(value="FEASIBLE"),
+        meets_evidence_threshold=True,
+        evidence_quality="HIGH",
+        evidence_coverage_pct=100.0,
+        financial_summary=financial_summary,
+        risk_assessment=SimpleNamespace(yield_range_t_ha={"expected": 3.2}, disclaimer="not a probability"),
+        risks=["Weather risk"],
+        rank_explanation="Ranked first on complete, validated evidence.",
+    )
+
+    def fake_plan_farm_decisions(*args, **kwargs):
+        return SimpleNamespace(ranking=SimpleNamespace(primary_ranked_crops=[ranked_item]), warnings=[])
+
+    monkeypatch.setattr(
+        decision_module.decision_orchestration_service, "plan_farm_decisions", fake_plan_farm_decisions
+    )
+
+    response = TestClient(app).post(
+        "/api/v1/decision/auto-recommend",
+        headers={"Authorization": f"Bearer {create_access_token(subject=str(user.id))}"},
+        json={"plot_id": plot.id},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert captured["allow_validated_forecast"] is True
+    assert body["data_collection_status"]["recommendation_status"] == "VALIDATED_FORECAST"
+    assert len(body["recommended_alternatives"]) == 1
+    alternative = body["recommended_alternatives"][0]
+    assert alternative["crop_id"] == "paddy"
+    assert alternative["forecast_verified"] is True
 
 
 def test_learning_prediction_matches_migration_float():
