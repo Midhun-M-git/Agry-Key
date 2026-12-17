@@ -1,3 +1,4 @@
+import 'crop_reason.dart';
 import 'package:flutter/material.dart';
 import '../services/planting_cycle.dart';
 import '../utils/decision_evidence_utils.dart';
@@ -27,12 +28,7 @@ class CropOptions extends StatelessWidget {
             sameCrop(current, '${row['crop_id']}', name)) {
           continue;
         }
-        final net = (row['expected_net_profit_inr'] as num).round();
-        cards.add(_option(name, [
-          ml
-              ? 'പ്രതീക്ഷിക്കുന്ന അറ്റാദായം ₹$net'
-              : 'Estimated net return ₹$net',
-          if (row['explanation'] != null) '${row['explanation']}',
+        cards.add(_option(name, '${row['crop_id']}', row, cards.isEmpty, [
           if (row['main_risks'] is List)
             ...(row['main_risks'] as List).whereType<String>().take(2),
         ]));
@@ -69,24 +65,31 @@ class CropOptions extends StatelessWidget {
         final temp = weather is Map ? weather['temperature_c'] : null;
         final range = info['ph_range'];
         final temperatures = info['temperature_range_c'];
-        cards.add(_option(ml ? (_names[id] ?? name) : name, [
-          ml
-              ? '$region $window നടീൽ സമയത്തിന് യോജിക്കുന്നു.'
-              : 'The ${'$region $window'.trim()} planting window matches this month.',
-          if (ph is num && range is List && range.length == 2)
-            '${ml ? 'മണ്ണിന്റെ ഏകദേശ pH' : 'Estimated soil pH'} $ph · ${ml ? 'വിളയുടെ പരിധി' : 'crop range'} ${range.join('–')}'
-          else
-            ml
-                ? 'മണ്ണിന്റെ pH പരിശോധിക്കുക.'
-                : 'Check soil pH before planting.',
-          if (temp is num && temperatures is List && temperatures.length == 2)
-            '${ml ? 'താപനില' : 'Current temperature'} $temp°C · ${ml ? 'വിളയുടെ പരിധി' : 'crop range'} ${temperatures.join('–')}°C'
-          else
-            ml ? 'താപനില പരിശോധിക്കുക.' : 'Confirm the local temperature.',
-          if (info['notes'] != null) '${info['notes']}',
-          if (info['source'] != null)
-            '${info['source']} · ${info['as_of'] ?? ''}',
-        ]));
+        cards.add(_option(
+            ml ? (_names[id] ?? name) : name,
+            id,
+            const {},
+            false,
+            [
+              ml
+                  ? '$region $window നടീൽ സമയത്തിന് യോജിക്കുന്നു.'
+                  : 'The ${'$region $window'.trim()} planting window matches this month.',
+              if (ph is num && range is List && range.length == 2)
+                '${ml ? 'മണ്ണിന്റെ ഏകദേശ pH' : 'Estimated soil pH'} $ph · ${ml ? 'വിളയുടെ പരിധി' : 'crop range'} ${range.join('–')}'
+              else
+                ml
+                    ? 'മണ്ണിന്റെ pH പരിശോധിക്കുക.'
+                    : 'Check soil pH before planting.',
+              if (temp is num &&
+                  temperatures is List &&
+                  temperatures.length == 2)
+                '${ml ? 'താപനില' : 'Current temperature'} $temp°C · ${ml ? 'വിളയുടെ പരിധി' : 'crop range'} ${temperatures.join('–')}°C'
+              else
+                ml ? 'താപനില പരിശോധിക്കുക.' : 'Confirm the local temperature.',
+              if (info['notes'] != null) '${info['notes']}',
+              if (info['source'] != null)
+                '${info['source']} · ${info['as_of'] ?? ''}',
+            ]));
       }
     }
     if (!financial && telemetry is! Map) return const SizedBox.shrink();
@@ -106,35 +109,50 @@ class CropOptions extends StatelessWidget {
         ...cards.take(3),
         if (cards.length > 3)
           ExpansionTile(
+              key: const PageStorageKey('more-seasonal-crops'),
               title: Text(ml ? 'കൂടുതൽ വിളകൾ' : 'More crops'),
               children: cards.skip(3).toList()),
       ]
     ]);
   }
 
-  Widget _option(String name, List<String> reasons) => Card(
-      color: const Color(0xfff2f8f3),
-      margin: const EdgeInsets.only(top: 10),
-      child: Padding(
-          padding: const EdgeInsets.all(14),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(name,
-                style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
-                    color: Color(0xff164830))),
-            for (final reason in reasons.where((s) => s.trim().isNotEmpty))
-              Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(reason,
-                      style: const TextStyle(
-                          color: Color(0xff284438), height: 1.35))),
-            if (onAsk != null)
-              TextButton(
-                  onPressed: () => onAsk!(name),
-                  child: Text(ml ? 'കൂടുതൽ ചോദിക്കുക' : 'Ask about $name')),
-          ])));
+  Widget _option(
+          String name, String id, Map row, bool best, List<String> reasons) =>
+      Card(
+          key: ValueKey(id),
+          color: const Color(0xfff2f8f3),
+          margin: const EdgeInsets.only(top: 10),
+          child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                            color: Color(0xff164830))),
+                    for (final reason
+                        in reasons.where((s) => s.trim().isNotEmpty))
+                      Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(reason,
+                              style: const TextStyle(
+                                  color: Color(0xff284438), height: 1.35))),
+                    CropReason(
+                        key: ObjectKey(status),
+                        name: name,
+                        id: id,
+                        status: status,
+                        item: row,
+                        best: best,
+                        ml: ml),
+                    if (onAsk != null)
+                      TextButton(
+                          onPressed: () => onAsk!(name),
+                          child: Text(
+                              ml ? 'കൂടുതൽ ചോദിക്കുക' : 'Ask about $name')),
+                  ])));
   static const _names = {
     'paddy': 'നെല്ല്',
     'banana': 'വാഴ',

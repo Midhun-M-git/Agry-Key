@@ -172,6 +172,7 @@ class FinancialSummarySnapshot(BaseModel):
     financial_status: str
     expected_revenue_inr: Optional[float] = None
     cultivation_investment_inr: Optional[float] = None
+    included_transport_inr: Optional[float] = None
     total_costs_inr: Optional[float] = None
     cost_per_ha_inr: Optional[float] = None
     expected_net_return_inr: Optional[float] = None

@@ -54,7 +54,8 @@ void main() {
       }
     });
     expect(find.textContaining('₹1000'), findsOneWidget);
-    expect(find.text('Ranked for lower downside risk'), findsOneWidget);
+    expect(
+        find.textContaining('Ranked for lower downside risk'), findsOneWidget);
     expect(find.text('Price volatility'), findsOneWidget);
   });
 
@@ -82,5 +83,52 @@ void main() {
       }
     });
     expect(find.textContaining('Confirm one plot'), findsOneWidget);
+  });
+
+  testWidgets('plot costs, trip estimate, fertilizer and limited coverage',
+      (tester) async {
+    await show(tester, const {
+      'byCrop': {
+        'banana': {
+          'crop_id': 'banana',
+          'crop_name': 'Banana',
+          'forecast_verified': true,
+          'expected_net_profit_inr': 12000,
+          'total_cultivation_cost_inr': 8000,
+          'investment_requirement_inr': 7500,
+          'included_transport_inr': 600
+        }
+      },
+      'telemetry': {
+        'area_acres': 2,
+        'crop_outlook': {
+          'banana': {
+            'other_plot_reports': 4,
+            'matching_plot_reports': 0,
+            'district': 'Palakkad',
+            'forecast_days': 6,
+            'temperature_days_in_range': 5,
+            'as_of': '2026-12-17'
+          }
+        }
+      }
+    });
+    expect(find.textContaining('The best crop to grow is Banana because'),
+        findsOneWidget);
+    expect(find.textContaining('includes ₹600.00'), findsOneWidget);
+    expect(find.textContaining('0 reported Banana'), findsOneWidget);
+    expect(find.textContaining('5 of 6 days'), findsOneWidget);
+    await tester.tap(find.text('Estimate transport and fertilizer'));
+    await tester.pumpAndSettle();
+    const inputs = ['10', '2', '20', '100', '150', '25'];
+    for (var i = 0; i < inputs.length; i++) {
+      await tester.enterText(find.byType(TextFormField).at(i), inputs[i]);
+      await tester.pump();
+    }
+    expect(find.textContaining('totalling ₹500.00'), findsOneWidget);
+    expect(find.textContaining('50.00 kg'), findsOneWidget);
+    await tester.enterText(find.byType(TextFormField).at(2), '0');
+    await tester.pump();
+    expect(find.textContaining('totalling'), findsNothing);
   });
 }

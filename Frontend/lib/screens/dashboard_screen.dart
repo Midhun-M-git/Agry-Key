@@ -1,3 +1,4 @@
+import '../widgets/crop_reason.dart';
 import '../widgets/crop_options.dart';
 import '../widgets/decision_evidence.dart';
 import '../utils/date_time_utils.dart';
@@ -1439,6 +1440,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               _read(text);
             },
           ),
+          if (!_homeIsSowed)
+            Card(
+              color: const Color(0xfff2f8f3),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: CropReason(
+                  key: ObjectKey(_homeDataStatus['byCrop']?[crop.cropId]),
+                  name: crop.cropNameEn,
+                  id: crop.cropId,
+                  acres: knowledgeBase.plotAreaAcres,
+                  status: _homeDataStatus,
+                  item: _homeDataStatus['byCrop']?[crop.cropId] ?? const {},
+                  best: crop.cropId == knowledgeBase.recommendedCrop.cropId,
+                  ml: languageCode == 'ml',
+                ),
+              ),
+            ),
           if (_homeIsSowed || recommendations.isEmpty) options(),
           if (!_homeIsSowed && recommendations.isNotEmpty) ...[
             const SizedBox(height: 12),

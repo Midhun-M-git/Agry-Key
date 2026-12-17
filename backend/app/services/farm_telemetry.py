@@ -68,13 +68,20 @@ async def _soil(lat, lon):
 
 async def _weather(lat, lon):
     raw = await _json(settings.OPEN_METEO_FORECAST_URL, {
-        "latitude": lat, "longitude": lon, "timezone": "Asia/Kolkata", "forecast_days": 1,
-        "current": "temperature_2m,soil_moisture_0_to_1cm", "daily": "et0_fao_evapotranspiration",
+        "latitude": lat, "longitude": lon, "timezone": "Asia/Kolkata", "forecast_days": 7,
+        "current": "temperature_2m,soil_moisture_0_to_1cm", "daily": "et0_fao_evapotranspiration,temperature_2m_min,temperature_2m_max",
     })
     current = raw["current"]
     if raw["daily"]["time"][0] != today_ist().isoformat() or current["time"][:10] != today_ist().isoformat():
         return None
-    return dict(temperature_c=current.get("temperature_2m"), topsoil_m3_m3=current.get("soil_moisture_0_to_1cm"),
+    daily = raw["daily"]
+    temperatures = {
+        stamp: [low, high]
+        for stamp, low, high in zip(daily["time"], daily.get("temperature_2m_min") or [],
+                                    daily.get("temperature_2m_max") or [])
+        if _valid(low, -50, 60) and _valid(high, low, 60)
+    }
+    return dict(daily_temperature_c=temperatures, temperature_c=current.get("temperature_2m"), topsoil_m3_m3=current.get("soil_moisture_0_to_1cm"),
                 et0_mm=raw["daily"]["et0_fao_evapotranspiration"][0], time=current["time"])
 
 

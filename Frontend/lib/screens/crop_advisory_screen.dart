@@ -1,3 +1,4 @@
+import '../widgets/crop_reason.dart';
 import '../widgets/crop_options.dart';
 import '../services/planting_cycle.dart';
 import '../widgets/decision_evidence.dart';
@@ -1117,7 +1118,17 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                           ),
                         ),
                       ],
-                      if (item['explanation'] != null) ...[
+                      if (verified)
+                        CropReason(
+                          key: ObjectKey(item),
+                          name: item['crop_name'].toString(),
+                          id: item['crop_id'].toString(),
+                          item: item,
+                          status: dataStatus ?? const {},
+                          best: identical(item, alts.first),
+                          ml: Localizations.localeOf(context).languageCode == 'ml',
+                        )
+                      else if (item['explanation'] != null) ...[
                         const SizedBox(height: 8),
                         Text(
                           '${item['explanation']}',

@@ -1033,6 +1033,8 @@ class FinancialDecisionService:
             ),
             "selling_expense_notes": selling_exp_notes,
             "transport_included_in_cultivation": transport_in_cultivation,
+            "included_transport_inr": cost_breakdown_by_cat["transportation"].get("total_cost_inr")
+            if transport_in_cultivation else None,
             "total_costs_inr": float(total_all_costs) if total_all_costs is not None else None,
             "expected_net_profit_inr": float(net_profit) if net_profit is not None else None,
             "profit_per_acre_inr": float(profit_per_acre) if profit_per_acre is not None else None,
