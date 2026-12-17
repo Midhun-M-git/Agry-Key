@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -48,11 +49,14 @@ def _register_and_token(
     full_name: str = "Test Farmer",
     password: str = "SecretPass@123",
 ) -> tuple[int, str]:
+    with patch("app.routers.auth.generate_otp_code", return_value="471251"):
+        assert client.post("/api/v1/auth/request-otp", json={"phone_number": phone_number}).status_code == 200
     reg = client.post(
         "/api/v1/auth/register",
         json={
             "phone_number": phone_number,
             "password": password,
+            "otp": "471251",
             "full_name": full_name,
             "role": role.value,
             "preferred_language": "ml",

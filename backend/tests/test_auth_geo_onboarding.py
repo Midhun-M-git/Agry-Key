@@ -50,7 +50,10 @@ def test_i18n_translations():
 
 def test_user_registration_and_login_flow():
     # 1. Register User
+    with patch("app.routers.auth.generate_otp_code", return_value="471251"):
+        assert client.post("/api/v1/auth/request-otp", json={"phone_number": "+919876543210"}).status_code == 200
     reg_payload = {
+        "otp": "471251",
         "phone_number": "+919876543210",
         "password": "SecretPassword123",
         "full_name": "Sreekumar Farmer",
