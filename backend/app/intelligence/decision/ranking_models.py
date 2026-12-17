@@ -183,6 +183,14 @@ class FinancialSummarySnapshot(BaseModel):
     price_unit: Optional[str] = None
     expected_price_inr_per_tonne: Optional[float] = None
     forecast_status: str
+    price_source_type: Optional[str] = None
+    price_source: Optional[str] = None
+    price_observation_date: Optional[str] = None
+    price_target_date: Optional[str] = None
+    price_is_stale: Optional[bool] = None
+    price_lower_inr_per_tonne: Optional[float] = None
+    price_upper_inr_per_tonne: Optional[float] = None
+    yield_model_version: Optional[str] = None
     cost_coverage_status: Optional[str] = None
     cost_basis: Optional[str] = "A2"
     completeness_status: Optional[str] = None

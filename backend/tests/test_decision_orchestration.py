@@ -1366,3 +1366,66 @@ def test_restored_missing_provenance_farmer_metadata_cents_total_water_and_discl
     assert len(resp_full.disclaimers) == 2
     assert all(isinstance(d, str) and len(d) > 20 for d in resp_full.disclaimers)
 
+
+
+@pytest.mark.parametrize("area,unit,price", [(0.5, "kg", 25), (2, "quintal", 2500), (3, "tonne", 25000)])
+def test_validated_finance_reaches_allocation(monkeypatch, area, unit, price):
+    """Only model inference is stubbed. Exercise M1 through allocation and sensitivity."""
+    from datetime import timedelta
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.core.database import Base
+    from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
+    from app.services.financial_decision_service import today_ist, price_forecaster_service
+    from app.services.yield_estimation_service import yield_forecaster
+
+    origin = today_ist()
+    target = origin + timedelta(days=KAU_ICAR_SUPPLEMENTAL_METADATA["paddy"]["duration_days_typical"])
+    monkeypatch.setattr(yield_forecaster, "predict_crop_yield", lambda *args, **kwargs: {
+        "status": "ML_VALIDATED", "predicted_yield_t_ha": 5, "model_version": "test-yield",
+        "prediction_interval": {"min": 4, "max": 6},
+    })
+    monkeypatch.setattr(price_forecaster_service, "forecast_harvest_price", lambda **kwargs: {
+        "status": "available", "model_name": "test", "model_version": "test-price",
+        "expected_price": price, "price_unit": unit, "origin_date": origin.isoformat(),
+        "harvest_date": target.isoformat(), "lower_prediction_bound": price * 0.8,
+        "upper_prediction_bound": price * 1.2,
+    })
+    req = DecisionPlanRequest(**_valid_base_payload(
+        farm_area=area, crops=["paddy"], farmer_prices_by_crop={},
+        farmer_costs_by_crop={"paddy": [
+            {"category": "land_preparation", "amount": 45000, "unit": "INR/ha"},
+            {"category": "transportation", "amount": 5000, "unit": "INR/ha"},
+        ]},
+        preferences={"run_sensitivity": True, "marketable_yield_pct": 100},
+    ))
+    # A shared test database may contain additional cost categories for Palakkad.
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            result = decision_orchestration_service.plan_farm_decisions(req, db=db)
+    finally:
+        engine.dispose()
+    summary = result.ranking.primary_ranked_crops[0].financial_summary
+    assert summary.expected_revenue_inr == pytest.approx(125000 * area)
+    assert summary.total_costs_inr == pytest.approx(50000 * area)
+    assert summary.expected_net_return_inr == pytest.approx(75000 * area)
+    assert result.allocation.allocated_area_ha == pytest.approx(area)
+    bounds = result.allocation.scenario_return_summary
+    assert summary.price_source_type == "VALIDATED_FORECAST"
+    assert summary.forecast_model_version == "test-price"
+    assert summary.yield_model_version == "test-yield"
+    assert summary.price_observation_date == origin.isoformat()
+    assert summary.price_target_date == target.isoformat()
+    assert summary.price_lower_inr_per_tonne == 20000
+    assert summary.price_upper_inr_per_tonne == 30000
+    assert summary.conservative_return_inr == pytest.approx(30000 * area)
+    assert summary.optimistic_return_inr == pytest.approx(130000 * area)
+    # M4 annualizes the catalog paddy duration to three full cycles.
+    cycles = 3
+    assert bounds.available
+    assert bounds.conservative_total_net_return_inr == pytest.approx(30000 * area * cycles)
+    assert bounds.expected_total_net_return_inr == pytest.approx(75000 * area * cycles)
+    assert bounds.optimistic_total_net_return_inr == pytest.approx(130000 * area * cycles)
+    assert result.allocation.sensitivity_analysis.scenario_count > 0

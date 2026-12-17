@@ -1,3 +1,4 @@
+import 'package:agrikey/widgets/decision_evidence.dart';
 import 'dart:async';
 import 'package:agrikey/l10n/app_localizations.dart';
 import 'package:agrikey/main.dart';
@@ -213,6 +214,44 @@ Widget _wrapScreen(Widget child, DecisionService fakeService) {
 }
 
 void main() {
+  testWidgets('observed prices and soil estimates do not imply a price forecast', (tester) async {
+    final fin = FinancialSummarySnapshot.fromJson({
+      'price_source_type': 'OBSERVED_WITH_HISTORY',
+      'price_source': 'AGMARKNET',
+      'expected_price_inr_per_tonne': 25000,
+      'price_lower_inr_per_tonne': 20000,
+      'price_upper_inr_per_tonne': 30000,
+      'price_is_stale': true,
+    });
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: DecisionEvidence(
+      price: fin.priceEvidence,
+      status: const {
+        'soil': {'provenance': 'SOILGRIDS_SPATIAL_ESTIMATE', 'source': 'ISRIC'},
+        'missing_evidence': ['cost_coverage'],
+      },
+    ))));
+    for (final value in ['Observed price', 'AGMARKNET', 'Estimated soil', 'ISRIC', 'stale', 'cost coverage']) {
+      expect(find.textContaining(value, findRichText: true), findsOneWidget);
+    }
+    expect(find.textContaining('Prediction interval', findRichText: true), findsNothing);
+  });
+  testWidgets('verified interval, dates and coverage are kept with the forecast', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DecisionEvidence(
+      price: {
+        'forecast_verified': true,
+        'price_source_type': 'VALIDATED_FORECAST',
+        'price_source': 'Test model',
+        'price_target_date': '2027-01-31',
+        'price_lower_inr_per_tonne': 20000,
+        'price_upper_inr_per_tonne': 30000,
+        'evidence_coverage_pct': 84.5,
+      },
+      status: {'market': {'last_updated_at': '2026-12-01'}},
+    ))));
+    for (final value in ['Forecast price', '20000–₹30000', '2027-01-31', '84.5%', '2026-12-01']) {
+      expect(find.textContaining(value, findRichText: true), findsOneWidget);
+    }
+  });
   setUp(() {
     SharedPreferences.setMockInitialValues({});
   });

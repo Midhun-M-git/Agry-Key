@@ -1244,6 +1244,19 @@ class MCDACropRankingEngine:
                 fc_status = "UNAVAILABLE_INSUFFICIENT_HISTORY"
                 fc_limitations.append(price_info.get("reason") or "Market price & forecast unavailable.")
 
+            lower_price = upper_price = None
+            interval = price_info.get("scenario_price_range")
+            if (fc_status == "VALIDATED_FORECAST" and price_inr_t is not None
+                    and price_info.get("scenario_price_basis") == "validated_forecast_interval"
+                    and isinstance(interval, dict)):
+                try:
+                    lower = price_to_inr_per_tonne(interval["conservative"], price_info["price_unit"])
+                    upper = price_to_inr_per_tonne(interval["optimistic"], price_info["price_unit"])
+                    if lower <= price_inr_t <= upper:
+                        lower_price, upper_price = lower, upper
+                except (KeyError, TypeError, ValueError, UnitConversionError):
+                    fc_limitations.append("Forecast interval could not be converted to INR/tonne.")
+
             fin_snap = FinancialSummarySnapshot(
                 financial_status=fin_res.get("status", "incomplete_data"),
                 expected_revenue_inr=fin_res.get("expected_revenue_inr"),
@@ -1259,6 +1272,14 @@ class MCDACropRankingEngine:
                 price_unit=fin_res.get("production_unit"),
                 expected_price_inr_per_tonne=price_inr_t,
                 forecast_status=fc_status,
+                price_source_type=price_info.get("price_source_type"),
+                price_source=price_info.get("price_source"),
+                price_observation_date=str(price_info.get("observation_date") or "") or None,
+                price_target_date=str(price_info.get("target_date") or "") or None,
+                price_is_stale=price_info.get("is_stale"),
+                price_lower_inr_per_tonne=lower_price,
+                price_upper_inr_per_tonne=upper_price,
+                yield_model_version=(yield_res.get("ml_yield_prediction") or {}).get("model_version"),
                 cost_coverage_status=fin_res.get("cost_coverage_status"),
                 cost_basis=fin_res.get("cost_basis", "A2"),
                 completeness_status=fin_res.get("completeness_status"),

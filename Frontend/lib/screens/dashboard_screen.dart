@@ -1,3 +1,4 @@
+import '../widgets/decision_evidence.dart';
 import '../services/planting_cycle.dart';
 import '../widgets/planting_picker.dart';
 import 'ai_assistant_screen.dart';
@@ -165,7 +166,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       setState(() {
         _homePlotId = snap['id'];
         _homeMeasuredPlot = plot;
-        _homeDataStatus = result['data_collection_status'] ?? {};
+        _homeDataStatus = _evidenceStatus(result);
         _homeKnowledgeBase = kb;
         _restorePlanting(
             key, snap['reported'] as String?, snap['cropSowed'] as bool?);
@@ -456,9 +457,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             : 'Crop service unavailable. Retry for a live suggestion.');
         return;
       }
-      final dataStatus = result['data_collection_status'] is Map
-          ? Map<String, dynamic>.from(result['data_collection_status'] as Map)
-          : <String, dynamic>{};
+      final dataStatus = _evidenceStatus(result);
       final knowledgeBase = _knowledgeBaseFromAutoRecommendation(
         result,
         areaAcres: areaAcres,
@@ -479,7 +478,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           'state': state,
           'time': DateTime.now().toUtc().toIso8601String(),
           'result': {
-            'data_collection_status': dataStatus,
+            'data_collection_status': result['data_collection_status'],
+            'stale_warnings': result['stale_warnings'],
             'recommended_alternatives': result['recommended_alternatives']
           }
         });
@@ -537,6 +537,21 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           method: 'GET', endpoint: '/api/v1/learning/status/$id');
       await _store?.save('catalog_$id', catalog);
     } catch (_) {}
+  }
+
+  Map<String, dynamic> _evidenceStatus(Map<String, dynamic> result) {
+    final raw = result['data_collection_status'];
+    final alternatives = result['recommended_alternatives'];
+    return {
+      if (raw is Map) ...Map<String, dynamic>.from(raw),
+      'stale_warnings': result['stale_warnings'],
+      if (alternatives is List)
+        'byCrop': {
+          for (final item in alternatives.whereType<Map>())
+            if (item['forecast_verified'] == true && item['crop_id'] != null)
+              item['crop_id']: item,
+        },
+    };
   }
 
   FarmKnowledgeBase? _knowledgeBaseFromAutoRecommendation(
@@ -1205,6 +1220,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ),
                       ),
                     _buildHomeIncomeSection(languageCode),
+                    DecisionEvidence(
+                      malayalam: ml,
+                      status: _homeDataStatus,
+                      price: _homeDataStatus['byCrop']?[_activeHomeCrop?.cropId] ?? const {},
+                    ),
                     if (_homeIsSowed && _homePrefsKey != null)
                       TextButton.icon(
                           onPressed: () => _finishCycle(ml),

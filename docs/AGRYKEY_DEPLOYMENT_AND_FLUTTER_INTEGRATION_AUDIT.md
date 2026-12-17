@@ -178,3 +178,16 @@ GitHub Push (main / release / feature/*)
 5. **P2 — Scheduled Daily Market & Weather Accumulation:**
    - Run a daily GitHub Actions cron or Render Cron Job (`python -m app.cli ingest-data-gov --state Kerala --district Palakkad`) against persistent PostgreSQL to accumulate multi-day history for Phase 2 forecasting & Phase 5 conservative/optimistic scenarios.
 
+
+
+## Decision evidence in Flutter (#116)
+
+Dashboard associates verified forecasts with the active crop ID, including on
+a saved plot. Each advisory alternative renders its own evidence. Both screens
+show source-specific weather and market update times, soil classification and
+evidence gaps. Cached time and observation time have separate labels.
+Decision plan rankings retain the financial summary for observed quotes,
+farmer entries and validated forecasts. Only validated forecasts display
+the supplied prediction interval in INR per tonne. Unknown values stay absent.
+See `decision_widgets_test.dart` and `responsive_layout_test.dart` for
+source, interval, warning and large-text coverage.
