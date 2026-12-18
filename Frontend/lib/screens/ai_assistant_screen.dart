@@ -11,6 +11,32 @@ import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+bool usableChatReply(Object? value, String question) {
+  if (value is! String) return false;
+  String normalize(String s) =>
+      s.trim().toLowerCase().replaceFirst(RegExp(r'[.!? ]+$'), '');
+  final text = normalize(value);
+  return text != normalize(question) &&
+      RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(text) &&
+      !RegExp(r'^(?:<|\[|\{|```|advisory unavailable:)').hasMatch(text) &&
+      !const {
+        'null',
+        'none',
+        'undefined',
+        'n/a',
+        'nan',
+        'error',
+        'ok',
+        'no response',
+        'no answer',
+        'unknown',
+        'sorry',
+        "i don't know",
+        'അറിയില്ല',
+        'വിവരമില്ല'
+      }.contains(text);
+}
+
 class AIAssistantScreen extends ConsumerStatefulWidget {
   final http.Client? client;
   final String? plantedCrop;
@@ -120,6 +146,20 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     super.dispose();
   }
 
+  void _missedSpeech() {
+    if (!mounted ||
+        _talking ||
+        !isListening ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    setState(() => isListening = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(L10n.get(
+            'I missed that. Tap the mic to repeat, or choose a question.',
+            'വ്യക്തമായി കേട്ടില്ല. മൈക്ക് അമർത്തി വീണ്ടും പറയൂ, അല്ലെങ്കിൽ ഒരു ചോദ്യം തിരഞ്ഞെടുക്കൂ.'))));
+  }
+
   Future<void> startListening({bool duringReply = false}) async {
     if (_isLoading || isListening) return;
     if (questionController.text.trim().isNotEmpty) {
@@ -136,6 +176,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           setState(() => isListening = false);
         }
       }, onError: (_) {
+        _missedSpeech();
         if (mounted) setState(() => isListening = false);
       });
       if (!mounted ||
@@ -170,6 +211,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             }
             questionController.text = result.recognizedWords;
             if (result.finalResult) {
+              if (result.recognizedWords.trim().isEmpty) {
+                _missedSpeech();
+                return;
+              }
               setState(() => isListening = false);
               if (const {'stop', 'stop listening', 'നിർത്തൂ', 'നിർത്തുക'}
                   .contains(result.recognizedWords.trim().toLowerCase())) {
@@ -254,15 +299,28 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         final intent = FarmIntent.values
             .where((v) => v.name == body['farm_intent'])
             .firstOrNull;
-        answer = (intent == null ? null : _conversation?.respondTo(intent)) ??
-            (body['answer'] as String).trim();
-        if (answer.isEmpty) throw StateError('empty answer');
+        final local = intent == null ? null : _conversation?.respondTo(intent);
+        final raw = body['answer'];
+        if (body['farm_intent'] == 'clarify' && _conversation != null) {
+          answer = _conversation!.clarify();
+        } else if (local != null) {
+          answer = local;
+        } else if (usableChatReply(raw, question)) {
+          answer = (raw as String).trim();
+        } else if (_conversation != null) {
+          answer = _conversation!.clarify();
+        } else {
+          answer = L10n.get(
+              'Could you tell me the crop and what happened? You can also tap Weather or Market.',
+              'ഏത് വിളയാണ്? എന്താണ് സംഭവിച്ചത്? കാലാവസ്ഥയോ വിപണിയോ തിരഞ്ഞെടുക്കാം.');
+        }
       }
     } catch (_) {
       failed = true;
-      answer = L10n.get(
-          'I couldn’t connect. Your question is still here. Tap retry when you’re ready.',
-          'ബന്ധപ്പെടാനായില്ല. ചോദ്യം ഇവിടെ തന്നെയുണ്ട്. വീണ്ടും ശ്രമിക്കൂ.');
+      answer = _conversation?.clarify(offline: true) ??
+          L10n.get(
+              'I couldn’t connect. Your question is still here. Tap retry when you’re ready.',
+              'ബന്ധപ്പെടാനായില്ല. ചോദ്യം ഇവിടെ തന്നെയുണ്ട്. വീണ്ടും ശ്രമിക്കൂ.');
     }
     if (!mounted || generation != _generation) return;
     setState(() {
@@ -276,8 +334,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       _isLoading = false;
     });
     _scrollToBottom();
-    if (failed && _handsFree) _endVoice();
-    if (_speak && !failed) {
+    if (failed && _handsFree && _conversation == null) _endVoice();
+    if (_speak && (!failed || _conversation != null)) {
       await _readAndListen(answer, generation);
     }
   }

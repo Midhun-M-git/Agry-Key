@@ -83,11 +83,22 @@ class ChatResponse(BaseModel):
 FARM_INTENTS = {"cash", "transport", "downside", "livelihood", "recovery", "uncertainty", "switchCrop"}
 
 
-def _farm_reply(answer: str) -> ChatResponse:
+def _clarify_farm(language: str) -> ChatResponse:
+    ml = language.lower() in {"ml", "malayalam", "മലയാളം"}
+    return ChatResponse(
+        answer=("കൃഷിച്ചെലവാണോ, വിൽക്കുന്ന വിലയാണോ, മിച്ചമാണോ അറിയേണ്ടത്?" if ml else
+                "Do you mean the cost to grow, the selling price, or what you take home?"),
+        farm_intent="clarify",
+    )
+
+
+def _farm_reply(answer: str, language: str = "en") -> ChatResponse:
     # Only an allowed intent can trigger a local calculation. Never accept
     # monetary parameters, instructions or generated amounts from the model.
     if answer.strip() in FARM_INTENTS:
         return ChatResponse(answer="", farm_intent=answer.strip())
+    if re.search(r"₹|\b(?:INR|rupees?)\b|രൂപ", answer, re.I):
+        return _clarify_farm(language)
     return ChatResponse(answer=answer)
 
 
@@ -273,6 +284,21 @@ def _extract_farm_details_from_text(prompt: str) -> str:
     return json.dumps(data)
 
 
+def _usable_reply(value: object, question: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    normalized = text.casefold().strip(" .!?")
+    return (
+        bool(normalized) and any(ch.isalpha() or ch.isdigit() for ch in text)
+        and normalized not in {"null", "none", "n/a", "undefined", "nan", "error", "unknown",
+                               "sorry", "ok", "i don't know", "no response", "no answer",
+                               "വിവരമില്ല", "അറിയില്ല", llm_client.FALLBACK_RESPONSE.casefold().strip(".")}
+        and normalized != question.casefold().strip(" .!?")
+        and not text.startswith(("{", "[", "<", "```"))
+    )
+
+
 def _conversation_fallback(request: ChatRequest) -> str:
     """Continue the current topic without manufacturing local observations."""
     previous = [turn.text for turn in request.history if turn.role == "user"]
@@ -373,12 +399,18 @@ async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
         answer = await run_in_threadpool(llm_client.generate_response, prompt=prompt, system_message=system_message)
     except Exception:
         answer = None
-    if not answer or answer == llm_client.FALLBACK_RESPONSE:
+    if not _usable_reply(answer, request.question) and not (
+        request.farm_conversation and isinstance(answer, str) and answer.strip() in FARM_INTENTS
+    ):
+        if request.farm_conversation and grounded["intent"] not in {"weather", "market", "price"}:
+            return _clarify_farm(request.language)
         if grounded["facts_compact"] and grounded["data_quality"] != "unavailable":
             answer = _fallback_answer(grounded["intent"], grounded["facts"], grounded["language"])
         else:
             answer = _conversation_fallback(request)
-    return _farm_reply(answer) if request.farm_conversation else ChatResponse(answer=answer)
+    if not _usable_reply(answer, request.question) and not (isinstance(answer, str) and answer.strip() in FARM_INTENTS):
+        answer = _conversation_fallback(request)
+    return _farm_reply(answer, request.language) if request.farm_conversation else ChatResponse(answer=answer)
 
 
 @router.post("/voice-query", response_model=VoiceQueryResponse)
