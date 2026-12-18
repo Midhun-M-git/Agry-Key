@@ -1,3 +1,4 @@
+import 'package:agrikey/utils/crop_planning.dart';
 import 'package:agrikey/widgets/crop_options.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -161,5 +162,86 @@ void main() {
       await tester.pump();
       expect(find.text(entry.value), findsOneWidget);
     }
+  });
+
+  test('calendar works offline but never overrides a server decision', () {
+    Map plan(Map<String, dynamic> data, {String state = 'Kerala'}) =>
+        planningStatus(data,
+            state: state, acres: 0.88, month: 12, temperature: 34);
+    expect(plan({})['telemetry']['seasonal_candidates'],
+        ['paddy', 'banana', 'groundnut']);
+    expect(plan({}, state: 'Tamil Nadu')['calendar_only'], isNull);
+    expect(
+        plan({'recommendation_status': 'LOCATION_REQUIRED'})['calendar_only'],
+        isNull);
+    expect(
+        plan({
+          'telemetry': {'seasonal_candidates': []}
+        })['calendar_only'],
+        isNull);
+    expect(
+        plan({'explicit_ideas': true, 'seasonal_crop_ideas': []})[
+            'calendar_only'],
+        isNull);
+    expect(
+        historicalComparison('banana', 'Tamil Nadu', 'ALL_SEASON', 1), isNull);
+    expect(
+        historicalComparison('paddy', 'Kerala', 'PUNCHA', 1 / 0.40468564224)
+            ?.cost,
+        74874);
+  });
+
+  testWidgets(
+      'modern ideas without telemetry show plot comparison and profit from kg',
+      (tester) async {
+    await show(
+        tester,
+        planningStatus({
+          'seasonal_crop_ideas': [
+            {'crop_id': 'banana', 'crop_name': 'Banana'}
+          ]
+        }, state: 'Kerala', acres: 0.88, month: 12));
+    expect(find.textContaining('Margin over Cost A'), findsOneWidget);
+    await tester.ensureVisible(find.text('Calculate possible profit'));
+    await tester.tap(find.text('Calculate possible profit'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Use harvest and selling price'));
+    await tester.tap(find.text('Use harvest and selling price'));
+    await tester.pumpAndSettle();
+    for (final entry
+        in {'harvest': '800', 'perKg': '30', 'expenses': '15000'}.entries) {
+      await tester.enterText(
+          find.byKey(PageStorageKey<String>(entry.key)), entry.value);
+      await tester.pump();
+    }
+    expect(find.textContaining('Net profit  ₹9000.00'), findsOneWidget);
+    expect(find.textContaining('The best crop'), findsNothing);
+  });
+
+  testWidgets(
+      'Malayalam users can compare crops without losing their own figures',
+      (tester) async {
+    await show(
+        tester, planningStatus({}, state: 'Kerala', acres: 0.88, month: 12),
+        ml: true);
+    expect(find.textContaining('2.5.6'), findsOneWidget);
+    await tester.tap(find.text('ലാഭം കണക്കാക്കുക'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.byKey(const PageStorageKey<String>('sales')), '30000');
+    await tester.enterText(
+        find.byKey(const PageStorageKey<String>('expenses')), '12000');
+    await tester.pump();
+    expect(find.textContaining('₹18000.00'), findsOneWidget);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'നിലക്കടല'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'നിലക്കടല'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('₹18000.00'), findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'വാഴ'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('₹18000.00'), findsOneWidget);
   });
 }

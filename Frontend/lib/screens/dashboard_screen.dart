@@ -1,3 +1,4 @@
+import '../utils/crop_planning.dart';
 import '../widgets/crop_reason.dart';
 import '../widgets/crop_options.dart';
 import '../widgets/decision_evidence.dart';
@@ -174,7 +175,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       setState(() {
         _homePlotId = snap['id'];
         _homeMeasuredPlot = plot;
-        _homeDataStatus = fresh ? _evidenceStatus(result) : {};
+        _homeDataStatus = fresh
+            ? {
+                ..._evidenceStatus(result),
+                'plot_soil': snap['plot_soil'],
+                'irrigation': snap['irrigation'],
+                'lab_ph': snap['lab_ph']
+              }
+            : {};
         _homeKnowledgeBase = kb;
         _restorePlanting(
             key, snap['reported'] as String?, snap['cropSowed'] as bool?);
@@ -411,8 +419,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       }
 
       final farm = AppState.activeFarm;
-      final district = farm.district;
-      final state = farm.state;
+      final district =
+          farm.district.trim().isEmpty ? profile.district ?? '' : farm.district;
+      final state =
+          farm.state.trim().isEmpty ? profile.state ?? '' : farm.state;
       final latitude = farm.latitude == 0 ? null : farm.latitude;
       final longitude = farm.longitude == 0 ? null : farm.longitude;
       if (district.isEmpty && latitude == null) return;
@@ -467,6 +477,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         return;
       }
       final dataStatus = _evidenceStatus(result);
+      final lab = profile.latestSoilHealthCard;
+      dataStatus['plot_soil'] = plot?.soilType;
+      dataStatus['irrigation'] = profile.irrigationAvailableInferred;
+      if (lab?.plotId == pid &&
+          pid != null &&
+          lab?.issueDate != null &&
+          DateTime.now().difference(lab!.issueDate!).inDays >= 0 &&
+          DateTime.now().difference(lab.issueDate!).inDays <= 365) {
+        dataStatus['lab_ph'] = lab.phLevel;
+      }
       final knowledgeBase = _knowledgeBaseFromAutoRecommendation(
         result,
         areaAcres: areaAcres,
@@ -478,6 +498,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         await _store?.save('home', {
           'id': pid,
           'profileId': profile.farmerProfileId,
+          'plot_soil': dataStatus['plot_soil'],
+          'irrigation': dataStatus['irrigation'],
+          'lab_ph': dataStatus['lab_ph'],
           'reported': reported,
           'cropSowed': plot?.cropSowed,
           'acres': areaAcres,
@@ -490,7 +513,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             'data_collection_status': result['data_collection_status'],
             'recommendation_status': result['recommendation_status'],
             'seasonal_crop_ideas': result['seasonal_crop_ideas'],
-            'crop_financial_gate_results': result['crop_financial_gate_results'],
+            'crop_financial_gate_results':
+                result['crop_financial_gate_results'],
             'stale_warnings': result['stale_warnings'],
             'recommended_alternatives': result['recommended_alternatives']
           }
@@ -559,6 +583,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (result['recommendation_status'] is String)
         'recommendation_status': result['recommendation_status'],
       'seasonal_crop_ideas': seasonalCropIdeasFromResponse(result),
+      'explicit_ideas': result['seasonal_crop_ideas'] is List,
+      'geo_resolution_status': result['geo_resolution_status'],
       'crop_financial_gate_results': result['crop_financial_gate_results'],
       'stale_warnings': result['stale_warnings'],
       if (alternatives is List)
@@ -1232,7 +1258,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     DecisionEvidence(
                       malayalam: ml,
                       status: _homeDataStatus,
-                      price: _homeDataStatus['byCrop']?[_activeHomeCrop?.cropId] ?? const {},
+                      price: _homeDataStatus['byCrop']
+                              ?[_activeHomeCrop?.cropId] ??
+                          const {},
                     ),
                     if (_homeIsSowed && _homePrefsKey != null)
                       TextButton.icon(
@@ -1408,24 +1436,88 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   Widget _buildHomeIncomeSection(String languageCode) {
-    Widget options() => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: CropOptions(
-        status: _homeDataStatus,
-        current: _planted ?? _activeHomeCrop?.cropId,
-        ml: languageCode == 'ml',
-        onAsk: (name) => Navigator.push(context, MaterialPageRoute(
-          builder: (_) => AIAssistantScreen(
-            plantedCrop: _planted,
-            initialQuestion: languageCode == 'ml'
-                ? '$name കൃഷി ചെയ്യുന്നതിന് മുമ്പ് എന്തൊക്കെ പരിശോധിക്കണം?'
-                : 'What should I check before choosing $name for my next crop?',
-          ),
-        )),
-      ),
-    );
-    final knowledgeBase = _homeKnowledgeBase;
     final plot = _homeMeasuredPlot;
+    final now =
+        DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+    final weatherAt = _weatherData?.updatedAt;
+    final recent = weatherAt != null &&
+        DateTime.now().difference(weatherAt).inMinutes.abs() < 120;
+    final planning = plot == null
+        ? _homeDataStatus
+        : planningStatus(_homeDataStatus,
+            state: plot.location.state,
+            acres: plot.areaAcres,
+            month: now.month,
+            temperature:
+                recent && !_weatherCached ? _weatherData?.temperature : null);
+    if (plot != null && recent && !_weatherCached && _weatherData != null) {
+      final data = planning['telemetry'] as Map;
+      final daily = _weatherData!.forecast;
+      final outlook =
+          Map<String, dynamic>.from(data['crop_outlook'] as Map? ?? const {});
+      for (final id in (data['seasonal_candidates'] as List? ?? const [])
+          .whereType<String>()) {
+        final previous = outlook[id] as Map? ?? const {};
+        if ((previous['forecast_days'] ?? 0) > 0) continue;
+        final range = data['seasonal_details']?[id]?['temperature_range_c'] ??
+            const {
+              'banana': [16, 38],
+              'paddy': [18, 37],
+              'tapioca': [20, 38],
+              'groundnut': [20, 38],
+              'ginger': [18, 35]
+            }[id];
+        if (range is! List || range.length != 2) continue;
+        int days = 0, within = 0;
+        for (final row in daily.take(7)) {
+          final day =
+              now.add(Duration(days: days)).toIso8601String().substring(0, 10);
+          if (row.date != day ||
+              row.minTemp == 0 ||
+              row.maxTemp == 0 ||
+              row.minTemp > row.maxTemp) {
+            break;
+          }
+          days++;
+          if (row.minTemp >= range[0] && row.maxTemp <= range[1]) within++;
+        }
+        if (days > 0) {
+          outlook[id] = {
+            ...previous,
+            'district': plot.location.district,
+            'as_of': now.toIso8601String().substring(0, 10),
+            'forecast_days': days,
+            'temperature_days_in_range': within
+          };
+        }
+      }
+      data['crop_outlook'] = outlook;
+    }
+    Widget options() => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: CropOptions(
+            status: {
+              ...planning,
+              'plot_id': _homePlotId,
+              'plot_district': plot?.location.district,
+              if (recent && !_weatherCached)
+                'recent_temperature': _weatherData?.temperature
+            },
+            current: _planted ?? _activeHomeCrop?.cropId,
+            ml: languageCode == 'ml',
+            onAsk: (name) => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AIAssistantScreen(
+                    plantedCrop: _planted,
+                    initialQuestion: languageCode == 'ml'
+                        ? '$name കൃഷി ചെയ്യുന്നതിന് മുമ്പ് എന്തൊക്കെ പരിശോധിക്കണം?'
+                        : 'What should I check before choosing $name for my next crop?',
+                  ),
+                )),
+          ),
+        );
+    final knowledgeBase = _homeKnowledgeBase;
     final crop = _activeHomeCrop;
     if (knowledgeBase != null && plot != null && crop != null) {
       final recommendations = knowledgeBase.allCrops
@@ -1615,14 +1707,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
 
     final ml = languageCode == 'ml';
-    final rawIdeas = _homeDataStatus['seasonal_crop_ideas'];
-    final seasonalIdeas = rawIdeas is List
-        ? rawIdeas.whereType<Map>().map(Map<String, dynamic>.from).toList()
-        : const <Map<String, dynamic>>[];
-    final seasonalCrops = seasonalIdeas
-        .map((idea) => (idea['crop_id'] ?? '').toString().trim().toLowerCase())
-        .where((id) => id.isNotEmpty)
-        .toList();
+    final hasOptions = plot != null &&
+        (planning['telemetry']?['seasonal_candidates'] is List ||
+            (planning['byCrop'] is Map &&
+                (planning['byCrop'] as Map).isNotEmpty));
     final recommendationStatus =
         (_homeDataStatus['recommendation_status'] ?? '').toString();
 
@@ -1724,27 +1812,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 : evidenceKeys('missing_evidence');
     final reasonText = reasonKeys.map(evidenceLabel).join(', ');
 
-    String cropDisplayLabel(String id) {
-      switch (id) {
-        case 'paddy':
-          return ml ? 'നെല്ല്' : 'Paddy';
-        case 'banana':
-          return ml ? 'വാഴ' : 'Banana';
-        case 'groundnut':
-          return ml ? 'നിലക്കടല' : 'Groundnut';
-        case 'coconut':
-          return ml ? 'തെങ്ങ്' : 'Coconut';
-        case 'tapioca':
-          return ml ? 'കപ്പ' : 'Tapioca';
-        case 'ginger':
-          return ml ? 'ഇഞ്ചി' : 'Ginger';
-        case 'vegetables':
-          return ml ? 'പച്ചക്കറികൾ' : 'Vegetables';
-        default:
-          return id;
-      }
-    }
-
     final statusText = _isHomeCropLoading
         ? (ml
             ? 'നിങ്ങളുടെ കൃഷിയിടം പരിശോധിക്കുന്നു…'
@@ -1774,7 +1841,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                 ? (ml
                                     ? 'നിലവിലെ സീസണും ലഭ്യമായ കൃഷി വിവരങ്ങളും പൊരുത്തപ്പെടുന്ന വിള കണ്ടെത്തിയില്ല.'
                                     : 'No catalog crop matched the current season and known conditions.')
-                                : recommendationStatus == 'INSUFFICIENT_AGRONOMIC_EVIDENCE'
+                                : recommendationStatus ==
+                                        'INSUFFICIENT_AGRONOMIC_EVIDENCE'
                                     ? (ml
                                         ? 'മണ്ണ് അല്ലെങ്കിൽ കാലാവസ്ഥാ വിവരങ്ങൾ അപൂർണ്ണമാണ്; വിളയുടെ പൊരുത്തം സ്ഥിരീകരിച്ചിട്ടില്ല.'
                                         : 'Soil or weather evidence is incomplete; crop suitability has not been confirmed.')
@@ -1868,90 +1936,50 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               ),
             ),
             const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.10),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.14),
-                ),
+            if (hasOptions)
+              Container(
+                key: const Key('dashboard-crop-options'),
+                decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16)),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: options(),
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    _isHomeCropLoading
-                        ? Icons.sync_rounded
-                        : Icons.info_outline_rounded,
-                    size: 18,
-                    color: const Color(0xFFFFC107),
+            if (!hasOptions || _networkFailed || reasonText.isNotEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.14),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      statusText,
-                      style: const TextStyle(
-                        color: Color(0xFFEAF7F0),
-                        fontSize: 13.5,
-                        height: 1.38,
-                      ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      _isHomeCropLoading
+                          ? Icons.sync_rounded
+                          : Icons.info_outline_rounded,
+                      size: 18,
+                      color: const Color(0xFFFFC107),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            if (seasonalCrops.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(
-                ml
-                    ? 'സീസണിലെ സാധ്യതകൾ — ലാഭ കണക്കല്ല'
-                    : 'Seasonal possibilities — no profit estimate',
-                style: const TextStyle(
-                  color: Color(0xFFCCF5E5),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final id in seasonalCrops)
-                    ActionChip(
-                      color: const WidgetStatePropertyAll(Color(0xFF315C49)),
-                      side: BorderSide(
-                          color:
-                              const Color(0xFFB7D7C6).withValues(alpha: 0.8)),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(18),
-                        side: BorderSide.none,
-                      ),
-                      label: Text(
-                        cropDisplayLabel(id),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        statusText,
                         style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 12.5,
+                          color: Color(0xFFEAF7F0),
+                          fontSize: 13.5,
+                          height: 1.38,
                         ),
                       ),
-                      onPressed: () {
-                        final label = cropDisplayLabel(id);
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => AIAssistantScreen(
-                              plantedCrop: label,
-                            ),
-                          ),
-                        );
-                      },
                     ),
-                ],
+                  ],
+                ),
               ),
-            ],
             const SizedBox(height: 12),
             Row(
               children: [
@@ -2033,7 +2061,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
       ),
       const SizedBox(height: 10),
-      if (!_isHomeCropLoading && _homeMeasuredPlot != null) options(),
       Container(
         decoration: BoxDecoration(
           color: Colors.white,

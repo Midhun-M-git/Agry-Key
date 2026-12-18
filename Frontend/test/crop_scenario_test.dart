@@ -1,0 +1,143 @@
+import 'package:agrikey/utils/crop_scenario.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  final now = DateTime.utc(2026, 12, 17);
+  Map row(String market, num price,
+          {String date = '2026-12-16', String unit = 'quintal'}) =>
+      {
+        'crop': 'Banana',
+        'district': 'Palakkad',
+        'state': 'Kerala',
+        'validation_status': 'VALID',
+        'official_source': 'AGMARKNET',
+        'unit': unit,
+        'mandi': market,
+        'observation_date': date,
+        'modal_price': price
+      };
+  final quotes = localQuotes([
+    row('A', 4000),
+    row('B', 5000),
+    row('A', 4400),
+    row('C', 9000, date: '2026-12-15')
+  ], 'Palakkad', now);
+  final status = <String, dynamic>{
+    'plot_state': 'Kerala',
+    'plot_district': 'Palakkad',
+    'plot_soil': 'LATERITE',
+    'telemetry': {
+      'area_acres': 0.88,
+      'soilgrids': {'ph_level': 5.8},
+      'open_meteo': {'temperature_c': 30},
+      'seasonal_candidates': ['banana', 'paddy']
+    },
+    'district_yield_history': {
+      'Banana': {
+        'value': 11.565,
+        'unit': 't/ha',
+        'applicable_season': '2023-24',
+        'source': 'Kerala DES EARAS',
+        'region': 'Palakkad',
+        'missing_status': 'AVAILABLE'
+      }
+    }
+  };
+  test('latest district median gives each market equal weight', () {
+    expect(quotes['Banana']?.price, 46);
+    expect(quotes['Banana']?.markets, 2);
+    expect(
+        localQuotes([row('A', 40, unit: 'kg')], 'Palakkad', now)['Banana']
+            ?.price,
+        40);
+    expect(
+        localQuotes([
+          row('A', 40, date: '2026-11-30'),
+          row('B', 40, date: '2026-12-18'),
+          row('C', 20, unit: 'piece')
+        ], 'Palakkad', now),
+        isEmpty);
+    expect(localQuotes([row('A', 1000)], 'Thrissur', now), isEmpty);
+  });
+  test(
+      'local yield, grade losses, plot size and district cost determine margin',
+      () {
+    final s = cropScenarios(status, quotes, 'Paddy').single;
+    expect(s.canCompare, isTrue);
+    expect(s.saleKg, closeTo(0.88 * 0.40468564224 * 11565 * 0.9, 0.001));
+    expect(s.cost, (0.88 * 0.40468564224 * 208841).round());
+    expect(s.fertilizer, (0.88 * 0.40468564224 * 57130).round());
+    expect(s.margin, (s.saleKg * 46).round() - s.cost);
+    expect(s.breakEven, s.cost / s.saleKg);
+    expect(
+        cropScenarios(status,
+                {'Banana': (price: 1.0, markets: 1, day: '2026-12-16')}, null)
+            .single
+            .margin,
+        isNegative);
+  });
+  test('loamy plot can rank banana unless forecast temperatures disagree', () {
+    final plot = {...status, 'plot_soil': 'LOAMY'};
+    final option = cropScenarios(plot, quotes, null).single;
+    expect(option.canCompare, isTrue);
+    expect(option.downside, (option.saleKg * 46 * .8).round() - option.cost);
+    plot['telemetry'] = {
+      ...status['telemetry'] as Map,
+      'crop_outlook': {
+        'banana': {'forecast_days': 7, 'temperature_days_in_range': 6}
+      }
+    };
+    expect(cropScenarios(plot, quotes, null).single.canCompare, isFalse);
+  });
+  test('legacy loam terminology never hides a second exclusion', () {
+    final reasons = [
+      "Soil type 'LOAMY' is incompatible with Banana (supported: ALLUVIAL).",
+      'total_crop_water_demand_m3_per_ha',
+      'drainage'
+    ];
+    final plot = {
+      ...status,
+      'plot_soil': 'LOAMY',
+      'crop_financial_gate_results': [
+        {
+          'crop_id': 'banana',
+          'blocking_evidence': ['crop_feasibility'],
+          'explanation': reasons
+        }
+      ]
+    };
+    expect(cropScenarios(plot, quotes, null).single.canCompare, isTrue);
+    reasons.add('Water supply insufficient');
+    expect(cropScenarios(plot, quotes, null), isEmpty);
+  });
+  test('unknowns and hard exclusions cannot generate a top choice', () {
+    expect(cropScenarios(status, quotes, 'banana'), isEmpty);
+    expect(cropScenarios(status, {}, null), isEmpty);
+    for (final patch in [
+      {'irrigation': false},
+      {'lab_ph': 9.0},
+      {'budget': 1000},
+      {'calendar_only': true},
+      {'district_yield_history': {}},
+      {'plot_district': 'Thrissur'},
+      {
+        'telemetry': {...status['telemetry'] as Map, 'area_acres': 0.01}
+      },
+      {
+        'crop_financial_gate_results': [
+          {
+            'crop_id': 'banana',
+            'blocking_evidence': ['crop_feasibility']
+          }
+        ]
+      }
+    ]) {
+      expect(cropScenarios({...status, ...patch}, quotes, null), isEmpty);
+    }
+    expect(
+        cropScenarios({...status, 'plot_soil': 'CLAY'}, quotes, null)
+            .single
+            .canCompare,
+        isFalse);
+  });
+}

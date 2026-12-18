@@ -11,42 +11,49 @@ class CropReason extends StatefulWidget {
       this.item = const {},
       this.best = false,
       this.ml = false,
+      this.planningMargin,
       this.acres});
   final String name, id;
   final Map status, item;
   final bool best, ml;
-  final num? acres;
+  final num? acres, planningMargin;
   @override
   State<CropReason> createState() => _CropReasonState();
 }
 
 class _CropReasonState extends State<CropReason> {
+  bool byWeight = false;
   final values = <String, double?>{};
   String t(String en, String ml) => widget.ml ? ml : en;
   String money(num n) => '₹${n.toStringAsFixed(2)}';
   Widget field(String key, String label,
       {num? initial, bool zero = false, bool integer = false}) {
-    return TextFormField(
-        initialValue: initial?.toString(),
-        keyboardType: TextInputType.numberWithOptions(decimal: !integer),
-        decoration: InputDecoration(labelText: label),
-        autovalidateMode: AutovalidateMode.onUserInteraction,
-        validator: (text) => text != null &&
-                text.isNotEmpty &&
-                values.containsKey(key) &&
-                values[key] == null
-            ? t('Check this amount', 'തുക പരിശോധിക്കുക')
-            : null,
-        onChanged: (text) {
-          final v = double.tryParse(text.trim());
-          setState(() => values[key] = v != null &&
-                  v.isFinite &&
-                  v <= 10000000 &&
-                  (zero ? v >= 0 : v > 0) &&
-                  (!integer || v == v.round())
-              ? v
-              : null);
-        });
+    return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: TextFormField(
+            key: PageStorageKey<String>(key),
+            initialValue: initial?.toString(),
+            keyboardType: TextInputType.numberWithOptions(decimal: !integer),
+            decoration: InputDecoration(
+                labelText: label,
+                floatingLabelBehavior: FloatingLabelBehavior.always),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
+            validator: (text) => text != null &&
+                    text.isNotEmpty &&
+                    values.containsKey(key) &&
+                    values[key] == null
+                ? t('Check this amount', 'തുക പരിശോധിക്കുക')
+                : null,
+            onChanged: (text) {
+              final v = double.tryParse(text.trim());
+              setState(() => values[key] = v != null &&
+                      v.isFinite &&
+                      v <= 10000000 &&
+                      (zero ? v >= 0 : v > 0) &&
+                      (!integer || v == v.round())
+                  ? v
+                  : null);
+            }));
   }
 
   @override
@@ -82,7 +89,13 @@ class _CropReasonState extends State<CropReason> {
     final district = facts['district'];
     final lines = <String>[];
     final costs = item['total_cultivation_cost_inr'];
-    final sales = values['sales'], expenses = values['expenses'];
+    final harvest = values['harvest'], pricePerKg = values['perKg'];
+    final sales = !byWeight
+        ? values['sales']
+        : harvest == null || pricePerKg == null
+            ? null
+            : harvest * pricePerKg;
+    final expenses = values['expenses'];
     final num? profit = verified && net is num
         ? net
         : sales != null && expenses != null
@@ -140,6 +153,7 @@ class _CropReasonState extends State<CropReason> {
               ? '.'
               : ' (${item['market_distance_source']}).'));
     }
+    final tripStart = lines.length;
     if (km != null &&
         mileage != null &&
         driver != null &&
@@ -150,6 +164,12 @@ class _CropReasonState extends State<CropReason> {
       lines.add(t(
           'For ${trips.toInt()} round trips of $km km each way, petrol costs ${money(fuelCost)} and the driver costs ${money(pay)}, totalling ${money(fuelCost + pay)}. This separate estimate does not change the ranking.',
           '$km കി.മീ വീതം ${trips.toInt()} മടക്കയാത്രകൾക്ക് പെട്രോൾ ${money(fuelCost)}, ഡ്രൈവർ ${money(pay)}, ആകെ ${money(fuelCost + pay)}. റാങ്കിൽ മാറ്റമില്ല.'));
+      if (!verified && widget.planningMargin != null) {
+        final left = widget.planningMargin! - fuelCost - pay;
+        lines.add(t(
+            'If these trips are additional, the estimated balance after transport is ${money(left)} before other excluded costs.',
+            'ഈ യാത്രകൾ അധികമാണെങ്കിൽ യാത്രച്ചെലവ് കഴിഞ്ഞുള്ള ഏകദേശ ബാക്കി ${money(left)}. മറ്റ് അധിക ചെലവുകൾ ഇതിൽ നിന്ന് കുറയ്ക്കണം.'));
+      }
       if (verified &&
           net is num &&
           included is num &&
@@ -175,6 +195,8 @@ class _CropReasonState extends State<CropReason> {
           'Fertilizer quantity depends on a soil-test recommendation for $name.',
           '$name വിളയ്ക്കുള്ള വളത്തിന്റെ അളവിന് മണ്ണുപരിശോധനാ നിർദേശം വേണം.'));
     }
+    final tripLines = lines.sublist(tripStart);
+    if (!verified) lines.removeRange(tripStart, lines.length);
     if (total is int && total > 0 && matching is int) {
       lines.add(t(
           'Of $total other confirmed plots reporting a recognized crop in $district in the past 90 days, $matching reported $name.',
@@ -209,8 +231,9 @@ class _CropReasonState extends State<CropReason> {
             'വിൽപ്പന ${money(verified ? profit + costs : sales!)} − ആകെ ചെലവ് ${money(verified ? costs : expenses!)}')),
         const SizedBox(height: 8),
       ],
-      Text(lines.join(' '),
-          style: const TextStyle(height: 1.45, color: Color(0xff163e2a))),
+      if (verified)
+        Text(lines.join(' '),
+            style: const TextStyle(height: 1.45, color: Color(0xff163e2a))),
       if (!verified)
         ExpansionTile(
             key: PageStorageKey('profit-${widget.id}'),
@@ -221,15 +244,38 @@ class _CropReasonState extends State<CropReason> {
               Text(t(
                   'Use whole-plot figures for one crop cycle. Include transport once in total costs.',
                   'ഒരു വിളക്കാലത്തെ ആകെ തുക നൽകുക. യാത്രാച്ചെലവ് ഒരിക്കൽ മാത്രം ഉൾപ്പെടുത്തുക.')),
-              field('sales',
-                  t('Expected sales (₹)', 'പ്രതീക്ഷിക്കുന്ന വിൽപ്പന (₹)'),
-                  zero: true),
-              field(
-                  'expenses',
-                  t('All costs including transport (₹)',
-                      'യാത്ര ഉൾപ്പെടെ ആകെ ചെലവ് (₹)'),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(t('Use harvest and selling price',
+                      'വിളവും വിൽപ്പനവിലയും ഉപയോഗിക്കുക')),
+                  value: byWeight,
+                  onChanged: (v) => setState(() {
+                        byWeight = v;
+                        values.remove('sales');
+                        values.remove('harvest');
+                        values.remove('perKg');
+                      })),
+              if (byWeight) ...[
+                field('harvest',
+                    t('Harvest for sale (kg)', 'വിൽക്കാവുന്ന വിളവ് (കിലോ)'),
+                    zero: true),
+                field(
+                    'perKg', t('Selling price (₹/kg)', 'വിൽപ്പന വില (₹/കിലോ)'),
+                    zero: true),
+                if (sales != null)
+                  Text(t('Expected sales ${money(sales)}',
+                      'പ്രതീക്ഷിക്കുന്ന വിൽപ്പന ${money(sales)}')),
+              ] else
+                field('sales',
+                    t('Expected sales (₹)', 'പ്രതീക്ഷിക്കുന്ന വിൽപ്പന (₹)'),
+                    zero: true),
+              field('expenses',
+                  t('All costs including transport (₹)', 'ആകെ ചെലവ് (₹)'),
                   zero: true),
             ]),
+      if (!verified)
+        Text(lines.join(' '),
+            style: const TextStyle(height: 1.45, color: Color(0xff163e2a))),
       ExpansionTile(
           key: PageStorageKey('trip-${widget.id}'),
           tilePadding: EdgeInsets.zero,
@@ -237,6 +283,7 @@ class _CropReasonState extends State<CropReason> {
           title: Text(t('Estimate transport and fertilizer',
               'യാത്രയും വളവും കണക്കാക്കുക')),
           children: [
+            if (!verified) Text(tripLines.join(' ')),
             field(
                 'km',
                 t('One-way market distance (km)',

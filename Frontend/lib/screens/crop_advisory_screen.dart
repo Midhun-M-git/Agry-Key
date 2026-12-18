@@ -1338,7 +1338,21 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               }),
             if (_autoRecommendResult != null && geoStatus != 'AMBIGUOUS' && alts.isEmpty) ...[
               if (dataStatus != null)
-                CropOptions(status: dataStatus, current: current,
+                CropOptions(status: {
+                        ...dataStatus,
+                        'plot_district': farm.district,
+                        'plot_state': farm.state,
+                        'plot_id': farm.primaryPlot?.id,
+                        'plot_soil': farm.primaryPlot?.soilType,
+                        'irrigation': _irrigationAvailable,
+                        'recommendation_status':
+                            _autoRecommendResult?['recommendation_status'],
+                        'crop_financial_gate_results': _autoRecommendResult?[
+                            'crop_financial_gate_results'],
+                        if (_autoBudgetEnabled)
+                          'budget': double.tryParse(_autoBudgetController.text)
+                      },
+                      current: current,
                     ml: Localizations.localeOf(context).languageCode == 'ml'),
               const SizedBox(height: 10),
               Container(

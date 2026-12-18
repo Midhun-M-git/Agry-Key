@@ -760,3 +760,12 @@ def test_water_per_total_farm_ha_partial_min_viable_and_edge_cases():
     )
     assert res_miss_crop_demand.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
     assert "total_crop_water_demand_m3_per_ha" in res_miss_crop_demand.missing_inputs
+
+
+@pytest.mark.parametrize("texture", ["LOAM", "LOAMY"])
+def test_banana_accepts_generic_loam_without_waiving_irrigation(texture):
+    from app.services.agricultural_data_service import KERALA_PALAKKAD_CROP_CATALOG
+
+    banana = KERALA_PALAKKAD_CROP_CATALOG["banana"]
+    assert texture in banana.tolerable_soils
+    assert banana.irrigation_essential
