@@ -1,3 +1,4 @@
+import '../utils/farm_intent.dart';
 import '../utils/crop_brief.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -46,6 +47,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     speech = stt.SpeechToText();
     final brief = widget.brief;
     if (brief != null) {
+      _conversation = FarmConversation(brief);
       _messages.add({'isUser': false, 'text': brief.intro});
       _speak = _handsFree = !TTSService.isMuted;
       if (_handsFree) {
@@ -69,6 +71,9 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   bool _speak = false;
   bool _handsFree = false;
+  bool _interruptible = false;
+  bool _talking = false;
+  FarmConversation? _conversation;
   int _micSession = 0;
 
   @override
@@ -81,6 +86,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   void _endVoice() {
     _micSession++;
+    _talking = false;
     if (isListening) stopListening();
     if (_speak) TTSService.stop();
     setState(() {
@@ -114,7 +120,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     super.dispose();
   }
 
-  Future<void> startListening() async {
+  Future<void> startListening({bool duringReply = false}) async {
     if (_isLoading || isListening) return;
     if (questionController.text.trim().isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -122,7 +128,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       return;
     }
     final session = ++_micSession;
-    await TTSService.stop();
+    if (!duringReply) await TTSService.stop();
     if (!mounted || session != _micSession) return;
     try {
       final available = await speech.initialize(onStatus: (status) {
@@ -142,7 +148,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         isListening = true;
         _speak = true;
       });
-      final generation = ++_generation;
+      final generation = duringReply ? _generation : ++_generation;
 
       await speech.listen(
           listenOptions: stt.SpeechListenOptions(
@@ -153,10 +159,24 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                           : 'English')
                   .replaceAll('-', '_')),
           onResult: (result) {
-            if (!mounted || generation != _generation) return;
+            if (!mounted ||
+                session != _micSession ||
+                generation != _generation) {
+              return;
+            }
+            if (_talking && result.recognizedWords.trim().isNotEmpty) {
+              _talking = false;
+              TTSService.stop();
+            }
             questionController.text = result.recognizedWords;
             if (result.finalResult) {
               setState(() => isListening = false);
+              if (const {'stop', 'stop listening', 'നിർത്തൂ', 'നിർത്തുക'}
+                  .contains(result.recognizedWords.trim().toLowerCase())) {
+                questionController.clear();
+                _endVoice();
+                return;
+              }
               _sendQuestion(result.recognizedWords);
             }
           });
@@ -174,6 +194,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   }
 
   Future<void> stopListening() async {
+    _micSession++;
     _generation++;
     await speech.cancel();
     if (mounted) setState(() => isListening = false);
@@ -198,7 +219,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     String answer;
     bool failed = false;
     try {
-      final direct = widget.brief?.reply(question);
+      final direct = _conversation?.answer(question);
       if (direct != null) {
         answer = direct;
       } else {
@@ -209,6 +230,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 headers: {'Content-Type': 'application/json'},
                 body: jsonEncode({
                   'question': question,
+                  if (widget.brief?.scenario != null) 'farm_conversation': true,
                   'language': AppState.language,
                   'district': AppState.activeFarm.district,
                   'state': AppState.activeFarm.state,
@@ -228,9 +250,12 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 }))
             .timeout(const Duration(seconds: 30));
         if (response.statusCode != 200) throw StateError('chat unavailable');
-        answer =
-            (jsonDecode(utf8.decode(response.bodyBytes))['answer'] as String)
-                .trim();
+        final body = jsonDecode(utf8.decode(response.bodyBytes));
+        final intent = FarmIntent.values
+            .where((v) => v.name == body['farm_intent'])
+            .firstOrNull;
+        answer = (intent == null ? null : _conversation?.respondTo(intent)) ??
+            (body['answer'] as String).trim();
         if (answer.isEmpty) throw StateError('empty answer');
       }
     } catch (_) {
@@ -263,13 +288,28 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         ? answer
         : answer
             .replaceAll(RegExp(r',(?=[0-9])'), '')
-            .replaceAll('₹', brief.ml ? 'രൂപ ' : 'rupees ');
+            .replaceAllMapped(RegExp(r'₹([0-9]+(?:[.][0-9]+)?)'), (m) {
+            final number = m[1]!.replaceFirst(RegExp(r'[.]00$'), '');
+            return brief.ml ? '$number രൂപ' : '$number rupees';
+          });
+    if (_interruptible && _handsFree && brief != null) {
+      await startListening(duringReply: true);
+      if (!mounted ||
+          generation != _generation ||
+          !_speak ||
+          questionController.text.isNotEmpty) {
+        return;
+      }
+    }
+    _talking = true;
     await TTSService.speak(spoken,
         language: brief == null
             ? AppState.language
             : brief.ml
                 ? 'Malayalam'
                 : 'English');
+    if (!mounted || generation != _generation) return;
+    _talking = false;
     if (mounted &&
         generation == _generation &&
         _handsFree &&
@@ -487,6 +527,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   _messages.clear();
                   final brief = widget.brief;
                   if (brief != null) {
+                    _conversation = FarmConversation(brief);
                     _messages.add({'isUser': false, 'text': brief.intro});
                     return;
                   }
@@ -569,6 +610,19 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               ),
             ),
           ),
+          if (widget.brief != null && _handsFree)
+            FilterChip(
+                selected: _interruptible,
+                avatar: const Icon(Icons.headphones, size: 18),
+                label: Text(widget.brief!
+                    .t('Interrupt · headphones', 'ഇടയ്ക്ക് പറയാം · ഹെഡ്ഫോൺ')),
+                onSelected: (enabled) {
+                  setState(() => _interruptible = enabled);
+                  if (enabled && _talking && !isListening) {
+                    startListening(duringReply: true);
+                  }
+                  if (!enabled && isListening && _talking) stopListening();
+                }),
           // Quick action chips
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -577,7 +631,16 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               child: Row(
                 children: [
                   if (widget.brief != null)
-                    for (final prompt in widget.brief!.prompts)
+                    for (final prompt in [
+                      if (widget.brief!.scenario != null) ...[
+                        widget.brief!.t('Extra costs', 'അധിക ചെലവ്'),
+                        widget.brief!.t('My budget', 'ബജറ്റ്'),
+                        widget.brief!.t('Break even', 'മുതൽ കിട്ടാൻ')
+                      ],
+                      ...widget.brief!.prompts,
+                      if (widget.brief!.scenario != null)
+                        widget.brief!.t('Reset', 'ആദ്യം മുതൽ')
+                    ])
                       _quickChip(prompt, prompt)
                   else ...[
                     _quickChip(
