@@ -175,7 +175,7 @@ KERALA_PALAKKAD_CROP_CATALOG: Dict[str, CropAgronomicProfile] = {
         canonical_market_name=COMMODITY_ALIASES.get("banana", "Banana"),
         category="FRUIT",
         preferred_soils=("ALLUVIAL", "RIVERINE_ALLUVIAL", "RED_LOAMY", "CLAY_LOAM"),
-        tolerable_soils=("LATERITE", "SANDY_LOAM", "BLACK_COTTON_SOIL"),
+        tolerable_soils=("LATERITE", "SANDY_LOAM", "BLACK_COTTON_SOIL", "LOAM", "LOAMY"),
         ph_optimal=(5.5, 6.5),
         ph_tolerable=(5.0, 7.5),
         nutrient_demand="HIGH",
@@ -200,6 +200,7 @@ KERALA_PALAKKAD_CROP_CATALOG: Dict[str, CropAgronomicProfile] = {
         source_citations=(
             "DES Kerala (EARAS) Palakkad Banana Productivity (20-30 t/ha)",
             "KAU Package of Practices Recommendations: Crops (Banana)",
+            "TNAU Banana soil and drainage: https://www.agritech.tnau.ac.in/expert_system/banana/cultivation.html",
         ),
     ),
     "coconut": CropAgronomicProfile(
