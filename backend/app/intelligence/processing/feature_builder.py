@@ -1,5 +1,6 @@
 """Leak-free historical market dataset aggregation and causal feature engineering."""
 
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, timedelta
 import hashlib
@@ -63,6 +64,30 @@ def _advance_period(origin: date, frequency: str, horizon: int) -> date:
     if frequency == "weekly":
         return (ts + pd.Timedelta(weeks=horizon)).date()
     return (ts + pd.DateOffset(months=horizon)).date()
+
+
+def _period_end(period_start: date, frequency: str) -> date:
+    """Last calendar day of the aggregated period that starts at ``period_start``.
+
+    A period aggregate (e.g. a monthly modal price) is only knowable once the
+    whole period has elapsed, so features built for that period become
+    available at its end — not at its start label.
+    """
+    if frequency == "daily":
+        return period_start
+    if frequency == "weekly":
+        return period_start + timedelta(days=6)
+    return date(period_start.year, period_start.month, monthrange(period_start.year, period_start.month)[1])
+
+
+def _frequency_feature_spec(frequency: str) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+    """(lags, rolling-mean windows, rolling-std windows) appropriate to the frequency."""
+    if frequency == "weekly":
+        return (0, 1, 2, 4, 13, 26, 52), (4, 13, 52), (4, 13)
+    if frequency == "daily":
+        return (0, 1, 2, 3, 7, 14, 30), (3, 7, 14, 30), (3, 7)
+    # monthly (default): unchanged legacy specification
+    return (0, 1, 2, 3, 6, 12), (3, 6, 12), (3, 6)
 
 
 def _kerala_season_code(month: int) -> int:
@@ -211,10 +236,23 @@ def load_market_series(
     total_periods = int(len(grid_df))
     missing_ratio = float(1.0 - (observed_count / total_periods)) if total_periods > 0 else 1.0
 
+    # Hash every model input consumed from this bundle (modal/min/max price and
+    # arrivals), not just the modal price: a change to any input must invalidate
+    # previously evaluated model versions. Values are rounded so summation order
+    # in period aggregation cannot flip the hash on floating-point noise.
+    def _hash_value(v: float) -> Optional[float]:
+        return None if pd.isna(v) else round(float(v), 4)
+
     hash_payload = json.dumps(
         [
-            [idx.date().isoformat(), None if pd.isna(val) else float(val)]
-            for idx, val in grid_df["modal_price"].items()
+            [
+                idx.date().isoformat(),
+                _hash_value(row["modal_price"]),
+                _hash_value(row["min_price"]),
+                _hash_value(row["max_price"]),
+                _hash_value(row["arrival_quantity"]),
+            ]
+            for idx, row in grid_df.iterrows()
         ],
         separators=(",", ":"),
     )
@@ -295,17 +333,23 @@ def build_causal_features(
     feat["origin_date"] = [idx.date() for idx in df.index]
     feat["target_date"] = [_advance_period(idx.date(), frequency, horizon) for idx in df.index]
     feat["horizon"] = int(horizon)
+    # Availability semantics: the origin period's aggregate price is knowable
+    # only at the end of that period. ``available_date`` is therefore the
+    # causal cutoff for weather windows and for deciding which training rows
+    # have matured (their target period's aggregate is known) at an origin.
+    feat["available_date"] = [_period_end(idx.date(), frequency) for idx in df.index]
+    feat["target_available_date"] = [_period_end(td, frequency) for td in feat["target_date"]]
 
-    # Causal lags (lag 0 is latest price observed at origin t)
-    for lag in (0, 1, 2, 3, 6, 12):
+    # Causal lags (lag 0 is latest price observed at origin t), frequency-specific
+    lags, rolling_mean_windows, rolling_std_windows = _frequency_feature_spec(frequency)
+    for lag in lags:
         feat[f"price_lag_{lag}"] = prices.shift(lag)
 
     # Causal rolling stats strictly up to origin t
-    feat["rolling_mean_3"] = prices.rolling(window=3, min_periods=2).mean()
-    feat["rolling_mean_6"] = prices.rolling(window=6, min_periods=3).mean()
-    feat["rolling_mean_12"] = prices.rolling(window=12, min_periods=6).mean()
-    feat["rolling_std_3"] = prices.rolling(window=3, min_periods=2).std().fillna(0.0)
-    feat["rolling_std_6"] = prices.rolling(window=6, min_periods=3).std().fillna(0.0)
+    for window in rolling_mean_windows:
+        feat[f"rolling_mean_{window}"] = prices.rolling(window=window, min_periods=max(2, (window + 1) // 2)).mean()
+    for window in rolling_std_windows:
+        feat[f"rolling_std_{window}"] = prices.rolling(window=window, min_periods=max(2, (window + 1) // 2)).std().fillna(0.0)
 
     # Arrival & spread features (strictly causal)
     arr = df["arrival_quantity"]
@@ -324,6 +368,12 @@ def build_causal_features(
     feat["target_month_cos"] = [math.cos(2.0 * math.pi * m / 12.0) for m in t_months]
     feat["kerala_season_code"] = [_kerala_season_code(m) for m in t_months]
     feat["origin_year"] = [od.year for od in feat["origin_date"]]
+    if frequency in ("daily", "weekly"):
+        # Annual seasonality at sub-monthly frequencies needs a day-of-year
+        # encoding; month-only features cannot express it.
+        t_doys = [td.timetuple().tm_yday for td in feat["target_date"]]
+        feat["target_doy_sin"] = [math.sin(2.0 * math.pi * d / 365.25) for d in t_doys]
+        feat["target_doy_cos"] = [math.cos(2.0 * math.pi * d / 365.25) for d in t_doys]
 
     # Strictly causal historical weather features (windows ending at origin_date, <= origin_date)
     if weather_df is not None and not weather_df.empty:
@@ -331,8 +381,12 @@ def build_causal_features(
         w["observation_date"] = pd.to_datetime(w["observation_date"])
         rain_7, rain_30, rain_60, rain_90 = [], [], [], []
         dry_30, temp_30, temp_anom_30, et0_30, balance_30, sm_14 = [], [], [], [], [], []
-        for od in feat["origin_date"]:
-            end_ts = pd.Timestamp(od)
+        for od, avail_date in zip(feat["origin_date"], feat["available_date"]):
+            # Weather is known up to the origin period's availability date —
+            # the same instant at which that period's aggregate price is known.
+            # (Previously windows ended at the period-start label, lagging the
+            # price information by up to a full period.)
+            end_ts = pd.Timestamp(avail_date)
             sub7 = w[(w["observation_date"] > end_ts - pd.Timedelta(days=7)) & (w["observation_date"] <= end_ts)]
             sub14 = w[(w["observation_date"] > end_ts - pd.Timedelta(days=14)) & (w["observation_date"] <= end_ts)]
             sub30 = w[(w["observation_date"] > end_ts - pd.Timedelta(days=30)) & (w["observation_date"] <= end_ts)]
@@ -408,6 +462,39 @@ FEATURE_COLUMNS_BASE: List[str] = [
     "origin_year",
     "horizon",
 ]
+
+# Frequency-specific base feature columns (monthly list above remains the
+# backwards-compatible ``FEATURE_COLUMNS_BASE``). Daily/weekly series get
+# lags/windows matched to their own periodicity plus day-of-year encodings.
+FEATURE_COLUMNS_BY_FREQUENCY: Dict[str, List[str]] = {
+    "monthly": FEATURE_COLUMNS_BASE,
+    "weekly": [
+        "price_lag_0", "price_lag_1", "price_lag_2", "price_lag_4",
+        "price_lag_13", "price_lag_26", "price_lag_52",
+        "rolling_mean_4", "rolling_mean_13", "rolling_mean_52",
+        "rolling_std_4", "rolling_std_13",
+        "arrival_lag_0", "arrival_mean_3", "price_spread_pct",
+        "target_month", "target_month_sin", "target_month_cos",
+        "target_doy_sin", "target_doy_cos",
+        "kerala_season_code", "origin_year", "horizon",
+    ],
+    "daily": [
+        "price_lag_0", "price_lag_1", "price_lag_2", "price_lag_3",
+        "price_lag_7", "price_lag_14", "price_lag_30",
+        "rolling_mean_3", "rolling_mean_7", "rolling_mean_14", "rolling_mean_30",
+        "rolling_std_3", "rolling_std_7",
+        "arrival_lag_0", "arrival_mean_3", "price_spread_pct",
+        "target_month", "target_month_sin", "target_month_cos",
+        "target_doy_sin", "target_doy_cos",
+        "kerala_season_code", "origin_year", "horizon",
+    ],
+}
+
+
+def feature_columns_for_frequency(frequency: str) -> List[str]:
+    """Base (non-weather) feature columns for ``frequency``; monthly is the default."""
+    return list(FEATURE_COLUMNS_BY_FREQUENCY.get(frequency, FEATURE_COLUMNS_BASE))
+
 
 WEATHER_FEATURE_COLUMNS: List[str] = [
     "weather_rain_sum_7d",

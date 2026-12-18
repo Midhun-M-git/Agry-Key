@@ -83,6 +83,12 @@ COMMODITY_ALIASES: Dict[str, str] = {
     "ginger (green)": "Ginger (Green)",
     "tapioca": "Cassava / Tapioca",
     "cassava / tapioca": "Cassava / Tapioca",
+    # Align the price normaliser with the agronomic catalog
+    # (agricultural_data_service maps peanut -> groundnut) so Groundnut
+    # prices are not fragmented across spelling variants.
+    "groundnut": "Groundnut",
+    "peanut": "Groundnut",
+    "peanuts": "Groundnut",
     "tomato": "Tomato",
     "onion": "Onion",
     "arecanut(betelnut/supari)": "Arecanut",
@@ -116,6 +122,7 @@ SOURCE_DISTRICT_QUERY_MAP: Dict[str, str] = {
     "kasaragod": "Kasargod",
     "kozhikode": "Kozhikode(Calicut)",
     "palakad": "Palakad",
+    "ernakulam": "Ernakulam",
 }
 
 # Reference district centroids used ONLY when exact farmer coordinates are unavailable

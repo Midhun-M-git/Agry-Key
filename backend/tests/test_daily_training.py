@@ -50,7 +50,10 @@ def test_training_needs_distinct_months_and_homogeneous_evidence(database):
 
 
 def test_training_persists_versions_and_skips_unchanged_series(database):
-    database.add_all([quote(m) for m in range(24)])
+    # 30 months (not 24): with identical-window scoring (H1), the common
+    # origins for all candidates on 24 months yield only ~5 folds, below
+    # the 6-fold promotion floor (H5) exercised at the end of this test.
+    database.add_all([quote(m) for m in range(30)])
     database.commit()
     first = refresh_price_candidates(database, ["Thrissur"], horizons=(1, 2), max_jobs=1)
     assert first["evaluated"] == first["deferred"] == 1
@@ -65,7 +68,7 @@ def test_training_persists_versions_and_skips_unchanged_series(database):
         publish_reviewed_price_model(database, candidate.id)
     candidate.passed_validation_gate = True
     candidate.deployment_status = "VALIDATED"
-    database.add(quote(24))
+    database.add(quote(30))
     database.flush()
     with pytest.raises(ValueError, match="changed"):
         publish_reviewed_price_model(database, candidate.id)
@@ -143,7 +146,9 @@ def test_cli_exit_codes_for_readiness_learn_daily_and_publish(database, monkeypa
     import sys
     from scripts import run_daily_ingestion
 
-    database.add_all([quote(m) for m in range(24)])
+    # 30 months so the publish flow clears the 6-fold promotion floor (H5)
+    # on identical evaluation windows (H1).
+    database.add_all([quote(m) for m in range(30)])
     database.commit()
     engine = database.get_bind()
     monkeypatch.setattr(run_daily_ingestion, "SessionLocal", lambda: Session(engine))

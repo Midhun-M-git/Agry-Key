@@ -83,6 +83,14 @@ def publish_reviewed_price_model(db, version_id):
     version = db.get(Version, version_id)
     if not version or version.deployment_status != "VALIDATED" or not version.passed_validation_gate:
         raise ValueError("Select a validated candidate that passed the backtest.")
+    # H5: publication requires sufficient walk-forward evidence, not only a
+    # passing gate on a handful of folds (promote_model_version enforces the
+    # same floor; checked here so the error surfaces as a publish refusal).
+    if (version.backtest_folds or 0) < 6:
+        raise ValueError(
+            f"Insufficient walk-forward evidence: {version.backtest_folds or 0} folds "
+            "(minimum 6 required). Run training on a longer series."
+        )
     series = load_market_series(
         db, commodity=version.commodity_name, district=version.district,
         market=version.market_name, price_unit=version.price_unit, frequency=version.frequency)
