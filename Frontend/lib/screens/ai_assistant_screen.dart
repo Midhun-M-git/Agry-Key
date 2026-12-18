@@ -1,3 +1,4 @@
+import '../utils/crop_brief.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -14,9 +15,11 @@ class AIAssistantScreen extends ConsumerStatefulWidget {
   final String? plantedCrop;
   final String? initialQuestion;
   final String? initialAnswer;
+  final CropBrief? brief;
   const AIAssistantScreen(
       {super.key,
       this.client,
+      this.brief,
       this.plantedCrop,
       this.initialQuestion,
       this.initialAnswer});
@@ -41,6 +44,18 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     WidgetsBinding.instance.addObserver(this);
     _client = widget.client ?? http.Client();
     speech = stt.SpeechToText();
+    final brief = widget.brief;
+    if (brief != null) {
+      _messages.add({'isUser': false, 'text': brief.intro});
+      _speak = _handsFree = !TTSService.isMuted;
+      if (_handsFree) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!mounted || !_handsFree || _generation != 0) return;
+          await _readAndListen(brief.intro, 0);
+        });
+      }
+      return;
+    }
     _welcome();
     if (widget.initialQuestion != null && widget.initialAnswer != null) {
       _messages.add({'isUser': true, 'text': widget.initialQuestion});
@@ -131,7 +146,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
       await speech.listen(
           listenOptions: stt.SpeechListenOptions(
-              localeId: TTSService.getLocaleForLanguage(AppState.language)
+              localeId: TTSService.getLocaleForLanguage(widget.brief == null
+                      ? AppState.language
+                      : widget.brief!.ml
+                          ? 'Malayalam'
+                          : 'English')
                   .replaceAll('-', '_')),
           onResult: (result) {
             if (!mounted || generation != _generation) return;
@@ -147,8 +166,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         isListening = false;
         _handsFree = false;
       });
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Microphone unavailable. You can still type here.')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(L10n.get(
+              'Microphone unavailable. Tap a question or type.',
+              'മൈക്ക് ലഭ്യമല്ല. ചോദ്യം തിരഞ്ഞെടുക്കുക അല്ലെങ്കിൽ എഴുതുക.'))));
     }
   }
 
@@ -162,8 +183,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     final question = text.trim();
     if (question.isEmpty || _isLoading || isListening) return;
     final generation = ++_generation;
-    final history =
-        _messages.skip(1).where((m) => m['failed'] != true).toList();
+    final history = _messages
+        .skip(widget.brief == null ? 1 : 0)
+        .where((m) => m['failed'] != true)
+        .toList();
     final recent =
         history.length > 10 ? history.sublist(history.length - 10) : history;
     questionController.clear();
@@ -175,35 +198,41 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     String answer;
     bool failed = false;
     try {
-      final place = AppState.advisoryLocation;
-      final hasFix = place.latitude != 0 && place.longitude != 0;
-      final response = await _client
-          .post(Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/chat'),
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'question': question,
-                'language': AppState.language,
-                'district': AppState.activeFarm.district,
-                'state': AppState.activeFarm.state,
-                if (hasFix) 'latitude': place.latitude,
-                if (hasFix) 'longitude': place.longitude,
-                if (widget.plantedCrop != null &&
-                    widget.plantedCrop!.length <= 120)
-                  'planted_crop': widget.plantedCrop,
-                'history': [
-                  for (final m in recent)
-                    {
-                      'role': m['isUser'] == true ? 'user' : 'assistant',
-                      'text': String.fromCharCodes(
-                          (m['text'] as String).runes.take(4000))
-                    }
-                ]
-              }))
-          .timeout(const Duration(seconds: 30));
-      if (response.statusCode != 200) throw StateError('chat unavailable');
-      answer = (jsonDecode(utf8.decode(response.bodyBytes))['answer'] as String)
-          .trim();
-      if (answer.isEmpty) throw StateError('empty answer');
+      final direct = widget.brief?.reply(question);
+      if (direct != null) {
+        answer = direct;
+      } else {
+        final place = AppState.advisoryLocation;
+        final hasFix = place.latitude != 0 && place.longitude != 0;
+        final response = await _client
+            .post(Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/chat'),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'question': question,
+                  'language': AppState.language,
+                  'district': AppState.activeFarm.district,
+                  'state': AppState.activeFarm.state,
+                  if (hasFix) 'latitude': place.latitude,
+                  if (hasFix) 'longitude': place.longitude,
+                  if (widget.plantedCrop != null &&
+                      widget.plantedCrop!.length <= 120)
+                    'planted_crop': widget.plantedCrop,
+                  'history': [
+                    for (final m in recent)
+                      {
+                        'role': m['isUser'] == true ? 'user' : 'assistant',
+                        'text': String.fromCharCodes(
+                            (m['text'] as String).runes.take(4000))
+                      }
+                  ]
+                }))
+            .timeout(const Duration(seconds: 30));
+        if (response.statusCode != 200) throw StateError('chat unavailable');
+        answer =
+            (jsonDecode(utf8.decode(response.bodyBytes))['answer'] as String)
+                .trim();
+        if (answer.isEmpty) throw StateError('empty answer');
+      }
     } catch (_) {
       failed = true;
       answer = L10n.get(
@@ -224,16 +253,31 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     _scrollToBottom();
     if (failed && _handsFree) _endVoice();
     if (_speak && !failed) {
-      await TTSService.speak(answer, language: AppState.language);
-      if (mounted &&
-          generation == _generation &&
-          _handsFree &&
-          !TTSService.isMuted &&
-          ModalRoute.of(context)?.isCurrent == true &&
-          questionController.text.isEmpty &&
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        await startListening();
-      }
+      await _readAndListen(answer, generation);
+    }
+  }
+
+  Future<void> _readAndListen(String answer, int generation) async {
+    final brief = widget.brief;
+    final spoken = brief == null
+        ? answer
+        : answer
+            .replaceAll(RegExp(r',(?=[0-9])'), '')
+            .replaceAll('₹', brief.ml ? 'രൂപ ' : 'rupees ');
+    await TTSService.speak(spoken,
+        language: brief == null
+            ? AppState.language
+            : brief.ml
+                ? 'Malayalam'
+                : 'English');
+    if (mounted &&
+        generation == _generation &&
+        _handsFree &&
+        !TTSService.isMuted &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        questionController.text.isEmpty &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      await startListening();
     }
   }
 
@@ -294,7 +338,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               const SizedBox(height: 6),
               TextButton.icon(
                   style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     backgroundColor: const Color(0xFFE8F5E9),
                     foregroundColor: const Color(0xFF1B5E20),
                     minimumSize: Size.zero,
@@ -303,7 +348,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   onPressed:
                       _isLoading ? null : () => _sendQuestion(msg['retry']),
                   icon: const Icon(Icons.refresh_rounded, size: 15),
-                  label: const Text('Retry', style: TextStyle(fontWeight: FontWeight.w700))),
+                  label: const Text('Retry',
+                      style: TextStyle(fontWeight: FontWeight.w700))),
             ],
           ]),
     );
@@ -325,7 +371,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               color: const Color(0xFF12251D),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: const Icon(Icons.eco_rounded, size: 16, color: Color(0xFFFFC107)),
+            child: const Icon(Icons.eco_rounded,
+                size: 16, color: Color(0xFFFFC107)),
           ),
           Flexible(child: bubble),
         ],
@@ -341,13 +388,20 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         backgroundColor: Colors.white,
         side: const BorderSide(color: Color(0xFFCDE2D3)),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        avatar: const Icon(Icons.auto_awesome, size: 14, color: Color(0xFF1B5E20)),
+        avatar:
+            const Icon(Icons.auto_awesome, size: 14, color: Color(0xFF1B5E20)),
         label: Text(title,
             style: const TextStyle(
                 color: Color(0xFF12251D),
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600)),
-        onPressed: () => _sendQuestion(question),
+        onPressed: () async {
+          _micSession++;
+          if (isListening) await stopListening();
+          if (!mounted || _isLoading) return;
+          if (_speak) await TTSService.stop();
+          if (mounted) _sendQuestion(question);
+        },
       ),
     );
   }
@@ -382,7 +436,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    L10n.get('AI Assistant', 'AI സഹായി', 'AI सहायक', 'AI உதவியாளர்'),
+                    L10n.get(
+                        'AI Assistant', 'AI സഹായി', 'AI सहायक', 'AI உதவியாளர்'),
                     style: const TextStyle(
                         color: Colors.white,
                         fontSize: 16.5,
@@ -409,7 +464,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         actions: [
           IconButton(
               tooltip: 'Speak replies',
-              icon: Icon(_speak ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+              icon: Icon(
+                  _speak ? Icons.volume_up_rounded : Icons.volume_off_rounded,
                   color: Colors.white),
               onPressed: () {
                 setState(() => _speak = !_speak);
@@ -419,7 +475,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 }
               }),
           IconButton(
-              icon: const Icon(Icons.delete_outline_rounded, color: Colors.white),
+              icon:
+                  const Icon(Icons.delete_outline_rounded, color: Colors.white),
               tooltip: 'Clear chat',
               onPressed: () {
                 _endVoice();
@@ -428,6 +485,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   _generation++;
                   _isLoading = false;
                   _messages.clear();
+                  final brief = widget.brief;
+                  if (brief != null) {
+                    _messages.add({'isUser': false, 'text': brief.intro});
+                    return;
+                  }
                   _welcome();
                 });
               }),
@@ -451,57 +513,60 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               borderRadius: BorderRadius.circular(16),
               clipBehavior: Clip.antiAlias,
               child: SwitchListTile(
-              dense: true,
-              activeTrackColor: const Color(0xFF1B5E20),
-              secondary: Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: isListening
-                      ? const Color(0xFFE8F5E9)
-                      : const Color(0xFFF3F8F4),
-                  borderRadius: BorderRadius.circular(10),
+                dense: true,
+                activeTrackColor: const Color(0xFF1B5E20),
+                secondary: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: isListening
+                        ? const Color(0xFFE8F5E9)
+                        : const Color(0xFFF3F8F4),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    isListening
+                        ? Icons.mic_rounded
+                        : Icons.record_voice_over_outlined,
+                    color: const Color(0xFF1B5E20),
+                    size: 20,
+                  ),
                 ),
-                child: Icon(
-                  isListening ? Icons.mic_rounded : Icons.record_voice_over_outlined,
-                  color: const Color(0xFF1B5E20),
-                  size: 20,
+                title: Text(
+                  isListening
+                      ? L10n.get('Listening…', 'കേൾക്കുന്നു…')
+                      : L10n.get('Hands-free conversation', 'സംസാരിക്കാം'),
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13.5,
+                      color: Color(0xFF12251D)),
                 ),
+                subtitle: Text(
+                  L10n.get('Listen again after each spoken reply',
+                      'ഓരോ മറുപടിക്കു ശേഷവും വീണ്ടും കേൾക്കും'),
+                  style:
+                      const TextStyle(fontSize: 11.5, color: Color(0xFF375244)),
+                ),
+                value: _handsFree,
+                onChanged: (value) {
+                  if (!value) {
+                    _endVoice();
+                    return;
+                  }
+                  if (TTSService.isMuted ||
+                      _isLoading ||
+                      questionController.text.isNotEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text(
+                            'Unmute audio and finish the current message first.')));
+                    return;
+                  }
+                  setState(() {
+                    _handsFree = true;
+                    _speak = true;
+                  });
+                  startListening();
+                },
               ),
-              title: Text(
-                isListening
-                    ? L10n.get('Listening…', 'കേൾക്കുന്നു…')
-                    : L10n.get('Hands-free conversation', 'സംസാരിക്കാം'),
-                style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13.5,
-                    color: Color(0xFF12251D)),
-              ),
-              subtitle: Text(
-                L10n.get('Listen again after each spoken reply',
-                    'ഓരോ മറുപടിക്കു ശേഷവും വീണ്ടും കേൾക്കും'),
-                style: const TextStyle(fontSize: 11.5, color: Color(0xFF375244)),
-              ),
-              value: _handsFree,
-              onChanged: (value) {
-                if (!value) {
-                  _endVoice();
-                  return;
-                }
-                if (TTSService.isMuted ||
-                    _isLoading ||
-                    questionController.text.isNotEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                      content: Text(
-                          'Unmute audio and finish the current message first.')));
-                  return;
-                }
-                setState(() {
-                  _handsFree = true;
-                  _speak = true;
-                });
-                startListening();
-              },
-            ),
             ),
           ),
           // Quick action chips
@@ -511,26 +576,31 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  _quickChip(
-                    L10n.get('Weather', 'കാലാവസ്ഥ', 'मौसम', 'வானிலை'),
-                    'Will it rain tomorrow in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my region'}?',
-                  ),
-                  _quickChip(
-                    L10n.get('Market', 'വിപണി', 'बाज़ार', 'சந்தை'),
-                    'What is the current mandi price for paddy in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my farm area'}?',
-                  ),
-                  _quickChip(
-                    L10n.get('Crop', 'വിള', 'फसल', 'பயிர்'),
-                    'What is the best crop to grow now in ${AppState.activeFarm.state.isNotEmpty ? AppState.activeFarm.state : 'my farm area'}?',
-                  ),
-                  _quickChip(
-                    L10n.get('Soil', 'മണ്ണ്', 'मिट्टी', 'மண்'),
-                    'How do I improve soil health and reduce fertilizer costs?',
-                  ),
-                  _quickChip(
-                    L10n.get('Schemes', 'പദ്ധതി', 'योजना', 'திட்டம்'),
-                    'What government schemes am I eligible for as a farmer?',
-                  ),
+                  if (widget.brief != null)
+                    for (final prompt in widget.brief!.prompts)
+                      _quickChip(prompt, prompt)
+                  else ...[
+                    _quickChip(
+                      L10n.get('Weather', 'കാലാവസ്ഥ', 'मौसम', 'வானிலை'),
+                      'Will it rain tomorrow in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my region'}?',
+                    ),
+                    _quickChip(
+                      L10n.get('Market', 'വിപണി', 'बाज़ार', 'சந்தை'),
+                      'What is the current mandi price for paddy in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my farm area'}?',
+                    ),
+                    _quickChip(
+                      L10n.get('Crop', 'വിള', 'फसल', 'பயிர்'),
+                      'What is the best crop to grow now in ${AppState.activeFarm.state.isNotEmpty ? AppState.activeFarm.state : 'my farm area'}?',
+                    ),
+                    _quickChip(
+                      L10n.get('Soil', 'മണ്ണ്', 'मिट्टी', 'மண்'),
+                      'How do I improve soil health and reduce fertilizer costs?',
+                    ),
+                    _quickChip(
+                      L10n.get('Schemes', 'പദ്ധതി', 'योजना', 'திட்டம்'),
+                      'What government schemes am I eligible for as a farmer?',
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -647,8 +717,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                       ),
                       focusedBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(24),
-                        borderSide:
-                            const BorderSide(color: Color(0xFF1B5E20), width: 1.8),
+                        borderSide: const BorderSide(
+                            color: Color(0xFF1B5E20), width: 1.8),
                       ),
                     ),
                   ),
@@ -660,7 +730,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   child: IconButton(
                     icon: Icon(
                       isListening ? Icons.mic_off : Icons.mic_rounded,
-                      color: isListening ? Colors.white : const Color(0xFF1B5E20),
+                      color:
+                          isListening ? Colors.white : const Color(0xFF1B5E20),
                     ),
                     onPressed: () async {
                       if (isListening) {

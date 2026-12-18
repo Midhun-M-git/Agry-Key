@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../screens/ai_assistant_screen.dart';
+import '../utils/crop_brief.dart';
 import '../utils/crop_scenario.dart';
 import '../core/api_config.dart';
 import '../services/api_service.dart';
@@ -31,6 +35,8 @@ class _CropOptionsState extends State<CropOptions> {
   ValueChanged<String>? get onAsk => widget.onAsk;
   Map<String, Quote> quotes = {};
   int revision = 0;
+  bool loading = false;
+  String? inFlight;
 
   @override
   void initState() {
@@ -50,8 +56,6 @@ class _CropOptionsState extends State<CropOptions> {
   }
 
   Future<void> _load() async {
-    final request = ++revision;
-    quotes = {};
     final district = status['plot_district'];
     final history = status['district_yield_history'];
     if (status['plot_state'] != 'Kerala' ||
@@ -59,21 +63,72 @@ class _CropOptionsState extends State<CropOptions> {
         district.trim().isEmpty ||
         history is! Map ||
         history.isEmpty) {
+      revision++;
+      inFlight = null;
+      quotes = {};
+      loading = false;
       return;
     }
+    if (inFlight == district) return;
+    final request = ++revision;
+    inFlight = district;
+    loading = true;
+    quotes = {};
+    final key = 'kerala_market_v1_$district';
+    try {
+      // Only public price observations. Revalidate date, units and district
+      // on every use, including after a restart without network access.
+      final cache = await SharedPreferences.getInstance();
+      final saved = jsonDecode(cache.getString(key) ?? '[]');
+      if (!mounted || revision != request) return;
+      if (saved is List) {
+        setState(() => quotes = localQuotes(saved, district, DateTime.now()));
+      }
+    } catch (_) {}
     try {
       final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/market/prices')
           .replace(queryParameters: {'state': 'Kerala', 'district': district});
       final response = await ApiService.requestWithAuth(
-          method: 'GET', uri: uri, timeout: const Duration(seconds: 30));
+          method: 'GET', uri: uri, timeout: const Duration(seconds: 60));
       if (!mounted || revision != request || response.statusCode != 200) return;
       final rows = decodeJsonUtf8(response);
       if (rows is List) {
         final local = localQuotes(rows, district, DateTime.now());
         setState(() => quotes = local);
+        final relevant = rows.whereType<Map>().where((row) =>
+            local[row['crop']]?.day == row['observation_date'] &&
+            local.containsKey(row['crop']) &&
+            history.containsKey(row['crop']));
+        final cache = await SharedPreferences.getInstance();
+        if (mounted && revision == request) {
+          await cache.setString(
+              key,
+              jsonEncode([
+                for (final row in relevant)
+                  {
+                    for (final field in [
+                      'unit',
+                      'state',
+                      'district',
+                      'official_source',
+                      'validation_status',
+                      'crop',
+                      'modal_price',
+                      'mandi',
+                      'observation_date'
+                    ])
+                      field: row[field]
+                  }
+              ]));
+        }
       }
     } catch (_) {
       // The calendar and the input calculator remain usable without prices.
+    } finally {
+      if (mounted && revision == request) {
+        inFlight = null;
+        setState(() => loading = false);
+      }
     }
   }
 
@@ -187,43 +242,36 @@ class _CropOptionsState extends State<CropOptions> {
                     ? 'കേരള കാർഷിക സർവകലാശാല · ${info['as_of'] ?? ''}'
                     : '${info['source']} · ${info['as_of'] ?? ''}',
             ],
+            leading: pick?.id == id,
+            alternatives: {
+              for (final other in scenarios)
+                if (other.id != id && other.canCompare && other.margin > 0)
+                  (ml ? _names[other.id] ?? other.id : other.id): other.margin
+            },
             comparison: comparison,
             scenario: scenarios.where((s) => s.id == id).firstOrNull));
       }
     }
     if (!financial && telemetry is! Map) return const SizedBox.shrink();
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text(
-          pick == null
-              ? (ml ? 'മറ്റ് വിളകൾ' : 'Alternative crops')
-              : (ml
-                  ? 'ആദ്യം പരിഗണിക്കാം · ${labels.first}'
-                  : 'Leading option · ${labels.first}'),
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+      if (loading && !financial && pick == null) ...[
+        Text(ml
+            ? 'പ്രാദേശിക വില പരിശോധിക്കുന്നു…'
+            : 'Checking local market prices…'),
+        const LinearProgressIndicator(),
+      ] else if (pick == null && !financial)
+        Text(ml ? 'മറ്റ് വിളകൾ' : 'Alternative crops',
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
       const SizedBox(height: 6),
       if (cards.isEmpty)
         Text(ml
             ? 'ഇപ്പോൾ മറ്റൊരു വിള നിർദേശിക്കാൻ വിവരങ്ങൾ പോരാ.'
             : 'No other crop matches the available planting windows and field checks. Review your location and season.')
       else ...[
-        if (pick != null)
-          Text(
-              ml
-                  ? 'നടീൽ സമയം, മണ്ണിന്റെ pH ${pick.ph}, ${pick.temp}°C താപനില എന്നിവ യോജിക്കുന്നു. പ്രാദേശിക വിലയും വിളവും അടിസ്ഥാനമാക്കിയുള്ള കണക്ക്.'
-                  : 'Planting window, soil pH ${pick.ph} and ${pick.temp}°C fit this crop. The estimate uses local yields and prices.',
-              style: const TextStyle(fontWeight: FontWeight.w600))
-        else if (status['calendar_only'] == true)
+        if (!financial && pick == null && !loading)
           Text(ml
-              ? 'കേരളത്തിലെ നടീൽ കലണ്ടർ അടിസ്ഥാനമാക്കിയ സാധ്യതകൾ. മണ്ണും ജലലഭ്യതയും പരിശോധിക്കുക.'
-              : 'Kerala planting calendar only. Confirm soil and irrigation before planting.')
-        else if (!financial)
-          Text(ml
-              ? 'ഈ സീസണിൽ പരിഗണിക്കാവുന്ന വിളകൾ. ലാഭം കണക്കാക്കാൻ വിള തിരഞ്ഞെടുക്കുക.'
-              : 'Seasonal options only. Profit is unverified. Check irrigation and local conditions before planting.'),
-        if (pick != null && cards.length > 1)
-          Text(ml
-              ? 'വിലയും വിളവും ലഭ്യമായ വിളകളിൽ വില 20% കുറഞ്ഞാലും ചെലവ് തിരികെ കിട്ടുന്നവയ്ക്ക് മുൻഗണന.'
-              : 'Only crops with local prices, yields and matching soil and temperature qualify. We favor crops that still cover costs if prices fall 20%, then compare margins.'),
+              ? 'വിള തിരഞ്ഞെടുക്കൂ.'
+              : 'Profit is unverified. Choose a crop.'),
         if (cards.length == 1)
           cards.single
         else
@@ -234,72 +282,105 @@ class _CropOptionsState extends State<CropOptions> {
   }
 
   Widget _option(
-          String name, String id, Map row, bool best, List<String> reasons,
-          {CropComparison? comparison, CropScenario? scenario}) =>
-      Card(
-          key: ValueKey(id),
-          color: const Color(0xfff2f8f3),
-          margin: const EdgeInsets.only(top: 10),
-          child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(name,
-                        style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                            color: Color(0xff164830))),
-                    if (scenario != null)
-                      _ScenarioSummary(scenario, ml)
-                    else if (comparison != null) ...[
-                      Text(ml
-                          ? '2023–24 കേരള കണക്ക് · നിങ്ങളുടെ വിസ്തീർണത്തിന്'
-                          : 'Kerala 2023–24 · scaled to your plot'),
-                      Text(
-                          ml
-                              ? 'കൃഷിച്ചെലവ് കഴിഞ്ഞുള്ള മിച്ചം ₹${comparison.output - comparison.cost}'
-                              : 'Margin over Cost A ₹${comparison.output - comparison.cost}',
-                          style: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xff164830))),
-                      Text(ml
-                          ? 'വിളമൂല്യം ₹${comparison.output} − കൃഷിച്ചെലവ് ₹${comparison.cost}'
-                          : 'Output value ₹${comparison.output} − cultivation costs ₹${comparison.cost}'),
-                      Text(ml
-                          ? 'ഇത് ലാഭ പ്രവചനമല്ല. കുടുംബാംഗങ്ങളുടെ അധ്വാനവും ഭൂമിയുടെയും മൂലധനത്തിന്റെയും പലിശയും കണക്കാക്കിയിട്ടില്ല.'
-                          : 'Historical comparison only. Excludes family labour and interest on land and fixed capital.'),
-                      Text('Kerala DES · 2023–24 · ${comparison.table}',
-                          style: const TextStyle(fontSize: 12)),
-                    ],
-                    for (final reason
-                        in reasons.where((s) => s.trim().isNotEmpty))
-                      Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(reason,
-                              style: const TextStyle(
-                                  color: Color(0xff284438), height: 1.35))),
-                    CropReason(
-                        key: ValueKey((
-                          id,
-                          status['plot_state'],
-                          status['telemetry']?['area_acres'],
-                          status['plot_id']
-                        )),
-                        name: name,
-                        id: id,
-                        status: status,
-                        item: row,
-                        planningMargin: scenario?.margin,
-                        best: best,
-                        ml: ml),
-                    if (onAsk != null)
-                      TextButton(
-                          onPressed: () => onAsk!(name),
-                          child: Text(
-                              ml ? 'കൂടുതൽ ചോദിക്കുക' : 'Ask about $name')),
-                  ])));
+      String name, String id, Map row, bool best, List<String> reasons,
+      {bool leading = false,
+      Map<String, num> alternatives = const {},
+      CropComparison? comparison,
+      CropScenario? scenario}) {
+    final brief = scenario == null && row.isEmpty
+        ? null
+        : CropBrief(
+            name: name,
+            ml: ml,
+            leading: best || leading,
+            alternatives: alternatives,
+            scenario: scenario,
+            cost: scenario?.cost ?? row['total_cultivation_cost_inr'],
+            earnings: scenario?.margin ?? row['expected_net_profit_inr']);
+    return Card(
+        key: ValueKey(id),
+        color: const Color(0xfff2f8f3),
+        margin: const EdgeInsets.only(top: 10),
+        child: Padding(
+            padding: const EdgeInsets.all(14),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (brief != null)
+                _Earnings(brief)
+              else
+                Text(name,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                        color: Color(0xff164830))),
+              if (brief != null)
+                ExpansionTile(
+                    key: PageStorageKey('details-$id'),
+                    tilePadding: EdgeInsets.zero,
+                    title: Text(ml ? 'വിശദാംശങ്ങൾ' : 'Details'),
+                    children: [
+                      if (scenario != null) _ScenarioSummary(scenario, ml),
+                      ..._details(id, name, row, best, reasons, scenario)
+                    ])
+              else ...[
+                if (comparison != null) ...[
+                  Text(ml
+                      ? '2023–24 കേരള കണക്ക് · നിങ്ങളുടെ വിസ്തീർണത്തിന്'
+                      : 'Kerala 2023–24 · scaled to your plot'),
+                  Text(
+                      ml
+                          ? 'കൃഷിച്ചെലവ് കഴിഞ്ഞുള്ള മിച്ചം ₹${comparison.output - comparison.cost}'
+                          : 'Margin over Cost A ₹${comparison.output - comparison.cost}',
+                      style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xff164830))),
+                  Text(ml
+                      ? 'വിളമൂല്യം ₹${comparison.output} − കൃഷിച്ചെലവ് ₹${comparison.cost}'
+                      : 'Output value ₹${comparison.output} − cultivation costs ₹${comparison.cost}'),
+                  Text(ml
+                      ? 'പഴയ കണക്ക് മാത്രം. അധ്വാനവും പലിശയും അധികം.'
+                      : 'Historical comparison only. Excludes family labour and interest on land and fixed capital.'),
+                  Text('Kerala DES · 2023–24 · ${comparison.table}',
+                      style: const TextStyle(fontSize: 12)),
+                ],
+                ExpansionTile(
+                    key: PageStorageKey('seasonal-details-$id'),
+                    tilePadding: EdgeInsets.zero,
+                    title: Text(ml ? 'വിശദാംശങ്ങൾ' : 'Details'),
+                    children: _details(id, name, row, best, reasons, scenario))
+              ]
+            ])));
+  }
+
+  List<Widget> _details(String id, String name, Map row, bool best,
+          List<String> reasons, CropScenario? scenario) =>
+      [
+        for (final reason in reasons.where((s) => s.trim().isNotEmpty))
+          Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(reason,
+                  style:
+                      const TextStyle(color: Color(0xff284438), height: 1.35))),
+        CropReason(
+            key: ValueKey((
+              id,
+              status['plot_state'],
+              status['telemetry']?['area_acres'],
+              status['plot_id']
+            )),
+            name: name,
+            id: id,
+            status: status,
+            item: row,
+            planningMargin: scenario?.margin,
+            best: best,
+            ml: ml),
+        if (onAsk != null)
+          TextButton(
+              onPressed: () => onAsk!(name),
+              child: Text(ml ? 'കൂടുതൽ ചോദിക്കുക' : 'Ask about $name')),
+      ];
   static const _names = {
     'paddy': 'നെല്ല്',
     'banana': 'വാഴ',
@@ -408,6 +489,85 @@ class _ScenarioSummary extends StatelessWidget {
             if (s.soil.isNotEmpty)
               Text('${ml ? 'മണ്ണ്' : 'Soil'} · ${s.soil.replaceAll('_', ' ')}'),
           ]),
+    ]);
+  }
+}
+
+class _Earnings extends StatefulWidget {
+  final CropBrief brief;
+  const _Earnings(this.brief);
+  @override
+  State<_Earnings> createState() => _EarningsState();
+}
+
+class _EarningsState extends State<_Earnings> {
+  bool showWhy = false;
+  @override
+  Widget build(BuildContext context) {
+    final b = widget.brief, t = b.t;
+    final s = b.scenario;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (b.leading)
+        Text(t('Top choice for this plot', 'ആദ്യം പരിഗണിക്കാം'),
+            style: const TextStyle(
+                color: Color(0xff356744), fontWeight: FontWeight.w600)),
+      Text(b.name,
+          style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      Text(b.label),
+      Text(b.money(b.earnings.abs()),
+          style: TextStyle(
+              fontSize: 32,
+              fontWeight: FontWeight.w800,
+              color: b.earnings < 0
+                  ? const Color(0xff9c3526)
+                  : const Color(0xff14512f))),
+      Wrap(spacing: 16, children: [
+        Text('${t("Sales", "വിൽപ്പന")} ${b.money(b.earnings + b.cost)}'),
+        Text('${t("Cost", "ചെലവ്")} ${b.money(b.cost)}')
+      ]),
+      Text(b.caution, style: const TextStyle(fontSize: 13)),
+      if (s != null) ...[
+        Text(
+            t('2023–24 costs · Price ${s.quote.day}',
+                '2023–24 ചെലവ് · വില ${s.quote.day}'),
+            style: const TextStyle(fontSize: 12)),
+        if (!s.canCompare || s.irrigation == null)
+          Text(
+              !s.canCompare
+                  ? b.why
+                  : t('Check water and drainage first.',
+                      'വെള്ളവും നീർവാർച്ചയും ഉറപ്പാക്കണം.'),
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+      ],
+      const SizedBox(height: 10),
+      FilledButton.icon(
+          style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xff185335),
+              minimumSize: const Size(0, 48)),
+          onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => AIAssistantScreen(brief: b))),
+          icon: const Icon(Icons.graphic_eq),
+          label: Text(t('Talk about ${b.name}', 'സംസാരിക്കാം'))),
+      Wrap(spacing: 8, children: [
+        ChoiceChip(
+            label: Text(t('Why?', 'എന്തുകൊണ്ട്?')),
+            selected: showWhy,
+            onSelected: (v) => setState(() => showWhy = v)),
+        if (s != null)
+          ActionChip(
+              label: Text(t('Price falls 20%', 'വില 20% കുറഞ്ഞാൽ')),
+              onPressed: () => showModalBottomSheet<void>(
+                  context: context,
+                  builder: (_) => SafeArea(
+                      child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(b.reply('price falls 20%')!,
+                              style: const TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.bold)))))),
+      ]),
+      if (showWhy) Text(b.why),
     ]);
   }
 }

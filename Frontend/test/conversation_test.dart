@@ -1,3 +1,5 @@
+import 'package:agrikey/utils/crop_brief.dart';
+import 'package:agrikey/services/tts_service.dart';
 import 'dart:convert';
 import 'package:agrikey/screens/ai_assistant_screen.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +9,38 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  testWidgets(
+      'farm chat answers cost from the card and keeps context for follow-ups',
+      (tester) async {
+    final muted = TTSService.isMuted;
+    TTSService.isMuted = true;
+    addTearDown(() => TTSService.isMuted = muted);
+    const brief = CropBrief(
+        name: 'Banana',
+        ml: false,
+        leading: true,
+        cost: 74374,
+        earnings: 109110);
+    final requests = <Map>[];
+    final client = MockClient((request) async {
+      requests.add(jsonDecode(request.body) as Map);
+      return http.Response('{"answer":"Check drainage."}', 200);
+    });
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            home: AIAssistantScreen(client: client, brief: brief))));
+    expect(find.text(brief.intro), findsOneWidget);
+    await tester.tap(find.text('Cost'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('₹74,374'), findsOneWidget);
+    expect(requests, isEmpty);
+    await tester.enterText(find.byType(TextField), 'What about drainage?');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(requests.single['history'].first['text'], brief.intro);
+    expect(requests.single.containsKey('planted_crop'), isFalse);
+  });
+
   testWidgets('Follow-ups carry the conversation and clearing removes it',
       (tester) async {
     final requests = <Map>[];

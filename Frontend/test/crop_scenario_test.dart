@@ -1,3 +1,4 @@
+import 'package:agrikey/utils/crop_brief.dart';
 import 'package:agrikey/utils/crop_scenario.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -43,6 +44,33 @@ void main() {
       }
     }
   };
+  test('voice follows the selected plot in both languages, including losses',
+      () {
+    final s = cropScenarios(status, quotes, null).single;
+    for (final ml in [false, true]) {
+      final b = CropBrief(
+          name: ml ? 'വാഴ' : 'Banana',
+          ml: ml,
+          leading: true,
+          cost: s.cost,
+          earnings: s.margin,
+          scenario: s);
+      expect(b.money(109110), '₹1,09,110');
+      expect(b.reply(ml ? 'ലാഭം എത്ര?' : 'How much can I earn?'),
+          contains(b.money(s.margin)));
+      expect(b.reply(ml ? 'വില 20% കുറഞ്ഞാൽ' : 'price drops 20%'),
+          contains(b.money(s.downside)));
+      expect(b.reply(ml ? 'വില 100% കുറഞ്ഞാൽ' : 'price falls 100%'),
+          contains(ml ? 'നഷ്ടം' : 'loss'));
+      expect(b.reply('price drops 101%'), isNull);
+      expect(b.reply('another crop profit'), isNull);
+      expect(b.reply('what if I get 40 rupees per kg'),
+          contains(b.money((40 * s.saleKg).round() - s.cost)));
+      for (final prompt in b.prompts) {
+        expect(b.reply(prompt), isNotNull);
+      }
+    }
+  });
   test('latest district median gives each market equal weight', () {
     expect(quotes['Banana']?.price, 46);
     expect(quotes['Banana']?.markets, 2);

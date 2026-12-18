@@ -297,6 +297,9 @@ void main() {
       expect(service.storedCropSowed, isTrue);
       expect(service.storedCurrentCrop, 'Paddy');
       expect(find.text('Alternative crops'), findsOneWidget);
+      await tester.ensureVisible(find.text('Details'));
+      await tester.tap(find.text('Details'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('Kerala ALL SEASON'), findsOneWidget);
       expect(find.textContaining('Kerala PUNCHA'), findsNothing);
       expect(find.textContaining('Profit is unverified'), findsOneWidget);
