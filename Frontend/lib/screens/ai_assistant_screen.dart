@@ -1,5 +1,6 @@
 import '../services/mic_turn.dart';
 import '../utils/crop_guide.dart';
+import '../utils/reply_style.dart';
 import '../services/voice_navigation_service.dart';
 import '../utils/farm_intent.dart';
 import '../utils/crop_brief.dart';
@@ -79,6 +80,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     WidgetsBinding.instance.addObserver(this);
     _client = widget.client ?? http.Client();
     speech = stt.SpeechToText();
+    _lastEstimate = _brief != null;
     final guide = widget.guide;
     if (guide != null) {
       final opening = '${guide.summary} ${guide.help}';
@@ -123,6 +125,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   bool _speak = false;
   bool _handsFree = false;
   bool _interruptible = false;
+  ReplyStyle _style = ReplyStyle.auto;
+  bool _lastEstimate = false;
   bool _talking = false;
   FarmConversation? _conversation;
   int _micSession = 0;
@@ -355,6 +359,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       }
     }
     final generation = ++_generation;
+    if (_talking) {
+      _talking = false;
+      await TTSService.stop();
+      if (!mounted || generation != _generation) return;
+    }
     final history = _messages
         .skip(_brief == null && guide == null ? 1 : 0)
         .where((m) => m['failed'] != true)
@@ -376,7 +385,23 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         _messages.removeRange(0, _messages.length - 1);
         _conversation = _brief == null ? null : FarmConversation(_brief!);
       }
-      final direct = guided ?? _conversation?.answer(question);
+      final requested = ReplyStyle.requested(q);
+      if (requested != null) _style = requested;
+      final estimate = _conversation != null &&
+          (ReplyStyle.estimateQuestion(q) ||
+              (_lastEstimate && ReplyStyle.restatesLast(q)));
+      final direct = estimate && _style != ReplyStyle.auto
+          ? _conversation!
+              .explainEstimate(detailed: _style == ReplyStyle.detail)
+          : guided ?? _conversation?.answer(question);
+      _lastEstimate = estimate ||
+          (previous != guide?.index && _brief != null) ||
+          (direct != null &&
+              direct.contains('₹') &&
+              (direct.contains('left') ||
+                  direct.contains('lose') ||
+                  direct.contains('മിച്ചം') ||
+                  direct.contains('നഷ്ടം')));
       if (direct != null) {
         answer = direct;
       } else {
@@ -387,6 +412,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 headers: {'Content-Type': 'application/json'},
                 body: jsonEncode({
                   'question': question,
+                  'reply_style': _style.name,
                   if (_brief?.scenario != null) 'farm_conversation': true,
                   'language': AppState.language,
                   'district': AppState.activeFarm.district,
@@ -406,6 +432,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   ]
                 }))
             .timeout(const Duration(seconds: 30));
+        if (!mounted || generation != _generation) return;
         if (response.statusCode != 200) throw StateError('chat unavailable');
         final body = jsonDecode(utf8.decode(response.bodyBytes));
         final intent = FarmIntent.values
@@ -462,7 +489,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             final number = m[1]!.replaceFirst(RegExp(r'[.]00$'), '');
             return brief.ml ? '$number രൂപ' : '$number rupees';
           });
-    if (_interruptible && _handsFree && brief != null) {
+    if (!mounted ||
+        generation != _generation ||
+        !_speak ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    if (_interruptible && _handsFree) {
       await startListening(duringReply: true);
       if (!mounted ||
           generation != _generation ||
@@ -694,6 +727,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 setState(() {
                   _generation++;
                   _isLoading = false;
+                  _style = ReplyStyle.auto;
+                  _lastEstimate = _brief != null;
                   _messages.clear();
                   final guide = widget.guide;
                   if (guide != null) {
@@ -790,12 +825,12 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               ),
             ),
           ),
-          if (_brief != null && _handsFree)
+          if (_handsFree)
             FilterChip(
                 selected: _interruptible,
                 avatar: const Icon(Icons.headphones, size: 18),
-                label: Text(_brief!
-                    .t('Interrupt · headphones', 'ഇടയ്ക്ക് പറയാം · ഹെഡ്ഫോൺ')),
+                label: Text(L10n.get(
+                    'Interrupt · headphones', 'ഇടയ്ക്ക് പറയാം · ഹെഡ്ഫോൺ')),
                 onSelected: (enabled) {
                   setState(() => _interruptible = enabled);
                   if (enabled && _talking && !isListening) {
@@ -988,6 +1023,14 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                       if (isListening) {
                         _endVoice();
                       } else {
+                        if (_isLoading) {
+                          _generation++;
+                          setState(() {
+                            _isLoading = false;
+                            _messages.last['failed'] = true;
+                          });
+                        }
+                        _talking = false;
                         await startListening();
                       }
                     },

@@ -211,6 +211,37 @@ class FarmConversation {
         'കിലോയ്ക്ക് ₹$rate കിട്ടിയാൽ ${_money(_total)} ചെലവ് കഴിഞ്ഞ് ഏകദേശം $cash ${left < 0 ? "നഷ്ടം" : "മിച്ചം"} വരാം. ബാക്കി ചെലവുണ്ടെങ്കിൽ അതും കുറയ്ക്കണം.');
   }
 
+  /// Use the current offer and extras, even after a change of speaking style.
+  String explainEstimate({required bool detailed}) {
+    final s = brief.scenario;
+    final price = _price ?? s?.quote.price;
+    final result =
+        price == null ? brief.earnings : (s!.saleKg * price).round() - _total;
+    final amount = _money(result.abs());
+    final balance = result < 0
+        ? _t('a loss of $amount', '$amount നഷ്ടം')
+        : _t('$amount left', '$amount മിച്ചം');
+    return [
+      if (s != null && !s.ready)
+        _t('Planning estimate only.', 'ഇത് ഏകദേശ കണക്ക് മാത്രം.'),
+      _t('${brief.name} could leave you with $balance.',
+          '${brief.name} കൃഷിയിൽ ഏകദേശം $balance വരാം.'),
+      if (detailed) ...[
+        if (s != null)
+          _t('I used about ${s.saleKg.round()} kilos at ₹${price!.toStringAsFixed(2)} a kilo.',
+              'ഏകദേശം ${s.saleKg.round()} കിലോ, കിലോയ്ക്ക് ₹${price.toStringAsFixed(2)} വച്ച് കണക്കാക്കി.'),
+        _t('From ${_money(result + _total)} in sales, I deducted ${_money(_total)} in costs.',
+            'വിൽപ്പനയിൽ കിട്ടുന്ന ${_money(result + _total)} യിൽ നിന്ന് ${_money(_total)} ചെലവ് കുറച്ചു.'),
+      ],
+      if (_extras == 0)
+        brief.caution
+      else
+        _t('Deduct any costs still missing.',
+            'വിട്ടുപോയ ചെലവുകൾ കൂടി കുറയ്ക്കണം.'),
+      if (detailed || s?.temperatureRisk == true) brief.why,
+    ].join(' ');
+  }
+
   String _budgetAnswer() {
     final gap = _budget! - _total;
     final amount = _money(gap.abs());

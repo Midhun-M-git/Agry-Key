@@ -65,6 +65,7 @@ class ChatTurn(BaseModel):
 
 class ChatRequest(BaseModel):
     farm_conversation: bool = False
+    reply_style: Literal["auto", "brief", "detail"] = "auto"
     question: str = Field(min_length=1, max_length=12000)
     history: list[ChatTurn] = Field(default_factory=list, max_length=10)
     planted_crop: Optional[str] = Field(default=None, max_length=120)
@@ -380,8 +381,21 @@ async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
             "livelihood (money left for home), recovery (break-even), switchCrop (other options), "
             "uncertainty (fear of another loss or unclear financial worry). The phone handles all math. "
             "Never supply your own profit, price prediction or loan guidance. If none fits, answer naturally "
-            "in two short sentences. Acknowledge expressed worry without diagnosing or promising success."
+            "in conversational language. Acknowledge expressed worry without diagnosing or promising success."
         )
+    system_message += (
+        " This answer may be read aloud. Speak directly to the farmer in their language. "
+        "Use plain words without headings or lists. Respond to what they actually expressed, "
+        "never infer their mood from their identity or claim to hear their tone. "
+        "If they sound overwhelmed in their words, give one manageable next step. "
+        "A request to shorten or expand refers to your previous answer. "
+        "Keep essential risks and uncertainty even in short answers. "
+        + {
+            "auto": "Usually use one or two sentences. Adapt to the question and context.",
+            "brief": "Give the key point in one short sentence when possible.",
+            "detail": "Explain the reasoning step by step in up to five simple sentences.",
+        }[request.reply_style]
+    )
     payload: Dict[str, Any] = {
         "current_question": request.question,
         "district": request.district,
@@ -394,7 +408,15 @@ async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
         "grounded_facts": grounded["facts_compact"],
         "history": [turn.model_dump() for turn in request.history],
     }
-    prompt = json.dumps(payload, ensure_ascii=False, default=str)[:6000]
+    # Keep the most recent turns and valid JSON when the conversation grows.
+    prompt = json.dumps(payload, ensure_ascii=False, default=str)
+    while len(prompt) > 6000 and payload["history"]:
+        payload["history"].pop(0)
+        prompt = json.dumps(payload, ensure_ascii=False, default=str)
+    if len(prompt) > 6000:
+        return _clarify_farm(request.language) if request.farm_conversation else ChatResponse(
+            answer="ഒരു ചെറിയ ചോദ്യം വീതം ചോദിക്കൂ." if request.language.lower() in {"ml", "malayalam"} else "Please ask one shorter question at a time."
+        )
     try:
         answer = await run_in_threadpool(llm_client.generate_response, prompt=prompt, system_message=system_message)
     except Exception:

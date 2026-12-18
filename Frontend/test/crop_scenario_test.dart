@@ -145,6 +145,10 @@ void main() {
     expect(
         chat.answer('price drops 20%'), contains(b.money(s.downside - 5000)));
     expect(chat.answer('what is left?'), contains(b.money(s.downside - 5000)));
+    for (final detailed in [true, false]) {
+      expect(chat.explainEstimate(detailed: detailed),
+          contains(b.money(s.downside - 5000)));
+    }
     expect(chat.answer('my budget'), contains('rupees'));
     expect(chat.answer('70000'), contains(b.money(s.cost + 5000 - 70000)));
     expect(chat.answer('yes'), contains('No second crop'));

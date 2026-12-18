@@ -1,4 +1,5 @@
 import 'package:agrikey/utils/crop_brief.dart';
+import 'package:agrikey/utils/reply_style.dart';
 import 'package:agrikey/services/tts_service.dart';
 import 'dart:convert';
 import 'package:agrikey/screens/ai_assistant_screen.dart';
@@ -9,6 +10,38 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('speech style is separate from a new question or price scenario', () {
+    expect(ReplyStyle.estimateQuestion('How much will I earn?'), isTrue);
+    expect(ReplyStyle.estimateQuestion('Profit if price falls?'), isFalse);
+    expect(ReplyStyle.restatesLast('Please explain that in detail'), isTrue);
+    expect(ReplyStyle.restatesLast('Tell me more about fertilizer'), isFalse);
+    expect(ReplyStyle.restatesLast('ചുരുക്കി പറയൂ'), isTrue);
+    expect(ReplyStyle.requested('വിശദമായി പറയൂ'), ReplyStyle.detail);
+  });
+  testWidgets('spoken length changes keep the same plot figures locally',
+      (tester) async {
+    final muted = TTSService.isMuted;
+    TTSService.isMuted = true;
+    addTearDown(() => TTSService.isMuted = muted);
+    const brief = CropBrief(
+        name: 'Banana', ml: false, leading: true, cost: 6000, earnings: 10000);
+    await tester.pumpWidget(const ProviderScope(
+        child: MaterialApp(home: AIAssistantScreen(brief: brief))));
+    Future<void> ask(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pumpAndSettle();
+    }
+
+    await ask('Please explain that in detail');
+    expect(find.textContaining('₹16,000 in sales'), findsOneWidget);
+    await ask('Keep it short');
+    expect(
+        find.text(
+            'Banana could leave you with ₹10,000 left. Estimate for one harvest'),
+        findsOneWidget);
+  });
+
   test('casual greetings and a request for simpler language stay local', () {
     final chat = FarmConversation(const CropBrief(
         name: 'Banana',
