@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../utils/crop_guide.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../screens/ai_assistant_screen.dart';
 import '../utils/crop_brief.dart';
@@ -25,10 +26,19 @@ class CropOptions extends StatefulWidget {
       this.onAsk});
 
   @override
-  State<CropOptions> createState() => _CropOptionsState();
+  State<CropOptions> createState() => CropOptionsState();
 }
 
-class _CropOptionsState extends State<CropOptions> {
+class CropOptionsState extends State<CropOptions> {
+  final _items = <CropGuideItem>[];
+  int _selected = 0;
+  Widget? voiceGuide(String question) {
+    if (_items.isEmpty || !mounted) return null;
+    final guide =
+        CropGuide(_items, ml, _selected < _items.length ? _selected : 0);
+    return AIAssistantScreen(guide: guide, initialQuestion: question);
+  }
+
   Map get status => widget.status;
   bool get ml => widget.ml;
   String? get current => widget.current;
@@ -134,6 +144,7 @@ class _CropOptionsState extends State<CropOptions> {
 
   @override
   Widget build(BuildContext context) {
+    _items.clear();
     final telemetry = status['telemetry'];
     final verified = status['byCrop'];
     final cards = <Widget>[];
@@ -273,11 +284,26 @@ class _CropOptionsState extends State<CropOptions> {
           Text(ml
               ? 'വിള തിരഞ്ഞെടുക്കൂ.'
               : 'Profit is unverified. Choose a crop.'),
+        FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 56)),
+            icon: const Icon(Icons.record_voice_over, size: 30),
+            label:
+                Text(ml ? 'വിളകളെക്കുറിച്ച് കേൾക്കാം' : 'Hear my crop options'),
+            onPressed: () {
+              final screen = voiceGuide('');
+              if (screen != null) {
+                Navigator.push(
+                    context, MaterialPageRoute(builder: (_) => screen));
+              }
+            }),
         if (cards.length == 1)
           cards.single
         else
           _CropPicker(
-              key: ValueKey(status['plot_id']), labels: labels, cards: cards),
+              key: ValueKey(status['plot_id']),
+              labels: labels,
+              cards: cards,
+              onActive: (index) => _selected = index),
       ]
     ]);
   }
@@ -298,6 +324,7 @@ class _CropOptionsState extends State<CropOptions> {
             scenario: scenario,
             cost: scenario?.cost ?? row['total_cultivation_cost_inr'],
             earnings: scenario?.margin ?? row['expected_net_profit_inr']);
+    _items.add(CropGuideItem(name, brief, reasons.firstOrNull ?? ''));
     return Card(
         key: ValueKey(id),
         color: const Color(0xfff2f8f3),
@@ -394,7 +421,12 @@ class _CropOptionsState extends State<CropOptions> {
 }
 
 class _CropPicker extends StatefulWidget {
-  const _CropPicker({super.key, required this.labels, required this.cards});
+  const _CropPicker(
+      {super.key,
+      required this.labels,
+      required this.cards,
+      required this.onActive});
+  final ValueChanged<int> onActive;
   final List<String> labels;
   final List<Widget> cards;
   @override
@@ -408,6 +440,7 @@ class _CropPickerState extends State<_CropPicker> {
     final active = widget.cards.any((card) => card.key == selected)
         ? selected
         : widget.cards.first.key;
+    widget.onActive(widget.cards.indexWhere((c) => c.key == active));
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Wrap(spacing: 6, children: [
         for (final (index, card) in widget.cards.indexed)

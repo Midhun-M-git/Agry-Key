@@ -1,4 +1,5 @@
 import 'mic_turn.dart';
+import '../utils/crop_guide.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -348,6 +349,7 @@ class VoiceNavigationService {
 
   /// Begins listening for an allowlisted voice command or friendly AI talk.
   static Future<void> startListening({
+    Widget? Function(String)? guide,
     required BuildContext context,
     WidgetRef? ref,
     String? currentScreenName,
@@ -384,6 +386,7 @@ class VoiceNavigationService {
       }
       lastTranscriptNotifier.value = transcript;
       await _handleCompletedTranscript(
+          guide: guide,
           context: context,
           transcript: transcript,
           ref: ref,
@@ -464,6 +467,7 @@ class VoiceNavigationService {
 
   /// Processes completed voice input through the allowlisted command router.
   static Future<void> _handleCompletedTranscript({
+    Widget? Function(String)? guide,
     required BuildContext context,
     required String transcript,
     WidgetRef? ref,
@@ -486,6 +490,18 @@ class VoiceNavigationService {
     }
     final command = parseCommand(transcript) ?? VoiceCommand.askAdvisor;
 
+    if (currentScreenName == 'dashboard' &&
+        (command == VoiceCommand.readScreen || CropGuide.opens(transcript))) {
+      final screen =
+          guide?.call(command == VoiceCommand.readScreen ? '' : transcript);
+      if (screen != null) {
+        final nav = Navigator.of(context);
+        stateNotifier.value = VoiceInteractionState.idle;
+        if (stayInOverlay && nav.canPop()) nav.pop();
+        nav.push(MaterialPageRoute(builder: (_) => screen));
+        return;
+      }
+    }
     await executeCommand(
       context: context,
       command: command,

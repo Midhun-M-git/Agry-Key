@@ -55,6 +55,9 @@ class DashboardScreen extends ConsumerStatefulWidget {
 }
 
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
+  final _optionsKey = GlobalKey<CropOptionsState>();
+  Widget? _guide(String question) =>
+      _optionsKey.currentState?.voiceGuide(question);
   bool _market = false;
   String? _reading;
   final _prices = GlobalKey<MarketScreenState>();
@@ -833,6 +836,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => _SiriVoiceSheet(
+        guide: _guide,
         ml: context.l10n.isMalayalam,
         screenName: screenName,
         plantedCrop: _planted,
@@ -845,6 +849,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     });
 
     VoiceNavigationService.startListening(
+      guide: _guide,
       context: context,
       ref: ref,
       currentScreenName: screenName,
@@ -1548,6 +1553,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     Widget options() => Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),
           child: CropOptions(
+            key: _optionsKey,
             status: {
               ...planning,
               'plot_id': _homePlotId,
@@ -2183,7 +2189,9 @@ class _SiriVoiceSheet extends StatelessWidget {
   final String? plantedCrop;
   final WidgetRef ref;
 
+  final Widget? Function(String) guide;
   const _SiriVoiceSheet({
+    required this.guide,
     required this.ml,
     required this.screenName,
     required this.plantedCrop,
@@ -2272,6 +2280,7 @@ class _SiriVoiceSheet extends StatelessWidget {
                                     VoiceNavigationService.stopSpeaking();
                                   } else if (!isProcessing) {
                                     VoiceNavigationService.startListening(
+                                      guide: guide,
                                       context: context,
                                       ref: ref,
                                       currentScreenName: screenName,

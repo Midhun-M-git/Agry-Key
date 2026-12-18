@@ -1,4 +1,6 @@
 import '../services/mic_turn.dart';
+import '../utils/crop_guide.dart';
+import '../services/voice_navigation_service.dart';
 import '../utils/farm_intent.dart';
 import '../utils/crop_brief.dart';
 import 'dart:convert';
@@ -44,10 +46,12 @@ class AIAssistantScreen extends ConsumerStatefulWidget {
   final String? initialQuestion;
   final String? initialAnswer;
   final CropBrief? brief;
+  final CropGuide? guide;
   const AIAssistantScreen(
       {super.key,
       this.client,
       this.brief,
+      this.guide,
       this.plantedCrop,
       this.initialQuestion,
       this.initialAnswer});
@@ -61,6 +65,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   final TextEditingController questionController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   late stt.SpeechToText speech;
+  CropBrief? get _brief => widget.guide?.current.brief ?? widget.brief;
   bool isListening = false;
   MicTurn? _turn;
   int _silences = 0;
@@ -74,7 +79,24 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     WidgetsBinding.instance.addObserver(this);
     _client = widget.client ?? http.Client();
     speech = stt.SpeechToText();
-    final brief = widget.brief;
+    final guide = widget.guide;
+    if (guide != null) {
+      final opening = '${guide.summary} ${guide.help}';
+      final answer =
+          guide.answer(widget.initialQuestion ?? '', opening) ?? opening;
+      if (_brief != null) _conversation = FarmConversation(_brief!);
+      _messages.add({'isUser': false, 'text': answer});
+      _speak = _handsFree = !TTSService.isMuted;
+      if (_handsFree) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (mounted && _handsFree && _generation == 0) {
+            await _readAndListen(answer, 0);
+          }
+        });
+      }
+      return;
+    }
+    final brief = _brief;
     if (brief != null) {
       _conversation = FarmConversation(brief);
       _messages.add({'isUser': false, 'text': brief.intro});
@@ -157,7 +179,15 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    setState(() => isListening = false);
+    setState(() {
+      isListening = false;
+      _handsFree = false;
+    });
+    if (_speak && !_talking) {
+      TTSService.speak(L10n.get(
+          'I missed that. Tap the microphone to try again.',
+          'വ്യക്തമായി കേട്ടില്ല. വീണ്ടും പറയാൻ മൈക്ക് അമർത്തൂ.'));
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(L10n.get(
             'I missed that. Tap the mic to repeat, or choose a question.',
@@ -201,7 +231,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             questionController.text.isEmpty &&
             _silences++ < 2) {
           setState(() => isListening = false);
-          await Future<void>.delayed(const Duration(milliseconds: 450));
+          if (_silences == 1 && widget.guide != null && !_talking && _speak) {
+            await TTSService.speak(widget.guide!.t(
+                'I am listening. Say repeat or help.',
+                'ഞാൻ കേൾക്കുന്നുണ്ട്. വീണ്ടും, അല്ലെങ്കിൽ സഹായം എന്ന് പറയൂ.'));
+          } else {
+            await Future<void>.delayed(const Duration(milliseconds: 450));
+          }
           if (mounted &&
               session == _micSession &&
               generation == _generation &&
@@ -218,10 +254,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
       await speech.listen(
           onSoundLevelChange: turn.sound,
-          listenOptions: MicTurn.options(
-              TTSService.getLocaleForLanguage(widget.brief == null
+          listenOptions:
+              MicTurn.options(TTSService.getLocaleForLanguage(_brief == null
                       ? AppState.language
-                      : widget.brief!.ml
+                      : _brief!.ml
                           ? 'Malayalam'
                           : 'English')
                   .replaceAll('-', '_')),
@@ -261,6 +297,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         isListening = false;
         _handsFree = false;
       });
+      if (_speak && !duringReply && ModalRoute.of(context)?.isCurrent == true) {
+        TTSService.speak(L10n.get(
+            'The microphone is unavailable. Check microphone access in settings.',
+            'മൈക്ക് ലഭ്യമല്ല. ഫോണിലെ ക്രമീകരണങ്ങളിൽ മൈക്കിന് അനുമതി ഉണ്ടോ എന്ന് നോക്കൂ.'));
+      }
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(L10n.get(
               'Microphone unavailable. Tap a question or type.',
@@ -279,9 +320,43 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   Future<void> _sendQuestion(String text) async {
     final question = text.trim();
     if (question.isEmpty || _isLoading || isListening) return;
+    final guide = widget.guide;
+    final q = CropGuide.clean(question);
+    if (guide != null) {
+      final command = VoiceNavigationService.parseCommand(q);
+      if (command == VoiceCommand.goBack ||
+          const {'go back', 'back', 'തിരിച്ചു പോകൂ', 'തിരികെ', 'പിന്നോട്ട്'}
+              .contains(q)) {
+        _endVoice();
+        Navigator.maybePop(context);
+        return;
+      }
+      if (command == VoiceCommand.stopSpeaking ||
+          const {'stop', 'നിർത്തൂ'}.contains(q)) {
+        _endVoice();
+        return;
+      }
+      if (command != null &&
+          const {
+            VoiceCommand.openMarket,
+            VoiceCommand.openWeather,
+            VoiceCommand.openFarmMap,
+            VoiceCommand.openProfitPlanner,
+            VoiceCommand.openProfile,
+            VoiceCommand.openSchemes,
+            VoiceCommand.openAlerts
+          }.contains(command) &&
+          !CropGuide.opens(q) &&
+          RegExp(r'^(open |show |go to |തുറക്കൂ )| തുറക്കൂ$').hasMatch(q)) {
+        _endVoice();
+        await VoiceNavigationService.executeCommand(
+            context: context, command: command, ref: ref);
+        return;
+      }
+    }
     final generation = ++_generation;
     final history = _messages
-        .skip(widget.brief == null ? 1 : 0)
+        .skip(_brief == null && guide == null ? 1 : 0)
         .where((m) => m['failed'] != true)
         .toList();
     final recent =
@@ -295,7 +370,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     String answer;
     bool failed = false;
     try {
-      final direct = _conversation?.answer(question);
+      final previous = guide?.index;
+      final guided = guide?.answer(question, history.last['text'] as String);
+      if (previous != guide?.index) {
+        _messages.removeRange(0, _messages.length - 1);
+        _conversation = _brief == null ? null : FarmConversation(_brief!);
+      }
+      final direct = guided ?? _conversation?.answer(question);
       if (direct != null) {
         answer = direct;
       } else {
@@ -306,7 +387,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 headers: {'Content-Type': 'application/json'},
                 body: jsonEncode({
                   'question': question,
-                  if (widget.brief?.scenario != null) 'farm_conversation': true,
+                  if (_brief?.scenario != null) 'farm_conversation': true,
                   'language': AppState.language,
                   'district': AppState.activeFarm.district,
                   'state': AppState.activeFarm.state,
@@ -372,7 +453,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   }
 
   Future<void> _readAndListen(String answer, int generation) async {
-    final brief = widget.brief;
+    final brief = _brief;
     final spoken = brief == null
         ? answer
         : answer
@@ -614,7 +695,17 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   _generation++;
                   _isLoading = false;
                   _messages.clear();
-                  final brief = widget.brief;
+                  final guide = widget.guide;
+                  if (guide != null) {
+                    _conversation =
+                        _brief == null ? null : FarmConversation(_brief!);
+                    _messages.add({
+                      'isUser': false,
+                      'text': '${guide.summary} ${guide.help}'
+                    });
+                    return;
+                  }
+                  final brief = _brief;
                   if (brief != null) {
                     _conversation = FarmConversation(brief);
                     _messages.add({'isUser': false, 'text': brief.intro});
@@ -699,11 +790,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               ),
             ),
           ),
-          if (widget.brief != null && _handsFree)
+          if (_brief != null && _handsFree)
             FilterChip(
                 selected: _interruptible,
                 avatar: const Icon(Icons.headphones, size: 18),
-                label: Text(widget.brief!
+                label: Text(_brief!
                     .t('Interrupt · headphones', 'ഇടയ്ക്ക് പറയാം · ഹെഡ്ഫോൺ')),
                 onSelected: (enabled) {
                   setState(() => _interruptible = enabled);
@@ -721,19 +812,25 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  if (widget.brief != null)
+                  if (widget.guide case final guide?) ...[
+                    _quickChip(guide.t('Repeat', 'വീണ്ടും'), 'repeat'),
+                    if (guide.items.length > 1)
+                      _quickChip(
+                          guide.t('Next crop', 'അടുത്ത വിള'), 'next crop'),
+                  ],
+                  if (_brief != null)
                     for (final prompt in [
-                      if (widget.brief!.scenario != null) ...[
-                        widget.brief!.t('Extra costs', 'അധിക ചെലവ്'),
-                        widget.brief!.t('My budget', 'ബജറ്റ്'),
-                        widget.brief!.t('Break even', 'മുതൽ കിട്ടാൻ')
+                      if (_brief!.scenario != null) ...[
+                        _brief!.t('Extra costs', 'അധിക ചെലവ്'),
+                        _brief!.t('My budget', 'ബജറ്റ്'),
+                        _brief!.t('Break even', 'മുതൽ കിട്ടാൻ')
                       ],
-                      ...widget.brief!.prompts,
-                      if (widget.brief!.scenario != null)
-                        widget.brief!.t('Reset', 'ആദ്യം മുതൽ')
+                      ..._brief!.prompts,
+                      if (_brief!.scenario != null)
+                        _brief!.t('Reset', 'ആദ്യം മുതൽ')
                     ])
                       _quickChip(prompt, prompt)
-                  else ...[
+                  else if (widget.guide == null) ...[
                     _quickChip(
                       L10n.get('Weather', 'കാലാവസ്ഥ', 'मौसम', 'வானிலை'),
                       'Will it rain tomorrow in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my region'}?',
