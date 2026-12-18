@@ -45,6 +45,27 @@ void main() {
       }
     }
   };
+  test('only repeated plot evidence can lower the planning yield', () {
+    CropScenario estimate(int count, num yieldRate) => cropScenarios({
+          ...status,
+          'telemetry': {
+            ...status['telemetry'],
+            'plot_yields': {
+              'banana': {
+                'source': 'FARMER_CONFIRMED',
+                'harvests': count,
+                'yield_t_ha': yieldRate
+              }
+            }
+          }
+        }, quotes, null)
+            .single;
+    final baseline = estimate(1, 8);
+    expect(baseline.yieldRate, 11.565);
+    expect(estimate(3, 8).margin, lessThan(baseline.margin));
+    expect(estimate(3, 16).margin, baseline.margin);
+    expect(estimate(3, 8).plotHarvests, 3);
+  });
   test(
       'indirect utterances use local intent and clarify rather than assume money',
       () {

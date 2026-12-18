@@ -415,6 +415,10 @@ async def auto_recommend_crops_endpoint(
     if eff_area and eff_unit.lower() in {"acre", "acres", "ha", "hectare", "hectares"}:
         telemetry["area_acres"] = float(eff_area) * (1 if eff_unit.lower().startswith("acre") else 2.47105381)
     if resolved_loc.get("nearest_reference_district_km") is None and len(plots) <= 1:
+        if selected:
+            from app.services.adaptive_agro_engine import plot_yield_evidence
+            telemetry["plot_yields"] = plot_yield_evidence(
+                db, profile.id, selected.id, telemetry.get("seasonal_candidates") or [])
         telemetry["crop_outlook"] = crop_outlook(
             db, eff_state, eff_district, profile.id,
             telemetry.get("seasonal_candidates") or telemetry.get("eligible"),

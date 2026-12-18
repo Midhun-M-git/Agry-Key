@@ -226,6 +226,8 @@ class CropScenario {
   final num? ph, temp;
   final bool? irrigation;
   final bool canCompare;
+  final int plotHarvests;
+  final double? districtRate;
   CropScenario(
       this.id,
       this.district,
@@ -240,7 +242,9 @@ class CropScenario {
       this.ph,
       this.temp,
       this.irrigation,
-      this.canCompare);
+      this.canCompare,
+      {this.plotHarvests = 0,
+      this.districtRate});
   double get saleKg => acres * 0.40468564224 * yieldRate * 1000 * fraction;
   int get sales => (saleKg * quote.price).round();
   int get margin => sales - cost;
@@ -361,13 +365,27 @@ List<CropScenario> cropScenarios(
     if (denied) continue;
     final cost = (hectares * perHa).round();
     if (status['budget'] is num && cost > status['budget']) continue;
+    // Use a lower, consistent farm history for planning. Never boost projected
+    // sales above the district reference on self-reported harvests alone.
+    final plotYields = data['plot_yields'];
+    final own = plotYields is Map ? plotYields[id] : null;
+    final ownRate = own is Map ? own['yield_t_ha'] : null;
+    final count = own is Map ? own['harvests'] : null;
+    final personal = own is Map &&
+        own['source'] == 'FARMER_CONFIRMED' &&
+        count is int &&
+        count >= 3 &&
+        ownRate is num &&
+        ownRate.isFinite &&
+        ownRate > 0 &&
+        ownRate < rate;
     result.add(CropScenario(
         id,
         district,
         ref['applicable_season'],
         soil,
         acres.toDouble(),
-        rate.toDouble(),
+        personal ? ownRate.toDouble() : rate.toDouble(),
         profile.sold,
         cost,
         (hectares * _fertilizer[key]!).round(),
@@ -375,7 +393,9 @@ List<CropScenario> cropScenarios(
         ph is num ? ph : null,
         temp is num ? temp : null,
         profile.irrigated ? irrigation : true,
-        !risky && ph is num && temp is num && profile.soils.contains(soil)));
+        !risky && ph is num && temp is num && profile.soils.contains(soil),
+        plotHarvests: personal ? count : 0,
+        districtRate: rate.toDouble()));
   }
   // Prefer a positive margin even with a 20% price drop. This is a stress
   // test, not a probability or a calibrated price prediction.

@@ -59,6 +59,25 @@ def quote(month, day=1, unit="quintal", source="AGMARKNET Historical Export"):
     )
 
 
+def test_market_alert_tracks_current_feed_per_district(database, monkeypatch):
+    from datetime import datetime, timezone
+    from app.intelligence.processing.evidence import today_ist
+
+    worker = scheduler.DataIngestionScheduler()
+    monkeypatch.setattr(worker, "_priority_districts", lambda: ["Thrissur", "Palakkad"])
+    old, live = quote(1), quote(2)
+    old.data_quality = "STALE"
+    live.is_live, live.data_quality = True, "LIVE"
+    live.observation_date = today_ist()
+    live.fetched_at = datetime.now(timezone.utc)
+    database.add_all([old, live])
+    database.commit()
+    assert worker.districts_missing_prices(database) == ["Palakkad"]
+    live.observation_date = old.observation_date
+    database.commit()
+    assert worker.districts_missing_prices(database) == ["Palakkad", "Thrissur"]
+
+
 def test_training_needs_distinct_months_and_homogeneous_evidence(database):
     database.add_all([quote(0, d) for d in range(1, 26)])
     database.add_all([quote(m) for m in range(1, 23)])

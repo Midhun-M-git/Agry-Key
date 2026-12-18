@@ -21,6 +21,25 @@ from app.services.market_routes import _routed_markets
 from app.routers.decision import _seasonal_crop_ideas
 
 
+def test_personal_planning_requires_consistent_distinct_plot_harvests():
+    from app.services.adaptive_agro_engine import observe, plot_yield_evidence, harvest_scope
+
+    with SessionLocal() as db:
+        scope = harvest_scope(101, 7, "banana")
+        for i in range(3):
+            assert not plot_yield_evidence(db, 101, 7, ["banana"])
+            observe(db, scope, str(uuid4()), 4046.8564224, {
+                "confirmed": True, "harvestDate": str(date.today() - timedelta(days=365 * (2 - i))),
+            })
+        assert not plot_yield_evidence(db, 102, 7, ["banana"])
+        assert not plot_yield_evidence(db, 101, 8, ["banana"])
+        assert plot_yield_evidence(db, 101, 7, ["banana"])["banana"]["yield_t_ha"] == 10
+        observe(db, scope, str(uuid4()), 4046.8564224,
+                {"confirmed": True, "harvestDate": str(date.today())})
+        assert not plot_yield_evidence(db, 101, 7, ["banana"])
+        db.rollback()
+
+
 def test_prequential_errors_are_before_update_not_training_errors():
     engine = AdaptiveAgroEngine()
     assert engine.state["n"] == 0 and engine.state["status"] == "prior_only"

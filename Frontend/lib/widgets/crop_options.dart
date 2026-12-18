@@ -469,14 +469,18 @@ class _ScenarioSummary extends StatelessWidget {
       Text(ml
           ? '2023–24 ലെ ചെലവും ${s.quote.day} ലെ വിലയും. കുടുംബാധ്വാനം, ഭൂമിയുടെയും മൂലധനത്തിന്റെയും പലിശ, അധിക വിപണന ചെലവ് എന്നിവ കുറച്ചിട്ടില്ല.'
           : '2023–24 costs and ${s.quote.day} prices. Harvest prices can change. Family labour, land and fixed capital interest and extra selling costs are excluded.'),
+      if (s.plotHarvests > 0)
+        Text(ml
+            ? 'ഈ സ്ഥലത്തെ ${s.plotHarvests} വിളവെടുപ്പുകളുടെ ശരാശരി ${s.yieldRate} ടൺ/ഹെക്ടർ ആണ് കണക്കിൽ എടുത്തത്. ജില്ലാ ശരാശരി ${s.districtRate} ആണ്.'
+            : 'Based on your ${s.plotHarvests} harvests here, I used ${s.yieldRate} t/ha. The district average was ${s.districtRate} t/ha.'),
       ExpansionTile(
           key: PageStorageKey('method-${s.id}'),
           tilePadding: EdgeInsets.zero,
           title: Text(ml ? 'എങ്ങനെ കണക്കാക്കി?' : 'How was this calculated?'),
           children: [
             Text(ml
-                ? 'വിസ്തീർണം ${s.acres.toStringAsFixed(2)} ഏക്കർ. ${s.district} ജില്ലയിലെ ${s.year} ശരാശരി വിളവ് ${s.yieldRate} ടൺ/ഹെക്ടർ. $percent% വിൽക്കാമെന്ന് കരുതി.'
-                : '${s.acres.toStringAsFixed(2)} acres × ${s.yieldRate} t/ha after conversion to hectares. Assumes $percent% saleable. Source: Kerala DES EARAS, ${s.district}, ${s.year}.'),
+                ? 'വിസ്തീർണം ${s.acres.toStringAsFixed(2)} ഏക്കർ. ${s.district} ജില്ലയിലെ ${s.year} ശരാശരി വിളവ് ${s.districtRate ?? s.yieldRate} ടൺ/ഹെക്ടർ. $percent% വിൽക്കാമെന്ന് കരുതി.'
+                : '${s.acres.toStringAsFixed(2)} acres × ${s.yieldRate} t/ha after conversion to hectares. Assumes $percent% saleable. Kerala DES EARAS district reference for ${s.district}, ${s.year} was ${s.districtRate ?? s.yieldRate} t/ha.'),
             Text(ml
                 ? 'AGMARKNET · ${s.district} · ${s.quote.day} · ${s.quote.markets} ചന്തകളിലെ മധ്യവില.'
                 : 'AGMARKNET median of ${s.quote.markets} markets in ${s.district}, ${s.quote.day}.'),

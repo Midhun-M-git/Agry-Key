@@ -59,6 +59,36 @@ def harvest_scope(profile_id, plot_id, crop_id):
     return f"harvest:{profile_id}:{plot_id}:{crop_id}"
 
 
+def plot_yield_evidence(db, profile_id, plot_id, crop_ids):
+    """Return only recent, repeat observations from this confirmed plot."""
+    from datetime import date
+
+    scopes = {harvest_scope(profile_id, plot_id, crop): crop for crop in crop_ids}
+    if not scopes:
+        return {}
+    today = today_ist()
+    evidence = {}
+    for model in db.query(OnlineModel).filter(OnlineModel.scope.in_(scopes)):
+        state = model.state
+        n, mean, error = state.get("n", 0), state.get("weight"), state.get("mae")
+        if (n < 3 or not mean or error is None or not math.isfinite(mean)
+                or not 0 <= error <= mean * 0.30):
+            continue
+        events = db.query(LearningObservation.payload).filter_by(scope=model.scope).all()
+        dates = sorted(date.fromisoformat(p["harvestDate"]) for (p,) in events if p.get("confirmed"))
+        if (len(dates) != n or dates[-1] > today or (today - dates[-1]).days > 730
+                or (today - dates[0]).days > 1826
+                or any((b - a).days < 60 for a, b in zip(dates, dates[1:]))):
+            continue
+        tonnes = mean / 1000 / 0.40468564224
+        if 0 < tonnes <= 150:
+            evidence[scopes[model.scope]] = {
+                "yield_t_ha": round(tonnes, 3), "harvests": n,
+                "latest": dates[-1].isoformat(), "source": "FARMER_CONFIRMED",
+            }
+    return evidence
+
+
 def learn_live_prices(db, districts):
     """One robust district median per crop, unit and trading date, never archived fixtures."""
     lower_districts = [d.strip().lower() for d in districts if d and d.strip()]
