@@ -60,3 +60,16 @@ def test_market_district_roundtrip(district, provider):
     from app.intelligence.processing.normalizer import normalize_district_name
     assert SOURCE_DISTRICT_QUERY_MAP[district.lower()] == provider
     assert normalize_district_name(provider) == district
+
+
+def test_farm_conversation_only_accepts_known_intents(monkeypatch):
+    def reply(prompt, system_message):
+        assert "indirect" in system_message
+        return "transport"
+    monkeypatch.setattr(advisory.llm_client, "generate_response", reply)
+    request = advisory.ChatRequest(question="The lorry takes most of it", farm_conversation=True)
+    response = asyncio.run(advisory.chat_with_ai(request))
+    assert response.farm_intent == "transport"
+    assert not response.answer
+    assert advisory._farm_reply("transport 5000").farm_intent is None
+    assert advisory._farm_reply("reset").farm_intent is None

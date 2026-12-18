@@ -1,3 +1,4 @@
+import 'package:agrikey/utils/farm_intent.dart';
 import 'package:agrikey/utils/crop_brief.dart';
 import 'package:agrikey/utils/crop_scenario.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,6 +45,83 @@ void main() {
       }
     }
   };
+  test(
+      'indirect utterances use local intent and clarify rather than assume money',
+      () {
+    final model = FarmIntentModel.instance;
+    final cases = {
+      'I am worried there won’t be enough left after paying the driver':
+          FarmIntent.transport,
+      'my savings might not be enough': FarmIntent.cash,
+      'I cannot go through another loss again': FarmIntent.uncertainty,
+      'ഇനിയും ഒരു നഷ്ടം താങ്ങാൻ പറ്റില്ല': FarmIntent.uncertainty,
+      'ente kayyil paisa kurava': FarmIntent.cash,
+      'മുടക്കിയ പണം തിരിച്ചു കിട്ടുമോ': FarmIntent.recovery,
+      'why is this plant yellow': FarmIntent.other,
+      'tell me about rainfall': FarmIntent.other,
+    };
+    expect(
+        {for (final question in cases.keys) question: model.classify(question)},
+        cases);
+    final s = cropScenarios(status, quotes, null).single;
+    final b = CropBrief(
+        name: 'Banana',
+        ml: false,
+        leading: true,
+        cost: s.cost,
+        earnings: s.margin,
+        scenario: s);
+    final chat = FarmConversation(b);
+    expect(chat.answer('I cannot go through another loss again'),
+        contains('fair price'));
+    expect(chat.answer('the price'), contains(b.money(s.downside)));
+    chat.answer('reset');
+    expect(chat.answer(cases.keys.first), contains('driver'));
+    expect(chat.answer('5000'), contains(b.money(s.margin - 5000)));
+  });
+  test(
+      'conversation remembers prices and replaces extra costs without double counting',
+      () {
+    final s = cropScenarios(status, quotes, null).single;
+    final b = CropBrief(
+        name: 'Banana',
+        ml: false,
+        leading: true,
+        cost: s.cost,
+        earnings: s.margin,
+        scenario: s);
+    final chat = FarmConversation(b);
+    expect(chat.answer('yes'), contains('extra'));
+    expect(chat.answer('₹5,000'), contains(b.money(s.margin - 5000)));
+    expect(chat.answer('transport 5000'), contains(b.money(s.margin - 5000)));
+    expect(
+        chat.answer('price drops 20%'), contains(b.money(s.downside - 5000)));
+    expect(chat.answer('what is left?'), contains(b.money(s.downside - 5000)));
+    expect(chat.answer('my budget'), contains('rupees'));
+    expect(chat.answer('70000'), contains(b.money(s.cost + 5000 - 70000)));
+    expect(chat.answer('yes'), contains('No second crop'));
+    expect(chat.answer('reset'), b.intro);
+    expect(chat.answer('profit'), contains(b.money(s.margin)));
+    expect(chat.answer('extra costs 10 km'), contains('one total'));
+    expect(chat.answer('extra costs 10%'), contains('one figure'));
+  });
+  test('Malayalam conversation calculates the same whole-plot figures', () {
+    final s = cropScenarios(status, quotes, null).single;
+    final b = CropBrief(
+        name: 'വാഴ',
+        ml: true,
+        leading: true,
+        cost: s.cost,
+        earnings: s.margin,
+        scenario: s);
+    final chat = FarmConversation(b);
+    expect(chat.answer('അധിക ചെലവ്'), contains('എത്ര രൂപ'));
+    expect(chat.answer('5000 രൂപ'), contains(b.money(s.margin - 5000)));
+    expect(chat.answer('കിലോയ്ക്ക് 40 രൂപ'),
+        contains(b.money((s.saleKg * 40).round() - s.cost - 5000)));
+    expect(chat.answer('ലാഭം'),
+        contains(b.money((s.saleKg * 40).round() - s.cost - 5000)));
+  });
   test('voice follows the selected plot in both languages, including losses',
       () {
     final s = cropScenarios(status, quotes, null).single;

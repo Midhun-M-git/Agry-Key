@@ -64,6 +64,7 @@ class ChatTurn(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    farm_conversation: bool = False
     question: str = Field(min_length=1, max_length=12000)
     history: list[ChatTurn] = Field(default_factory=list, max_length=10)
     planted_crop: Optional[str] = Field(default=None, max_length=120)
@@ -76,6 +77,18 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     answer: str
+    farm_intent: Optional[str] = None
+
+
+FARM_INTENTS = {"cash", "transport", "downside", "livelihood", "recovery", "uncertainty", "switchCrop"}
+
+
+def _farm_reply(answer: str) -> ChatResponse:
+    # Only an allowed intent can trigger a local calculation. Never accept
+    # monetary parameters, instructions or generated amounts from the model.
+    if answer.strip() in FARM_INTENTS:
+        return ChatResponse(answer="", farm_intent=answer.strip())
+    return ChatResponse(answer=answer)
 
 
 class VoiceQueryRequest(BaseModel):
@@ -283,7 +296,7 @@ def _conversation_fallback(request: ChatRequest) -> str:
             "Hi! What’s happening on your farm today? We can work through it together.")
 
 
-@router.post("/chat", response_model=ChatResponse)
+@router.post("/chat", response_model=ChatResponse, response_model_exclude_none=True)
 async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
     """
     Real-time AI assistant for farmer questions grounded in live/DB Agry-Key data.
@@ -332,7 +345,19 @@ async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
         "soil measurements, yields or a diagnosis. Distinguish observations from estimates. "
         "If live data or grounded_facts is unavailable, say what is missing honestly. Keep replies under 120 words."
     )
+    if request.farm_conversation:
+        system_message += (
+            " This is a spoken crop-planning conversation. Understand indirect requests, idioms, "
+            "Malayalam, English and mixed Manglish from the recent turns. Never claim to know emotions. "
+            "For a money concern return ONLY the matching case-sensitive label: cash (can I afford it), "
+            "transport (getting produce to market or extra charges), downside (fear of lower prices), "
+            "livelihood (money left for home), recovery (break-even), switchCrop (other options), "
+            "uncertainty (fear of another loss or unclear financial worry). The phone handles all math. "
+            "Never supply your own profit, price prediction or loan guidance. If none fits, answer naturally "
+            "in two short sentences. Acknowledge expressed worry without diagnosing or promising success."
+        )
     payload: Dict[str, Any] = {
+        "current_question": request.question,
         "district": request.district,
         "state": request.state,
         "language": grounded["language"],
@@ -342,7 +367,6 @@ async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
         "data_quality": grounded["data_quality"],
         "grounded_facts": grounded["facts_compact"],
         "history": [turn.model_dump() for turn in request.history],
-        "current_question": request.question,
     }
     prompt = json.dumps(payload, ensure_ascii=False, default=str)[:6000]
     try:
@@ -354,7 +378,7 @@ async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
             answer = _fallback_answer(grounded["intent"], grounded["facts"], grounded["language"])
         else:
             answer = _conversation_fallback(request)
-    return ChatResponse(answer=answer)
+    return _farm_reply(answer) if request.farm_conversation else ChatResponse(answer=answer)
 
 
 @router.post("/voice-query", response_model=VoiceQueryResponse)

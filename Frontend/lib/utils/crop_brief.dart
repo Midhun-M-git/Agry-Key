@@ -1,3 +1,4 @@
+import 'farm_intent.dart';
 import 'crop_scenario.dart';
 
 /// Snapshot shared by the dashboard and the voice conversation.
@@ -41,7 +42,21 @@ class CropBrief {
       ? t('Estimate for one harvest', 'ഒരു വിളവെടുപ്പിന്റെ ഏകദേശ കണക്ക്')
       : t('Before extra transport, family labour and interest.',
           'അധിക യാത്രച്ചെലവ്, കുടുംബാധ്വാനം, പലിശ എന്നിവ കുറയ്ക്കണം.');
-  String get intro => '$name. $label ${money(earnings.abs())}. $caution';
+  String get intro {
+    final amount = money(earnings.abs());
+    if (scenario == null) {
+      return t(
+          'For $name, I estimate a ${earnings < 0 ? "loss" : "profit"} of $amount this harvest. Want to go over the costs?',
+          '$name കൃഷിയിൽ ഇത്തവണ ഏകദേശം $amount ${earnings < 0 ? "നഷ്ടം" : "ലാഭം"} വരാം. ചെലവ് നോക്കട്ടേ?');
+    }
+    final result = earnings < 0
+        ? t('a loss of $amount', '$amount നഷ്ടം')
+        : t('$amount left', '$amount മിച്ചം');
+    return t(
+        'For $name, you could have $result after cultivation. That’s before transport, family labour and interest. Shall we include your extra costs?',
+        '$name കൃഷിയിൽ ചെലവ് കഴിഞ്ഞ് ഏകദേശം $result വരാം. അധിക യാത്രച്ചെലവും വീട്ടുകാരുടെ പണിക്കൂലിയും പലിശയും ഇനിയും കുറയ്ക്കണം. അതും കൂടി നോക്കട്ടേ?');
+  }
+
   String get why {
     final s = scenario;
     if (s == null) {
@@ -150,5 +165,295 @@ class CropBrief {
       return intro;
     }
     return null;
+  }
+}
+
+enum _Input { extras, budget }
+
+/// Personal what-if figures live only for the open conversation.
+class FarmConversation {
+  FarmConversation(this.brief);
+  final CropBrief brief;
+  _Input? _waiting;
+  num _extras = 0;
+  num? _budget;
+  double? _price;
+  bool _opening = true;
+  bool _compareNext = false;
+  bool _clarifying = false;
+  num get _total => brief.cost + _extras;
+  String _t(String en, String ml) => brief.t(en, ml);
+  String _money(num n) => brief.money(n);
+
+  String _balance(double price) {
+    final s = brief.scenario!;
+    final left = (price * s.saleKg).round() - _total;
+    final cash = _money(left.abs());
+    final rate = price.toStringAsFixed(2);
+    return _t(
+        'At ₹$rate a kilo, you’d ${left < 0 ? "lose $cash" : "have about $cash left"} after ${_money(_total)} in costs. Other unpaid costs still count.',
+        'കിലോയ്ക്ക് ₹$rate കിട്ടിയാൽ ${_money(_total)} ചെലവ് കഴിഞ്ഞ് ഏകദേശം $cash ${left < 0 ? "നഷ്ടം" : "മിച്ചം"} വരാം. ബാക്കി ചെലവുണ്ടെങ്കിൽ അതും കുറയ്ക്കണം.');
+  }
+
+  String _budgetAnswer() {
+    final gap = _budget! - _total;
+    final amount = _money(gap.abs());
+    return gap < 0
+        ? _t(
+            'You’re about $amount short of the estimated ${_money(_total)}. Shall we compare another crop?',
+            'കണക്കാക്കിയ ${_money(_total)} തികയ്ക്കാൻ $amount കൂടി വേണം. വേറെ വിള നോക്കണോ?')
+        : _t(
+            'Your budget covers ${_money(_total)}, with $amount to spare before any other bills.',
+            'ചെലവിന് ${_money(_total)} മാറ്റിവെച്ചാൽ ബജറ്റിൽ $amount ബാക്കിയുണ്ട്. മറ്റ് ചെലവുകളും ഓർക്കണം.');
+  }
+
+  String? respondTo(FarmIntent intent) {
+    final s = brief.scenario;
+    if (s == null) return null;
+    switch (intent) {
+      case FarmIntent.cash:
+        _waiting = _Input.budget;
+        return _t(
+            'Let’s check before you spend. How much can you set aside for this crop without borrowing?',
+            'ആദ്യം കണക്ക് നോക്കാം. കടം വാങ്ങാതെ ഈ കൃഷിക്ക് എത്ര രൂപ മാറ്റിവയ്ക്കാം?');
+      case FarmIntent.transport:
+        _waiting = _Input.extras;
+        return _t(
+            'That trip can eat into your earnings. How much should we allow for all the extra costs, including the driver?',
+            'വണ്ടിക്കൂലി കൂടി നോക്കാം. ഡ്രൈവറുടെ കൂലിയടക്കം അധിക ചെലവ് ആകെ എത്ര രൂപ വരും?');
+      case FarmIntent.downside:
+        return _t('Let’s check a lower price, just in case. ',
+                'വില താഴുന്ന സാഹചര്യം കൂടി നോക്കാം. ') +
+            answer('price drops 20%')!;
+      case FarmIntent.livelihood:
+        return _balance(_price ?? s.quote.price);
+      case FarmIntent.recovery:
+        return answer('break even');
+      case FarmIntent.switchCrop:
+        return brief.reply('compare');
+      case FarmIntent.uncertainty:
+        _clarifying = true;
+        return _t(
+            'We can take this slowly. Is it finding the money to start, or getting a fair price at harvest?',
+            'നമുക്ക് ഓരോന്നായി നോക്കാം. കൃഷി തുടങ്ങാനുള്ള പണമാണോ, വിളവെടുക്കുമ്പോഴുള്ള വിലയാണോ കൂടുതൽ വിഷമം?');
+      case FarmIntent.other:
+        return null;
+    }
+  }
+
+  String? answer(String question) {
+    final s = brief.scenario;
+    if (s == null) return brief.reply(question);
+    final raw = question.toLowerCase().trim();
+    final q = raw.replaceAll(RegExp(r'(?<=[0-9]),(?=[0-9])'), '');
+    bool has(List<String> words) => words.any(q.contains);
+    final yes = const {
+      'yes',
+      'yes please',
+      'ok',
+      'okay',
+      'ശരി',
+      'അതെ',
+      'വേണം',
+      'നോക്കാം',
+      'ആ',
+      'നോക്കൂ'
+    }.contains(q);
+    final clarifying = _clarifying;
+    _clarifying = false;
+    if (clarifying && !RegExp(r'[0-9]').hasMatch(q)) {
+      if (has(
+          ['price', 'market', 'selling', 'second', 'വില', 'രണ്ടാമ', 'vila'])) {
+        return respondTo(FarmIntent.downside);
+      }
+      if (has(
+          ['start', 'money', 'first', 'cash', 'പണം', 'കാശ്', 'ആദ്യ', 'paisa'])) {
+        return respondTo(FarmIntent.cash);
+      }
+    }
+    final compareNext = _compareNext;
+    _compareNext = false;
+    if (yes && compareNext) return brief.reply('compare');
+    final opening = _opening;
+    _opening = false;
+    if (has(['reset', 'start over', 'ആദ്യം മുതൽ'])) {
+      _extras = 0;
+      _price = null;
+      _budget = null;
+      _waiting = null;
+      _opening = true;
+      return brief.intro;
+    }
+    if (const {'no', 'വേണ്ട', 'ഇല്ല', 'cancel'}.contains(q)) {
+      _waiting = null;
+      return _t('Okay. We’ll keep the current figures.',
+          'ശരി. ഇപ്പോഴത്തെ കണക്ക് തന്നെ വയ്ക്കാം.');
+    }
+    final numbers = RegExp(r'[0-9]+(?:[.][0-9]+)?').allMatches(q).toList();
+    final n = numbers.length == 1 ? double.tryParse(numbers.first[0]!) : null;
+    final bare = RegExp(
+            r'^(?:₹|rs[.]?|രൂപ)? *[0-9]+(?:[.][0-9]+)? *(?:rupees?|രൂപ)?[.?!]?$')
+        .hasMatch(q);
+    if (numbers.isEmpty &&
+        !yes &&
+        !brief.prompts.any((p) => p.toLowerCase() == q) &&
+        !const {
+          'extra costs',
+          'my budget',
+          'break even',
+          'അധിക ചെലവ്',
+          'ബജറ്റ്',
+          'മുതൽ കിട്ടാൻ',
+          'compare',
+          'another crop'
+        }.contains(q)) {
+      final intent = FarmIntentModel.instance.classify(q);
+      if (intent != FarmIntent.other) return respondTo(intent);
+    }
+    final budget = has([
+          'budget',
+          'i have ₹',
+          'can afford',
+          'ബജറ്റ്',
+          'കയ്യിൽ',
+          'കൈയിൽ'
+        ]) ||
+        RegExp(r'i have (?:only )?[0-9,.]+ *(?:rupees|rs|in cash)').hasMatch(q);
+    if (_budget != null &&
+        budget &&
+        numbers.isEmpty &&
+        has(['enough', 'afford', 'left', 'തികയു', 'മതിയോ', 'ബാക്കി'])) {
+      _compareNext = _budget! < _total;
+      return _budgetAnswer();
+    }
+    final extras = has([
+      'extra cost',
+      'additional cost',
+      'extra expense',
+      'അധിക ചെല',
+      'അധികം',
+      'അധിക യാത്ര',
+      'transport',
+      'യാത്രച്ചെല',
+      'വണ്ടിക്കൂലി'
+    ]);
+    final input = budget
+        ? _Input.budget
+        : extras || yes && opening
+            ? _Input.extras
+            : bare
+                ? _waiting
+                : null;
+    if (input != null &&
+        (has(['per kg', '/kg', 'per kilo', 'a kilo', 'കിലോയ്ക്ക്']) ||
+            has(['%', 'percent', 'ശതമാനം']))) {
+      _waiting = input;
+      return _t('Let’s take one figure at a time. What’s the total in rupees?',
+          'ഓരോന്നായി നോക്കാം. ആകെ എത്ര രൂപയാണ്?');
+    }
+    if (input != null) {
+      _waiting = input;
+      if (n == null ||
+          !n.isFinite ||
+          n > 1000000000 ||
+          has([
+            '%',
+            '-',
+            'lakh',
+            'ലക്ഷ',
+            'thousand',
+            'ആയിര',
+            'per kg',
+            '/kg',
+            'per trip',
+            'per acre',
+            'കിലോ',
+            'ഏക്കർ',
+            ' km',
+            'acres',
+            'hectare',
+            'per day',
+            'litre',
+            'liter',
+            'kilomet',
+            'കി.മീ',
+            'ദിവസം',
+            'ലിറ്റർ'
+          ])) {
+        return input == _Input.budget
+            ? _t('How many rupees can you set aside for this crop?',
+                'ഈ കൃഷിക്ക് എത്ര രൂപ മാറ്റിവയ്ക്കാം?')
+            : _t(
+                'How much extra for the whole harvest? Give one total in rupees, including transport, labour and interest only if missing.',
+                'ഇനിയും ചേർക്കാനുള്ള യാത്രച്ചെലവ്, പണിക്കൂലി, പലിശ എന്നിവ കൂടി ആകെ എത്ര രൂപ വരും?');
+      }
+      _waiting = null;
+      if (input == _Input.budget) {
+        _budget = n;
+        _compareNext = n < _total;
+        return _budgetAnswer();
+      }
+      _extras = n;
+      return _t('I’ve set extra costs to ${_money(n)}. ',
+              'അധിക ചെലവ് ${_money(n)} ആയി കണക്കാക്കി. ') +
+          _balance(_price ?? s.quote.price);
+    }
+    _waiting = null;
+    if (has(['compare', 'another crop', 'വേറെ വിള', 'മറ്റു വിള', 'താരതമ്യം'])) {
+      return brief.reply('compare');
+    }
+    if (has([
+      'break even',
+      'break-even',
+      'minimum price',
+      'മിനിമം',
+      'മുതൽ കിട്ട',
+      'ചെലവ് കിട്ട'
+    ])) {
+      final threshold = (_total / s.saleKg * 100).ceil() / 100;
+      return _t(
+          'You need at least ₹${threshold.toStringAsFixed(2)} a kilo to cover ${_money(_total)}.',
+          '${_money(_total)} തിരിച്ചു കിട്ടാൻ കിലോയ്ക്ക് ₹${threshold.toStringAsFixed(2)} എങ്കിലും വേണം.');
+    }
+    final drop = has(['drop', 'falls', 'fall by', 'കുറഞ്ഞ', 'ഇടിഞ്ഞ']);
+    if (drop && has(['price', 'വില', '%', 'percent', 'ശതമാനം'])) {
+      if (numbers.isNotEmpty &&
+          (n == null || n > 100 || !has(['%', 'percent', 'ശതമാനം']))) {
+        return _t('What percentage price drop should we try?',
+            'വില എത്ര ശതമാനം കുറച്ച് നോക്കണം?');
+      }
+      _price = s.quote.price * (1 - (n ?? 20) / 100);
+      return _t('If the market price falls ${n ?? 20}%, ',
+              'വിപണി വില ${n ?? 20}% കുറഞ്ഞാൽ ') +
+          _balance(_price!);
+    }
+    if (n != null &&
+        n.isFinite &&
+        n <= 100000 &&
+        !drop &&
+        has([
+          'per kg',
+          '/kg',
+          'a kilo',
+          'per kilo',
+          'കിലോയ്ക്ക്',
+          'കിലോക്ക്'
+        ]) &&
+        !has(['%', '-', 'cost', 'ചെലവ്'])) {
+      _price = n;
+      return _balance(n);
+    }
+    if (_extras != 0 || _price != null) {
+      if (has(
+          ['profit', 'earn', 'left', 'balance', 'ലാഭ', 'മിച്ചം', 'ബാക്കി'])) {
+        return _balance(_price ?? s.quote.price);
+      }
+      if (has(['total cost', 'ആകെ ചെലവ്']) || q == 'cost' || q == 'ചെലവ്') {
+        return _t(
+            'That’s ${_money(brief.cost)} for cultivation plus ${_money(_extras)} extra, or ${_money(_total)} in all.',
+            'കൃഷിക്ക് ${_money(brief.cost)}, അധികം ${_money(_extras)}. ആകെ ${_money(_total)}.');
+      }
+    }
+    return brief.reply(question);
   }
 }
