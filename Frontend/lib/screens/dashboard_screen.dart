@@ -1969,7 +1969,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        statusText,
+                        hasOptions && _networkFailed
+                            ? (ml
+                                ? 'പുതുക്കാനായില്ല. സൂക്ഷിച്ച വിവരങ്ങൾ കാണിക്കുന്നു.'
+                                : 'Refresh failed. Showing saved farm information.')
+                            : statusText,
                         style: const TextStyle(
                           color: Color(0xFFEAF7F0),
                           fontSize: 13.5,

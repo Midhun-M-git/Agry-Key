@@ -31,6 +31,8 @@ void main() {
     });
     expect(find.text('Banana'), findsOneWidget);
     expect(find.text('paddy'), findsNothing);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('Kerala ALL SEASON'), findsOneWidget);
     expect(find.textContaining('6.1'), findsOneWidget);
     expect(
@@ -54,6 +56,9 @@ void main() {
         }
       }
     });
+    expect(find.text('Talk about Banana'), findsOneWidget);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('₹1000'), findsOneWidget);
     expect(
         find.textContaining('Ranked for lower downside risk'), findsOneWidget);
@@ -116,6 +121,9 @@ void main() {
         }
       }
     });
+    expect(find.text('Talk about Banana'), findsOneWidget);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('The best crop to grow is Banana because'),
         findsOneWidget);
     expect(find.textContaining('Net profit  ₹12000.00'), findsOneWidget);
@@ -125,6 +133,7 @@ void main() {
     expect(find.textContaining('includes ₹600.00'), findsOneWidget);
     expect(find.textContaining('0 reported Banana'), findsOneWidget);
     expect(find.textContaining('5 of 6 days'), findsOneWidget);
+    await tester.ensureVisible(find.text('Estimate transport and fertilizer'));
     await tester.tap(find.text('Estimate transport and fertilizer'));
     await tester.pumpAndSettle();
     const inputs = ['10', '2', '20', '100', '150', '25'];
@@ -148,6 +157,8 @@ void main() {
         'seasonal_candidates': ['banana']
       }
     });
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Calculate possible profit'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField).first, '5000');
@@ -202,6 +213,8 @@ void main() {
           ]
         }, state: 'Kerala', acres: 0.88, month: 12));
     expect(find.textContaining('Margin over Cost A'), findsOneWidget);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Calculate possible profit'));
     await tester.tap(find.text('Calculate possible profit'));
     await tester.pumpAndSettle();
@@ -225,6 +238,8 @@ void main() {
         tester, planningStatus({}, state: 'Kerala', acres: 0.88, month: 12),
         ml: true);
     expect(find.textContaining('2.5.6'), findsOneWidget);
+    await tester.tap(find.text('വിശദാംശങ്ങൾ'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('ലാഭം കണക്കാക്കുക'));
     await tester.pumpAndSettle();
     await tester.enterText(
