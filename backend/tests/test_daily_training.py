@@ -47,6 +47,11 @@ def test_historical_weather_excludes_forecasts_duplicates_and_other_regions(data
     ctx = agricultural_data_service.resolve_environmental_context(db=database, use_regional_soil_estimate=False)
     assert ctx["rainfall_mm"] == 60
     assert ctx["temperature_c"] == 2
+    from app.services.location_intelligence_service import resolve_weather_for_location
+    monkeypatch.setattr("app.services.location_intelligence_service.today_ist", lambda: today)
+    cached = resolve_weather_for_location(database, state="Kerala", district="Palakkad",
+                                          latitude=10.7, longitude=76.6)
+    assert cached["rainfall_mm"] == 60 and cached["observation_count"] == 30
 
 
 def quote(month, day=1, unit="quintal", source="AGMARKNET Historical Export"):

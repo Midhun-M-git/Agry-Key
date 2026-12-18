@@ -45,6 +45,16 @@ void main() {
       }
     }
   };
+  test('a matching laboratory sample can rule out a grid-based match', () {
+    final updated = {
+      ...status,
+      'telemetry': {
+        ...status['telemetry'],
+        'screening_soil': {'ph_level': 8.5}
+      }
+    };
+    expect(cropScenarios(updated, quotes, null), isEmpty);
+  });
   test('only repeated plot evidence can lower the planning yield', () {
     CropScenario estimate(int count, num yieldRate) => cropScenarios({
           ...status,

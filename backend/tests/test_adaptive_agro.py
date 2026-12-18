@@ -21,6 +21,20 @@ from app.services.market_routes import _routed_markets
 from app.routers.decision import _seasonal_crop_ideas
 
 
+def test_soil_screening_respects_plot_and_source():
+    from app.services.farm_telemetry import screening_soil
+    grid = {"ph_level": 7, "clay_percent": 20}
+    sample = dict(status="AVAILABLE", is_plot_specific=True, source_classification="FARMER_LABORATORY",
+                  ph_level=5.8, organic_carbon_percent=1.4)
+    values, sources = screening_soil(grid, sample)
+    assert values == dict(ph_level=5.8, clay_percent=20, organic_carbon_percent=1.4)
+    assert sources["ph_level"] == "FARMER_LABORATORY" and grid["ph_level"] == 7
+    sample.update(source_classification="SOILGRIDS_SPATIAL_ESTIMATE")
+    values, sources = screening_soil(grid, sample)
+    assert values["ph_level"] == 7 and list(sources) == ["organic_carbon_percent"]
+    assert screening_soil(grid, dict(sample, is_plot_specific=False)) == (grid, {})
+
+
 def test_personal_planning_requires_consistent_distinct_plot_harvests():
     from app.services.adaptive_agro_engine import observe, plot_yield_evidence, harvest_scope
 

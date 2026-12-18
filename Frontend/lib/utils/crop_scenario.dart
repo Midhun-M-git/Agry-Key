@@ -275,10 +275,11 @@ List<CropScenario> cropScenarios(
     return [];
   }
   final hectares = acres * 0.40468564224;
-  final ph = status['lab_ph'] ?? data['soilgrids']?['ph_level'];
+  final soilData = data['screening_soil'] ?? data['soilgrids'];
+  final ph = status['lab_ph'] ?? soilData?['ph_level'];
   final temp =
       data['open_meteo']?['temperature_c'] ?? status['recent_temperature'];
-  final soil = (status['plot_soil'] ?? data['soilgrids']?['soil_texture'] ?? '')
+  final soil = (status['plot_soil'] ?? soilData?['soil_texture'] ?? '')
       .toString()
       .trim()
       .toUpperCase()

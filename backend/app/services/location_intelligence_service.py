@@ -76,26 +76,30 @@ def resolve_weather_for_location(
 ) -> Dict[str, Any]:
     """Resolve weather from cached DB observations/forecasts without fabricating missing values."""
     now = datetime.now(timezone.utc)
-    obs_rows = (
-        db.query(WeatherObservation)
-        .filter(
-            WeatherObservation.district.ilike(district),
-            WeatherObservation.observation_type == "HISTORICAL_DAILY",
-            WeatherObservation.observation_date < today_ist(),
-            WeatherObservation.validation_status == ValidationStatus.VALID.value,
-        )
-        .order_by(WeatherObservation.observation_date.desc())
-        .limit(30)
-        .all()
+    day = today_ist()
+    w = WeatherObservation
+    query = db.query(w).filter(
+        func.lower(w.state) == (state or "").strip().lower(),
+        func.lower(w.district) == (district or "").strip().lower(),
+        w.validation_status == ValidationStatus.VALID.value,
     )
+    if is_valid_coordinates(latitude, longitude):
+        query = query.filter(w.latitude.between(latitude - 0.05, latitude + 0.05),
+                             w.longitude.between(longitude - 0.05, longitude + 0.05))
+    daily = {}
+    for row in query.filter(
+        w.observation_type == "HISTORICAL_DAILY",
+        w.observation_date.between(day - timedelta(days=30), day - timedelta(days=1)),
+    ).order_by(w.observation_date.desc(), w.fetched_at.desc(), w.id.desc()):
+        daily.setdefault(row.observation_date, row)
+    obs_rows = list(daily.values())
     tier = "DISTRICT"
     forecast_rows = (
-        db.query(WeatherObservation)
+        query.with_entities(w.observation_date).distinct()
         .filter(
-            WeatherObservation.district.ilike(district),
             WeatherObservation.observation_type == "FORECAST_DAILY",
-            WeatherObservation.observation_date >= today_ist(),
-            WeatherObservation.validation_status == ValidationStatus.VALID.value,
+            w.observation_date.between(day, day + timedelta(days=6)),
+            w.fetched_at.between(now - timedelta(hours=36), now),
         )
         .order_by(WeatherObservation.observation_date.asc())
         .limit(7)
@@ -123,9 +127,13 @@ def resolve_weather_for_location(
             "forecast_days_available": len(forecast_rows),
         }
 
+    # Legacy monthly summaries have no state column. Only use an unambiguous
+    # district in the state recorded in the reference registry.
     climate_row = (
         db.query(HistoricalClimateData)
         .filter(HistoricalClimateData.district.ilike(district),
+                bool(district in DISTRICT_CENTROIDS and
+                     DISTRICT_CENTROIDS[district][0].casefold() == (state or "").casefold()),
                 HistoricalClimateData.month == today_ist().month,
                 HistoricalClimateData.period_end < today_ist(),
                 HistoricalClimateData.source_name.isnot(None),
@@ -233,6 +241,7 @@ def resolve_location_agricultural_context(
     geo_type: Optional[str] = None,
     location_source: str = "GPS",
     farmer_profile: Optional[FarmerProfile] = None,
+    plot_id: Optional[int] = None,
     allow_remote_soil: bool = False,
 ) -> Dict[str, Any]:
     """Resolve full location-aware agricultural context using the 6-tier geographic hierarchy."""
@@ -242,6 +251,8 @@ def resolve_location_agricultural_context(
 
     if (not is_valid_coordinates(latitude, longitude)) and farmer_profile is not None:
         for plot in list(getattr(farmer_profile, "plots", None) or []):
+            if plot_id is not None and plot.id != plot_id:
+                continue
             plat = getattr(plot, "latitude", None)
             plon = getattr(plot, "longitude", None)
             if is_valid_coordinates(plat, plon):
@@ -286,6 +297,7 @@ def resolve_location_agricultural_context(
     soil_res = soil_ingestor.resolve_soil_with_provenance(
         db,
         farmer_profile_id=farmer_profile.id if farmer_profile is not None else None,
+        plot_id=plot_id,
         latitude=latitude if is_valid_coordinates(latitude, longitude) else None,
         longitude=longitude if is_valid_coordinates(latitude, longitude) else None,
         state=resolved_state or "Kerala",

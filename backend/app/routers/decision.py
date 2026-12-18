@@ -335,6 +335,7 @@ async def auto_recommend_crops_endpoint(
         geo_type=request.geo_type,
         location_source=request.location_source,
         farmer_profile=profile if not different_region or selected else None,
+        plot_id=selected.id if selected else None,
         allow_remote_soil=request.allow_remote_soil,
     )
     resolved_loc = loc_ctx["location"]
@@ -389,6 +390,7 @@ async def auto_recommend_crops_endpoint(
         loc_ctx["fuel"] if loc_ctx["fuel"].get("official") else None,
         current_market=loc_ctx["market"].get("current_agmarknet", ()),
         season=request.season,
+        resolved_soil=loc_ctx["soil"] if selected and resolved_loc.get("nearest_reference_district_km") is None else None,
     )
     evidence["district_yield_history"] = district_yield_history(db, eff_state, eff_district)
     evidence["district_cropping_intensity"] = district_intensity(eff_state, eff_district)
@@ -508,8 +510,8 @@ async def auto_recommend_crops_endpoint(
     missing: list[str] = []
     soil_ctx = loc_ctx["soil"]
     soil_input = SoilObservationInput(
-        soil_ph=telemetry["soilgrids"]["ph_level"],
-        organic_carbon_pct=telemetry["soilgrids"]["organic_carbon_percent"],
+        soil_ph=telemetry["soilgrids"].get("ph_level"),
+        organic_carbon_pct=telemetry["soilgrids"].get("organic_carbon_percent"),
         soil_type=telemetry["soilgrids"].get("soil_texture"), source="ISRIC SoilGrids 0â€“5 cm",
         data_quality=DataQuality.ESTIMATED,
     )
