@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -20,6 +21,7 @@ import 'package:agrikey/services/decision_service.dart';
 import 'package:agrikey/widgets/front_page_income_card.dart';
 
 class _FakeWorkflowDecisionService extends DecisionService {
+  Completer<void>? pausedAdvice;
   bool? storedCropSowed;
   String? storedCurrentCrop;
   int cropStatusUpdateCalls = 0;
@@ -90,6 +92,7 @@ class _FakeWorkflowDecisionService extends DecisionService {
 
   @override
   Future<Map<String, dynamic>> autoRecommendCrops({
+    bool backgroundRefresh = false,
     int? plotId,
     double? latitude,
     double? longitude,
@@ -108,6 +111,10 @@ class _FakeWorkflowDecisionService extends DecisionService {
     String riskPreference = 'BALANCED',
     Map<String, List<FarmerCostItemInput>>? farmerCostsByCrop,
   }) async {
+    if (pausedAdvice != null) {
+      expect(backgroundRefresh, isTrue);
+      await pausedAdvice!.future;
+    }
     // Realistic non-ML cached mandi + cost response (forecast_verified=false)
     return {
       'location_context': {'state': 'Kerala', 'district': 'Thrissur'},
@@ -240,6 +247,25 @@ void main() {
     ApiService.clientOverride = null;
     VisibilityDetectorController.instance.updateInterval =
         const Duration(milliseconds: 500);
+  });
+
+  testWidgets('Slow advice cannot block or undo a planting update', (tester) async {
+    await _withExpectedMockFallbackLogsSuppressed(() async {
+      final service = _FakeWorkflowDecisionService()..pausedAdvice = Completer<void>();
+      await tester.pumpWidget(_wrapApp(const DashboardScreen(), service));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      final button = find.byKey(const Key('plot_not_grown_btn'));
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(service.cropStatusUpdateCalls, 1);
+      service.pausedAdvice!.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(button, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   });
 
   testWidgets(

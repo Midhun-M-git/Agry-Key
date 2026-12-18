@@ -56,6 +56,7 @@ class _FakeDecisionService extends DecisionService {
 
   @override
   Future<Map<String, dynamic>> autoRecommendCrops({
+    bool backgroundRefresh = false,
     int? plotId,
     double? latitude,
     double? longitude,

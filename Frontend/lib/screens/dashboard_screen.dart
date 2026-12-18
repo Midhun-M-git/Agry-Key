@@ -133,6 +133,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   Timer? _weatherRefresh;
   int _weatherRequest = 0;
   bool _refreshing = false;
+  bool _fetchingAdvice = false;
+  int _plantingRevision = 0;
   CropVideoScene? _manualCrop;
 
   Future<void> _restore() async {
@@ -307,7 +309,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         AppState.useFarm(profile);
         if (_homeMeasuredPlot != null &&
             (_homePlotId != profile.primaryPlot?.id ||
-                _homeMeasuredPlot!.areaAcres != profile.primaryPlot?.planningAcres ||
+                _homeMeasuredPlot!.areaAcres !=
+                    profile.primaryPlot?.planningAcres ||
                 _homeMeasuredPlot!.location.district !=
                     AppState.activeFarm.district ||
                 _homeMeasuredPlot!.lat != AppState.activeFarm.latitude ||
@@ -324,6 +327,25 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         if (plot != null && plot.id != null && _store != null) {
           setState(() {
             _homePlotId = plot.id;
+            final acres = plot.planningAcres;
+            final farm = AppState.activeFarm;
+            if (_homeMeasuredPlot == null &&
+                acres != null &&
+                acres > 0 &&
+                farm.district.isNotEmpty &&
+                farm.state.isNotEmpty) {
+              _homeMeasuredPlot = MeasuredPlot(
+                areaAcres: acres,
+                lat: plot.latitude,
+                lng: plot.longitude,
+                location: DetectedLocation(
+                    locality: farm.district,
+                    district: farm.district,
+                    state: farm.state,
+                    formattedAddress: '${farm.district}, ${farm.state}'),
+              );
+              _homeDataStatus = {'plot_soil': plot.soilType};
+            }
             _restorePlanting(
                 'agrykey_home_sowed_${profile.farmerProfileId}_${plot.id}',
                 plot.currentCrop ?? plot.cropsCurrentlyGrown.firstOrNull,
@@ -384,7 +406,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           : 'agrykey_home_sowed_${profile.farmerProfileId}_${plot.id}';
       final reported =
           plot?.currentCrop ?? plot?.cropsCurrentlyGrown.firstOrNull;
-      final areaAcres = plot == null ? profile.totalAcreage : plot.planningAcres;
+      final areaAcres =
+          plot == null ? profile.totalAcreage : plot.planningAcres;
       if (_homePlotId != plot?.id ||
           (_homeMeasuredPlot != null &&
               (_homeMeasuredPlot!.areaAcres != areaAcres ||
@@ -458,8 +481,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       }
       if (pid != null) unawaited(_cacheCatalog(pid));
       Map<String, dynamic> result;
+      final plantingRevision = _plantingRevision;
+      _fetchingAdvice = true;
       try {
         result = await ref.read(decisionServiceProvider).autoRecommendCrops(
+              backgroundRefresh: true,
               plotId: _homePlotId,
               originalCrop: _planted,
               latitude: latitude,
@@ -482,6 +508,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         setState(() => _homeCropMessage = ml
             ? 'വിള നിർദേശം ഇപ്പോൾ ലഭ്യമല്ല. വീണ്ടും ശ്രമിക്കുക.'
             : 'Crop service unavailable. Retry for a live suggestion.');
+        return;
+      }
+      if (!mounted ||
+          _homePrefsKey != profileKey ||
+          _plantingRevision != plantingRevision) {
         return;
       }
       final dataStatus = _evidenceStatus(result);
@@ -528,7 +559,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           }
         });
       }
-      if (!mounted || _homePrefsKey != profileKey) return;
+      if (!mounted ||
+          _homePrefsKey != profileKey ||
+          _plantingRevision != plantingRevision) {
+        return;
+      }
       setState(() {
         _savedAt = null;
         _retryFarm?.cancel();
@@ -569,7 +604,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       debugPrint('[Dashboard] Farm estimate load failed: $e');
     } finally {
       _refreshing = false;
-      if (mounted && _isHomeCropLoading) {
+      _fetchingAdvice = false;
+      if (mounted) {
         setState(() => _isHomeCropLoading = false);
       }
     }
@@ -726,7 +762,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           .updatePlotCropStatus(id,
               cropSowed: choice != null, currentCrop: choice);
       if (!mounted || key != _homePrefsKey) return;
-      setState(() => _restorePlanting(key, saved.currentCrop, saved.cropSowed));
+      setState(() {
+        _plantingRevision++;
+        _restorePlanting(key, saved.currentCrop, saved.cropSowed);
+      });
       final snapshot = _store?.read('home');
       if (snapshot != null && snapshot['id'] == id) {
         await _store?.save('home', {
@@ -1246,14 +1285,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             Wrap(spacing: 8, children: [
                               OutlinedButton(
                                   key: const Key('plot_not_grown_btn'),
-                                  onPressed: _savingPlanting || _refreshing
+                                  onPressed: _savingPlanting ||
+                                          (_refreshing && !_fetchingAdvice)
                                       ? null
                                       : () =>
                                           _savePlanting(_homePrefsKey!, null),
                                   child: Text(ml ? 'ഇല്ല' : 'Not yet')),
                               FilledButton(
                                   key: const Key('plot_already_grown_btn'),
-                                  onPressed: _savingPlanting || _refreshing
+                                  onPressed: _savingPlanting ||
+                                          (_refreshing && !_fetchingAdvice)
                                       ? null
                                       : _choosePlanting,
                                   child:
@@ -1986,10 +2027,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        hasOptions && _networkFailed
+                        hasOptions && _networkFailed && _homePlotId != null
                             ? (ml
                                 ? 'പുതുക്കാനായില്ല. സൂക്ഷിച്ച വിവരങ്ങൾ കാണിക്കുന്നു.'
-                                : 'Refresh failed. Showing saved farm information.')
+                                : 'Using your saved plot. Refresh to check live conditions.')
                             : statusText,
                         style: const TextStyle(
                           color: Color(0xFFEAF7F0),
