@@ -1,3 +1,4 @@
+import 'mic_turn.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -54,8 +55,7 @@ enum VoiceCommand {
 
 class VoiceNavigationService {
   static final stt.SpeechToText _speech = stt.SpeechToText();
-  static Future<void> Function()? _fallback;
-  static bool _isInitialized = false;
+  static MicTurn? _turn;
   static bool _isSpeaking = false;
 
   static final ValueNotifier<VoiceInteractionState> stateNotifier =
@@ -358,13 +358,16 @@ class VoiceNavigationService {
       await stopSpeaking();
     }
 
+    _turn?.close();
+    final turn = _turn = MicTurn();
+    lastTranscriptNotifier.value = '';
     errorNotifier.value = null;
     stateNotifier.value = VoiceInteractionState.listening;
     bool completed = false;
     Future<void> finish(String words, {bool noisy = false}) async {
       if (completed || !context.mounted || !isListening) return;
       completed = true;
-      _fallback = null;
+      turn.close();
       var transcript = words;
       if (noisy || words.isEmpty) {
         await _speech.cancel();
@@ -388,34 +391,30 @@ class VoiceNavigationService {
           stayInOverlay: stayInOverlay);
     }
 
-    _fallback = () => finish('');
     try {
-      if (!_isInitialized) {
-        _isInitialized = await _speech.initialize(
-          onError: (err) {
-            debugPrint('[VoiceNav] STT Error: ${err.errorMsg}');
-            if (_fallback != null &&
-                isListening &&
-                !err.errorMsg.contains("permission")) {
-              _fallback!();
-              return;
-            }
-            errorNotifier.value = err.errorMsg;
-            stateNotifier.value = VoiceInteractionState.failed;
-          },
-        );
-      }
-
-      if (!_isInitialized) {
+      await TTSService.stop();
+      final available = await _speech.initialize();
+      if (_turn != turn || !context.mounted || !isListening) return;
+      if (!available) {
         errorNotifier.value = "Microphone permission denied or unavailable.";
         stateNotifier.value = VoiceInteractionState.failed;
         return;
       }
 
+      turn.bind(_speech, (error) {
+        if (_turn != turn || !isListening) return;
+        if (error?.contains('permission') == true) {
+          errorNotifier.value = 'Allow microphone access in Settings.';
+          stateNotifier.value = VoiceInteractionState.failed;
+          return;
+        }
+        finish('');
+      });
       await _speech.listen(
-        listenOptions:
-            stt.SpeechListenOptions(localeId: _sttLocaleId, onDevice: true),
+        listenOptions: MicTurn.options(_sttLocaleId),
+        onSoundLevelChange: turn.sound,
         onResult: (result) {
+          if (!turn.active || completed || !context.mounted) return;
           final words = result.recognizedWords.trim();
           lastTranscriptNotifier.value = words;
 
@@ -429,15 +428,13 @@ class VoiceNavigationService {
             final best = match ?? alternatives.firstOrNull;
             final score = best?.confidence ?? -1;
             final phrase = best?.recognizedWords.trim() ?? words;
-            final mixed = RegExp(r'[A-Za-z]').hasMatch(phrase) &&
-                RegExp(r'[\u0900-\u0D7F]').hasMatch(phrase);
-            finish(phrase,
-                noisy:
-                    (score >= 0 && score < 0.55) || (match == null && mixed));
+            finish(phrase, noisy: score > 0 && score < 0.55);
           }
         },
       );
     } catch (e) {
+      if (_turn != turn) return;
+      turn.close();
       debugPrint('[VoiceNav] Exception during startListening: $e');
       errorNotifier.value = e.toString();
       stateNotifier.value = VoiceInteractionState.failed;
@@ -446,7 +443,8 @@ class VoiceNavigationService {
 
   /// Stops STT listening immediately.
   static Future<void> stopListening() async {
-    _fallback = null;
+    _turn?.close();
+    _turn = null;
     try {
       await _speech.stop();
     } catch (_) {}
@@ -473,6 +471,7 @@ class VoiceNavigationService {
     bool stayInOverlay = false,
   }) async {
     await stopListening();
+    if (!context.mounted) return;
     stateNotifier.value = VoiceInteractionState.processing;
 
     final planting = declaredPlanting(transcript);
@@ -600,7 +599,9 @@ class VoiceNavigationService {
 
       case VoiceCommand.openAlerts:
         await openScreen(
-          _tr("Opening weather alerts.", "കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ തുറക്കുന്നു.",
+          _tr(
+              "Opening weather alerts.",
+              "കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ തുറക്കുന്നു.",
               "எச்சரிக்கைகளைத் திறக்கிறேன்."),
           const AlertsScreen(),
         );
@@ -608,7 +609,8 @@ class VoiceNavigationService {
 
       case VoiceCommand.openCropPlanner:
         await openScreen(
-          _tr("Opening crop advisory and planner.",
+          _tr(
+              "Opening crop advisory and planner.",
               "വിള നിർദേശവും പ്ലാനറും തുറക്കുന്നു.",
               "வருமான திட்டமிடலைத் திறக்கிறேன்."),
           const CropAdvisoryScreen(),
@@ -657,15 +659,14 @@ class VoiceNavigationService {
 
       case VoiceCommand.openAssistant:
         await openScreen(
-          _tr("Opening chat.", "ചാറ്റ് തുറക്കുന്നു.", "உரையாடலைத் திறக்கிறேன்."),
+          _tr("Opening chat.", "ചാറ്റ് തുറക്കുന്നു.",
+              "உரையாடலைத் திறக்கிறேன்."),
           const AIAssistantScreen(),
         );
         return;
 
       case VoiceCommand.goBack:
-        final ack = _tr(
-            "Going back.",
-            "പിന്നോട്ട് പോകുന്നു.",
+        final ack = _tr("Going back.", "പിന്നോട്ട് പോകുന്നു.",
             "முந்தைய திரைக்குச் செல்கிறேன்.");
         await _speakResponse(ack);
         if (context.mounted && Navigator.canPop(context)) {

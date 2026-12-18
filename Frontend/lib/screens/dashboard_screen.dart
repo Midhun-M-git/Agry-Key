@@ -1,3 +1,4 @@
+import '../services/mic_turn.dart';
 import '../utils/crop_planning.dart';
 import '../widgets/crop_reason.dart';
 import '../widgets/crop_options.dart';
@@ -2258,6 +2259,8 @@ class _SiriVoiceSheet extends StatelessWidget {
                                   ),
                                 ),
                               ),
+                              if (isListening)
+                                const SizedBox(height: 32, child: MicMeter()),
                               const SizedBox(height: 14),
                               Text(
                                 headline,

@@ -1,3 +1,4 @@
+import '../services/mic_turn.dart';
 import '../utils/farm_intent.dart';
 import '../utils/crop_brief.dart';
 import 'dart:convert';
@@ -61,6 +62,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   final ScrollController _scrollController = ScrollController();
   late stt.SpeechToText speech;
   bool isListening = false;
+  MicTurn? _turn;
+  int _silences = 0;
   bool _isLoading = false;
 
   final List<Map<String, dynamic>> _messages = [];
@@ -136,6 +139,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   @override
   void dispose() {
+    _turn?.close();
     _generation++;
     WidgetsBinding.instance.removeObserver(this);
     if (widget.client == null) _client.close();
@@ -171,14 +175,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     if (!duringReply) await TTSService.stop();
     if (!mounted || session != _micSession) return;
     try {
-      final available = await speech.initialize(onStatus: (status) {
-        if (mounted && (status == 'done' || status == 'notListening')) {
-          setState(() => isListening = false);
-        }
-      }, onError: (_) {
-        _missedSpeech();
-        if (mounted) setState(() => isListening = false);
-      });
+      final available = await speech.initialize();
       if (!mounted ||
           session != _micSession ||
           ModalRoute.of(context)?.isCurrent != true) {
@@ -190,10 +187,39 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         _speak = true;
       });
       final generation = duringReply ? _generation : ++_generation;
+      final turn = _turn = MicTurn();
+      turn.bind(speech, (error) async {
+        if (!mounted || session != _micSession || generation != _generation) {
+          return;
+        }
+        final quiet = error == null ||
+            error.contains('no_match') ||
+            error.contains('speech_timeout');
+        if (quiet &&
+            !_talking &&
+            _handsFree &&
+            questionController.text.isEmpty &&
+            _silences++ < 2) {
+          setState(() => isListening = false);
+          await Future<void>.delayed(const Duration(milliseconds: 450));
+          if (mounted &&
+              session == _micSession &&
+              generation == _generation &&
+              _handsFree &&
+              ModalRoute.of(context)?.isCurrent == true &&
+              questionController.text.isEmpty) {
+            await startListening();
+          }
+          return;
+        }
+        _missedSpeech();
+        setState(() => isListening = false);
+      });
 
       await speech.listen(
-          listenOptions: stt.SpeechListenOptions(
-              localeId: TTSService.getLocaleForLanguage(widget.brief == null
+          onSoundLevelChange: turn.sound,
+          listenOptions: MicTurn.options(
+              TTSService.getLocaleForLanguage(widget.brief == null
                       ? AppState.language
                       : widget.brief!.ml
                           ? 'Malayalam'
@@ -201,6 +227,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   .replaceAll('-', '_')),
           onResult: (result) {
             if (!mounted ||
+                !turn.active ||
                 session != _micSession ||
                 generation != _generation) {
               return;
@@ -211,6 +238,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             }
             questionController.text = result.recognizedWords;
             if (result.finalResult) {
+              turn.close();
+              _silences = 0;
               if (result.recognizedWords.trim().isEmpty) {
                 _missedSpeech();
                 return;
@@ -226,7 +255,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             }
           });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || session != _micSession) return;
+      _turn?.close();
       setState(() {
         isListening = false;
         _handsFree = false;
@@ -239,6 +269,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   }
 
   Future<void> stopListening() async {
+    _turn?.close();
     _micSession++;
     _generation++;
     await speech.cancel();
@@ -681,6 +712,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   }
                   if (!enabled && isListening && _talking) stopListening();
                 }),
+          if (isListening)
+            const SizedBox(height: 30, child: Center(child: MicMeter())),
           // Quick action chips
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
