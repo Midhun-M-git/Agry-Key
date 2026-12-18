@@ -63,9 +63,25 @@ class CropBrief {
       return t('Based on the verified yield, price and cost estimates.',
           'വിളവ്, വില, ചെലവ് എന്നിവയുടെ കണക്കനുസരിച്ച്.');
     }
-    if (!s.canCompare) {
-      return t('Check soil and weather first.',
-          'ആദ്യം മണ്ണും കാലാവസ്ഥയും പരിശോധിക്കുക.');
+    if (s.temperatureRisk) {
+      return t(
+          'The forecast goes outside the temperature range for $name. Check planting dates before spending.',
+          '$name കൃഷിക്ക് അനുയോജ്യമായ പരിധിക്ക് പുറത്താണ് ചില ദിവസങ്ങളിലെ താപനില. നടീൽ സമയം പരിശോധിക്കുക.');
+    }
+    if (s.historicalPreview) {
+      return t(
+          'Using ${s.district} yield from ${s.year}. Recheck soil, irrigation and weather before planting.',
+          '${s.district} ജില്ലയിലെ ${s.year} വിളവാണ് ഉപയോഗിച്ചത്. നടുന്നതിന് മുമ്പ് മണ്ണും ജലസേചനവും കാലാവസ്ഥയും പരിശോധിക്കുക.');
+    }
+    final checks = [
+      if (s.ph == null) t('soil pH', 'മണ്ണിന്റെ pH'),
+      if (!s.soilMatches) t('soil type', 'മണ്ണിനം'),
+      if (s.temp == null) t('temperature', 'താപനില'),
+      if (s.irrigation == null) t('irrigation', 'ജലസേചനം'),
+    ].join(', ');
+    if (checks.isNotEmpty) {
+      return t('Before planting $name, check $checks.',
+          '$name നടുന്നതിന് മുമ്പ് $checks എന്നിവ പരിശോധിക്കുക.');
     }
     return t(
         'Planting season, soil pH ${s.ph} and ${s.temp}°C suit $name. Confirm water and drainage.',
@@ -152,8 +168,8 @@ class CropBrief {
       }
       if (has(['price', 'വില', 'break even'])) {
         return t(
-            'Local price ₹${s.quote.price} per kg. You need ₹${s.breakEven.toStringAsFixed(2)} per kg to cover cultivation.',
-            'കിലോയ്ക്ക് നാട്ടിലെ വില ₹${s.quote.price}. കൃഷിച്ചെലവ് കിട്ടാൻ ₹${s.breakEven.toStringAsFixed(2)} വേണം.');
+            'Local price ₹${s.quote.price} per kg. You need ₹${s.minimumBid()} per kg to cover cultivation.',
+            'കിലോയ്ക്ക് നാട്ടിലെ വില ₹${s.quote.price}. കൃഷിച്ചെലവ് കിട്ടാൻ ₹${s.minimumBid()} വേണം.');
       }
     }
     if (has(['why', 'എന്തുകൊണ്ട്', 'എന്ത് കൊണ്ട്'])) return why;

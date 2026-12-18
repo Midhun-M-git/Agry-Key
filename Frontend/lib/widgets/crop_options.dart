@@ -147,7 +147,8 @@ class _CropOptionsState extends State<CropOptions> {
           continue;
         }
         labels.add(name);
-        cards.add(_option(name, '${row['crop_id']}', row, cards.isEmpty, [
+        cards.add(_option(name, '${row['crop_id']}', row,
+            cards.isEmpty && row['expected_net_profit_inr'] > 0, [
           if (row['main_risks'] is List)
             ...(row['main_risks'] as List).whereType<String>().take(2),
         ]));
@@ -156,8 +157,8 @@ class _CropOptionsState extends State<CropOptions> {
     final financial = cards.isNotEmpty;
     final scenarios =
         financial ? <CropScenario>[] : cropScenarios(status, quotes, current);
-    final pick =
-        scenarios.where((s) => s.canCompare && s.margin > 0).firstOrNull;
+    final pick = scenarios.where((s) => s.ready).firstOrNull;
+    final preview = pick ?? scenarios.where((s) => s.conditional).firstOrNull;
     if (!financial &&
         telemetry is Map &&
         telemetry['seasonal_candidates'] is List) {
@@ -170,11 +171,11 @@ class _CropOptionsState extends State<CropOptions> {
       }
       final details = telemetry['seasonal_details'];
       final area = telemetry['area_acres'];
-      final soil = telemetry['soilgrids'];
+      final soil = telemetry['screening_soil'] ?? telemetry['soilgrids'];
       final weather = telemetry['open_meteo'];
       final ids =
           (telemetry['seasonal_candidates'] as List).whereType<String>();
-      for (final id in {if (pick != null) pick.id, ...ids}) {
+      for (final id in {if (preview != null) preview.id, ...ids}) {
         if (id.trim().isEmpty) continue;
         final info = details is Map && details[id] is Map
             ? details[id] as Map
@@ -245,7 +246,7 @@ class _CropOptionsState extends State<CropOptions> {
             leading: pick?.id == id,
             alternatives: {
               for (final other in scenarios)
-                if (other.id != id && other.canCompare && other.margin > 0)
+                if (other.id != id && other.ready)
                   (ml ? _names[other.id] ?? other.id : other.id): other.margin
             },
             comparison: comparison,
@@ -259,7 +260,7 @@ class _CropOptionsState extends State<CropOptions> {
             ? 'പ്രാദേശിക വില പരിശോധിക്കുന്നു…'
             : 'Checking local market prices…'),
         const LinearProgressIndicator(),
-      ] else if (pick == null && !financial)
+      ] else if (preview == null && !financial)
         Text(ml ? 'മറ്റ് വിളകൾ' : 'Alternative crops',
             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
       const SizedBox(height: 6),
@@ -268,7 +269,7 @@ class _CropOptionsState extends State<CropOptions> {
             ? 'ഇപ്പോൾ മറ്റൊരു വിള നിർദേശിക്കാൻ വിവരങ്ങൾ പോരാ.'
             : 'No other crop matches the available planting windows and field checks. Review your location and season.')
       else ...[
-        if (!financial && pick == null && !loading)
+        if (!financial && preview == null && !loading)
           Text(ml
               ? 'വിള തിരഞ്ഞെടുക്കൂ.'
               : 'Profit is unverified. Choose a crop.'),
@@ -436,7 +437,7 @@ class _ScenarioSummary extends StatelessWidget {
   Widget build(BuildContext context) {
     final price = s.quote.price.toStringAsFixed(2);
     final kg = s.saleKg.toStringAsFixed(0);
-    final floor = s.breakEven.toStringAsFixed(2);
+    final floor = s.minimumBid();
     final percent = (s.fraction * 100).round();
     final heading = s.margin >= 0
         ? (ml ? 'സാധ്യതയുള്ള മിച്ചം' : 'Potential surplus')
@@ -511,12 +512,18 @@ class _EarningsState extends State<_Earnings> {
     final b = widget.brief, t = b.t;
     final s = b.scenario;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (b.leading)
+      if (b.leading && b.earnings > 0)
         Text(t('Top choice for this plot', 'ആദ്യം പരിഗണിക്കാം'),
             style: const TextStyle(
                 color: Color(0xff356744), fontWeight: FontWeight.w600)),
+      if (!b.leading && s != null && !s.ready)
+        Text(t('Planning estimate only', 'ആസൂത്രണത്തിനുള്ള കണക്ക് മാത്രം'),
+            style: const TextStyle(fontWeight: FontWeight.w600)),
       Text(b.name,
           style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold)),
+      if (s != null)
+        Text(t('${s.district} · ${s.acres.toStringAsFixed(2)} acres',
+            '${s.district} · ${s.acres.toStringAsFixed(2)} ഏക്കർ')),
       const SizedBox(height: 8),
       Text(b.label),
       Text(b.money(b.earnings.abs()),
@@ -532,17 +539,15 @@ class _EarningsState extends State<_Earnings> {
       ]),
       Text(b.caution, style: const TextStyle(fontSize: 13)),
       if (s != null) ...[
+        Text(t(
+            'At ₹${s.quote.price.toStringAsFixed(2)}/kg. You need ₹${s.minimumBid()}/kg to cover cultivation.',
+            'കിലോയ്ക്ക് ₹${s.quote.price.toStringAsFixed(2)} നിരക്കിൽ. കൃഷിച്ചെലവ് കിട്ടാൻ ₹${s.minimumBid()}/കിലോ വേണം.')),
         Text(
             t('2023–24 costs · Price ${s.quote.day}',
                 '2023–24 ചെലവ് · വില ${s.quote.day}'),
             style: const TextStyle(fontSize: 12)),
-        if (!s.canCompare || s.irrigation == null)
-          Text(
-              !s.canCompare
-                  ? b.why
-                  : t('Check water and drainage first.',
-                      'വെള്ളവും നീർവാർച്ചയും ഉറപ്പാക്കണം.'),
-              style: const TextStyle(fontWeight: FontWeight.bold)),
+        if (s.historicalPreview || !s.canCompare || s.irrigation == null)
+          Text(b.why, style: const TextStyle(fontWeight: FontWeight.bold)),
       ],
       const SizedBox(height: 10),
       FilledButton.icon(
@@ -560,6 +565,15 @@ class _EarningsState extends State<_Earnings> {
             onSelected: (v) => setState(() => showWhy = v)),
         if (s != null)
           ActionChip(
+              label: Text(
+                  t('Check a buyer’s offer', 'വാങ്ങുന്ന വില പരിശോധിക്കാം')),
+              onPressed: () => showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  useSafeArea: true,
+                  builder: (_) => BuyerOfferSheet(b))),
+        if (s != null)
+          ActionChip(
               label: Text(t('Price falls 20%', 'വില 20% കുറഞ്ഞാൽ')),
               onPressed: () => showModalBottomSheet<void>(
                   context: context,
@@ -573,5 +587,89 @@ class _EarningsState extends State<_Earnings> {
       ]),
       if (showWhy) Text(b.why),
     ]);
+  }
+}
+
+/// A private, temporary calculation. It never changes a quote or training data.
+class BuyerOfferSheet extends StatefulWidget {
+  const BuyerOfferSheet(this.brief, {super.key});
+  final CropBrief brief;
+  @override
+  State<BuyerOfferSheet> createState() => _BuyerOfferSheetState();
+}
+
+class _BuyerOfferSheetState extends State<BuyerOfferSheet> {
+  String bid = '', extra = '';
+  double? amount(String text) {
+    final raw = text.trim();
+    if (!RegExp(r'^\d{1,9}(\.\d{0,2})?$').hasMatch(raw)) return null;
+    return double.tryParse(raw);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = widget.brief, t = b.t, s = b.scenario!;
+    final price = bid.isEmpty ? s.quote.price : amount(bid);
+    final expenses = extra.isEmpty ? 0.0 : amount(extra);
+    final total = expenses == null ? null : s.cost + expenses;
+    final balance =
+        price == null || total == null ? null : s.saleKg * price - total;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+            20, 20, 20, 20 + MediaQuery.viewInsetsOf(context).bottom),
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(b.name, style: Theme.of(context).textTheme.titleLarge),
+          Text(t(
+              'Estimated sale quantity ${s.saleKg.round()} kg. Cultivation ${b.money(s.cost)}.',
+              'വിൽക്കാവുന്ന വിളവ് ഏകദേശം ${s.saleKg.round()} കിലോ. കൃഷിച്ചെലവ് ${b.money(s.cost)}.')),
+          const SizedBox(height: 16),
+          TextField(
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                  labelText:
+                      t('Buyer’s price (₹/kg)', 'വാങ്ങുന്ന വില (₹/കിലോ)'),
+                  helperText: t(
+                      'Blank uses market price ₹${s.quote.price.toStringAsFixed(2)}/kg',
+                      'വില നൽകിയില്ലെങ്കിൽ ചന്തവില ₹${s.quote.price.toStringAsFixed(2)}/കിലോ'),
+                  helperMaxLines: 3),
+              onChanged: (value) => setState(() => bid = value)),
+          const SizedBox(height: 16),
+          TextField(
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                  labelText:
+                      t('Extra costs for this plot (₹)', 'അധിക ചെലവുകൾ (₹)'),
+                  helperText: t(
+                      'Add freight, labour and interest only if excluded. Blank means ₹0.',
+                      'ഉൾപ്പെടാത്ത യാത്രച്ചെലവും കൂലിയും പലിശയും മാത്രം ചേർക്കുക. നൽകിയില്ലെങ്കിൽ ₹0.'),
+                  helperMaxLines: 4),
+              onChanged: (value) => setState(() => extra = value)),
+          const SizedBox(height: 16),
+          if (balance == null || total == null)
+            Text(t('Enter non-negative amounts with up to two decimal places.',
+                'പൂജ്യമോ അതിൽ കൂടുതലോ നൽകുക. രണ്ട് ദശാംശം വരെ ഉപയോഗിക്കാം.'))
+          else ...[
+            Text(
+                '${balance < 0 ? t("Possible loss", "സാധ്യതയുള്ള നഷ്ടം") : t("Amount left", "മിച്ചം")} ${b.money(balance.abs())}',
+                style: TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.bold,
+                    color: balance < 0
+                        ? Colors.red.shade900
+                        : Colors.green.shade900)),
+            Text(t(
+                'To cover ${b.money(total)}, ask for at least ₹${s.minimumBid(total - s.cost)}/kg.',
+                '${b.money(total)} ചെലവ് കിട്ടാൻ കിലോയ്ക്ക് കുറഞ്ഞത് ₹${s.minimumBid(total - s.cost)} ചോദിക്കുക.')),
+          ],
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(t('Done', 'ശരി')))
+        ]),
+      ),
+    );
   }
 }

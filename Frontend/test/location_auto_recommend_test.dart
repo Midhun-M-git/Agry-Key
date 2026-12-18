@@ -14,19 +14,24 @@ import 'package:agrikey/services/location_service.dart';
 void main() {
   test('Voice and fallback chat send the same farm district', () async {
     AppState.useFarm(const SavedFarmProfile(
-      farmerProfileId: 3, district: 'Thrissur', state: 'Kerala',
-      latitude: 10.5, longitude: 76.2,
+      farmerProfileId: 3,
+      district: 'Thrissur',
+      state: 'Kerala',
+      latitude: 10.5,
+      longitude: 76.2,
     ));
     AppState.deviceDistrict = 'Palakkad';
     final requests = <http.Request>[];
     await http.runWithClient(
-      () => AIService.askFarmVoiceQuery(question: 'Farm prices?', language: 'ml'),
+      () =>
+          AIService.askFarmVoiceQuery(question: 'Farm prices?', language: 'ml'),
       () => MockClient((request) async {
         requests.add(request);
         return http.Response('{}', 503);
       }),
     );
-    expect(requests.map((r) => r.url.pathSegments.last), ['voice-query', 'chat']);
+    expect(
+        requests.map((r) => r.url.pathSegments.last), ['voice-query', 'chat']);
     for (final request in requests) {
       final body = jsonDecode(request.body);
       expect(body['district'], 'Thrissur');
@@ -99,6 +104,27 @@ void main() {
     expect(AppState.advisoryLocation.district, 'Palakkad');
     expect(AppState.activeFarm.latitude, closeTo(10.77, 0.0001));
     expect(AppState.activeFarm.longitude, 76.65);
+  });
+
+  test('equal plot dates keep the same measured area across refreshes', () {
+    for (final ids in [
+      [1, 2],
+      [2, 1]
+    ]) {
+      final farm = SavedFarmProfile(farmerProfileId: 1, plots: [
+        for (final id in ids)
+          Plot(
+              id: id,
+              plotName: 'Plot $id',
+              farmerConfirmed: true,
+              latitude: 10.7,
+              longitude: 76.6,
+              acreage: 9,
+              areaSqM: 4046.8564224 * id)
+      ]);
+      expect(farm.primaryPlot?.id, 2);
+      expect(farm.primaryPlot?.planningAcres, closeTo(2, 0.0001));
+    }
   });
 
   test('Incomplete plot falls back to both farm coordinates', () {

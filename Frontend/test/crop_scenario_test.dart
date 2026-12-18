@@ -1,6 +1,7 @@
 import 'package:agrikey/utils/farm_intent.dart';
 import 'package:agrikey/utils/crop_brief.dart';
 import 'package:agrikey/utils/crop_scenario.dart';
+import 'package:agrikey/utils/district_reference.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -45,6 +46,22 @@ void main() {
       }
     }
   };
+  test('offline district estimates need a confirmed plot and a local quote',
+      () {
+    final local = {...status, 'calendar_only': true, 'irrigation': true}
+      ..remove('district_yield_history');
+    addDistrictReference(local, 'Palakkad', null);
+    expect(cropScenarios(local, quotes, null), isEmpty);
+    addDistrictReference(local, 'Palakkad', 42);
+    expect(cropScenarios(local, {}, null), isEmpty);
+    final preview = cropScenarios(local, quotes, null).single;
+    expect(preview.historicalPreview, isTrue);
+    expect(preview.ready, isFalse);
+    expect(preview.yieldRate, 11.565);
+    expect(preview.minimumBid(5000), '21.42');
+    expect(cropScenarios({...local, 'plot_district': 'Thrissur'}, quotes, null),
+        isEmpty);
+  });
   test('a matching laboratory sample can rule out a grid-based match', () {
     final updated = {
       ...status,

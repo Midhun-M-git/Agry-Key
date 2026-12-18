@@ -13,6 +13,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import '../services/farm_store.dart';
 import '../services/farm_location.dart';
 import '../widgets/teach_ai.dart';
+import '../utils/district_reference.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../l10n/app_localizations.dart';
@@ -306,6 +307,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         AppState.useFarm(profile);
         if (_homeMeasuredPlot != null &&
             (_homePlotId != profile.primaryPlot?.id ||
+                _homeMeasuredPlot!.areaAcres != profile.primaryPlot?.planningAcres ||
                 _homeMeasuredPlot!.location.district !=
                     AppState.activeFarm.district ||
                 _homeMeasuredPlot!.lat != AppState.activeFarm.latitude ||
@@ -382,13 +384,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           : 'agrykey_home_sowed_${profile.farmerProfileId}_${plot.id}';
       final reported =
           plot?.currentCrop ?? plot?.cropsCurrentlyGrown.firstOrNull;
-      final areaAcres =
-          plot?.areaSqM != null && plot!.areaSqM! > 0 && plot.farmerConfirmed
-              ? plot.areaSqM! / 4046.8564224
-              : plot?.acreage ?? profile.totalAcreage;
+      final areaAcres = plot == null ? profile.totalAcreage : plot.planningAcres;
       if (_homePlotId != plot?.id ||
           (_homeMeasuredPlot != null &&
-              (_homeMeasuredPlot!.lat != AppState.activeFarm.latitude ||
+              (_homeMeasuredPlot!.areaAcres != areaAcres ||
+                  _homeMeasuredPlot!.lat != AppState.activeFarm.latitude ||
                   _homeMeasuredPlot!.lng != AppState.activeFarm.longitude ||
                   _homeMeasuredPlot!.location.district !=
                       AppState.activeFarm.district))) {
@@ -449,6 +449,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _homePlotId = plot?.farmerConfirmed == true ? plot?.id : null;
       });
       final pid = _homePlotId;
+      if (pid != null) {
+        _homeDataStatus = {
+          ..._homeDataStatus,
+          'plot_soil': plot?.soilType,
+          'irrigation': profile.irrigationAvailableInferred,
+        };
+      }
       if (pid != null) unawaited(_cacheCatalog(pid));
       Map<String, dynamic> result;
       try {
@@ -1451,6 +1458,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             month: now.month,
             temperature:
                 recent && !_weatherCached ? _weatherData?.temperature : null);
+    if (plot != null) {
+      addDistrictReference(planning, plot.location.district, _homePlotId);
+    }
     if (plot != null && recent && !_weatherCached && _weatherData != null) {
       final data = planning['telemetry'] as Map;
       final daily = _weatherData!.forecast;
@@ -1734,6 +1744,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             return 'പൂർണ്ണ കൃഷിച്ചെലവ് വിവരങ്ങൾ';
           case 'soil_ph':
             return 'മണ്ണിന്റെ pH';
+          case 'clay':
+            return 'കളിമണ്ണിന്റെ അളവ്';
+          case 'organic_carbon':
+            return 'മണ്ണിലെ ജൈവ കാർബൺ';
           case 'temperature':
             return 'താപനില വിവരം';
           case 'moisture':

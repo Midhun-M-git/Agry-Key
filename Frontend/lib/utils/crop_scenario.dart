@@ -226,6 +226,15 @@ class CropScenario {
   final num? ph, temp;
   final bool? irrigation;
   final bool canCompare;
+  final bool temperatureRisk;
+  final bool historicalPreview;
+  final bool soilMatches;
+  bool get ready =>
+      !historicalPreview && canCompare && irrigation == true && margin > 0;
+  bool get conditional =>
+      !temperatureRisk &&
+      margin > 0 &&
+      (soilMatches || soil.isEmpty || soil == 'UNKNOWN');
   final int plotHarvests;
   final double? districtRate;
   CropScenario(
@@ -243,13 +252,18 @@ class CropScenario {
       this.temp,
       this.irrigation,
       this.canCompare,
-      {this.plotHarvests = 0,
+      {this.temperatureRisk = false,
+      this.historicalPreview = false,
+      this.soilMatches = true,
+      this.plotHarvests = 0,
       this.districtRate});
   double get saleKg => acres * 0.40468564224 * yieldRate * 1000 * fraction;
   int get sales => (saleKg * quote.price).round();
   int get margin => sales - cost;
   int get downside => (saleKg * quote.price * 0.8).round() - cost;
   double get breakEven => cost / saleKg;
+  String minimumBid([num extras = 0]) =>
+      (((cost + extras) / saleKg * 100).ceil() / 100).toStringAsFixed(2);
 }
 
 List<CropScenario> cropScenarios(
@@ -262,7 +276,8 @@ List<CropScenario> cropScenarios(
       data is! Map ||
       history is! Map ||
       status['recommendation_status'] == 'BUDGET_CONSTRAINED' ||
-      status['calendar_only'] == true) {
+      (status['calendar_only'] == true &&
+          status['historical_preview'] != true)) {
     return [];
   }
   final index = _districts.indexOf(district.toLowerCase());
@@ -395,6 +410,9 @@ List<CropScenario> cropScenarios(
         temp is num ? temp : null,
         profile.irrigated ? irrigation : true,
         !risky && ph is num && temp is num && profile.soils.contains(soil),
+        temperatureRisk: risky,
+        historicalPreview: status['historical_preview'] == true,
+        soilMatches: profile.soils.contains(soil),
         plotHarvests: personal ? count : 0,
         districtRate: rate.toDouble()));
   }
