@@ -34,4 +34,6 @@ Inspect failed_steps and district results, repair the source or configuration, t
 
 The daily GitHub worker enables FETCH_KERALA_EARAS. Without a production CSV it retrieves Kerala DES dataset 28, checks the publication edition and reconciles reported yields with production and area. Repeat imports skip existing district, crop, season, year and source keys. Corrected historical releases require explicit review. These annual observations support planning and do not establish a seasonal plot forecast.
 
+Use the manual yields workflow mode to refresh the Kerala series alone. The evaluate mode trains candidates using stored observations without fetching the feeds again. Price changes, period completion and weather changes trigger re-evaluation. Only candidates with at least six matched evaluation periods and a passing gate enter the review list. Publication remains a separate decision.
+
 For a selected plot the planning scenario can lower its district yield reference using the farmer's confirmed harvests. The conservative defaults require three observations at least 60 days apart, within five years, with the latest within two years and mean absolute prediction error at most 30% of mean yield. These are screening assumptions. Field accuracy still needs independent measurement.

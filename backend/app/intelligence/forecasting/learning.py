@@ -1,12 +1,16 @@
 """Re-evaluate changed district price series without publishing unreviewed models."""
+import json
 import logging
 
 from sqlalchemy import extract, func
 
-from app.intelligence.forecasting.price_forecaster import price_forecaster_service
+from app.intelligence.forecasting.price_forecaster import (
+    MIN_PROMOTION_FOLDS, _weather_dataset_hash, price_forecaster_service,
+)
 from app.intelligence.processing.evidence import market_evidence
 from app.intelligence.processing.feature_builder import (
     load_market_series,
+    load_weather_series_for_district,
     select_latest_dense_window_mask,
 )
 from app.models.economics import MarketPriceTrend as M
@@ -83,6 +87,14 @@ def publish_reviewed_price_model(db, version_id):
     version = db.get(Version, version_id)
     if not version or version.deployment_status != "VALIDATED" or not version.passed_validation_gate:
         raise ValueError("Select a validated candidate that passed the backtest.")
+    # H5: publication requires sufficient walk-forward evidence, not only a
+    # passing gate on a handful of folds (promote_model_version enforces the
+    # same floor; checked here so the error surfaces as a publish refusal).
+    if (version.backtest_folds or 0) < MIN_PROMOTION_FOLDS:
+        raise ValueError(
+            f"Insufficient walk-forward evidence: {version.backtest_folds or 0} folds "
+            "(minimum 6 required). Run training on a longer series."
+        )
     series = load_market_series(
         db, commodity=version.commodity_name, district=version.district,
         market=version.market_name, price_unit=version.price_unit, frequency=version.frequency)
@@ -90,7 +102,18 @@ def publish_reviewed_price_model(db, version_id):
             or version.frequency != "monthly" or series.observed_count < MIN_MONTHS
             or series.missing_ratio > MAX_GAP):
         raise ValueError("History is insufficient or changed since evaluation. Run training again.")
+    if version.model_name in ("xgboost", "ensemble"):
+        weather = load_weather_series_for_district(db, version.district)
+        if _stored_weather_hash(version.training_parameters_json) != _weather_dataset_hash(weather):
+            raise ValueError("Weather history changed since evaluation. Run training again.")
     return price_forecaster_service.promote_model_version(db, version_id)
+
+
+def _stored_weather_hash(parameters):
+    try:
+        return json.loads(parameters or "{}").get("weather_dataset_hash")
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def refresh_price_candidates(db, districts, *, horizons=range(1, 13), max_jobs=8):
@@ -98,6 +121,7 @@ def refresh_price_candidates(db, districts, *, horizons=range(1, 13), max_jobs=8
                    insufficient_history=0, passed=0, rejected=0, unavailable=0,
                    review_ids=[], recommended_review_ids=[])
     passing_ranked = []
+    weather_hashes = {}
     jobs = []
     for scope in market_readiness(db, districts):
         if not scope["ready"]:
@@ -109,15 +133,19 @@ def refresh_price_candidates(db, districts, *, horizons=range(1, 13), max_jobs=8
             summary["insufficient_history"] += 1
             continue
         summary["eligible_series"] += 1
-        versions = (db.query(Version.horizon, Version.training_dataset_hash, Version.id)
+        if district not in weather_hashes:
+            weather_hashes[district] = _weather_dataset_hash(load_weather_series_for_district(db, district))
+        newest = (db.query(func.max(Version.id))
                     .filter(Version.commodity_name == series.commodity_name, Version.district == series.district,
                             Version.market_name == "ALL", Version.price_unit == series.price_unit,
                             Version.frequency == "monthly")
-                    .order_by(Version.id.asc()).all())
-        latest = {h: (digest, idx) for h, digest, idx in versions}
+                    .group_by(Version.horizon))
+        versions = db.query(Version.horizon, Version.training_dataset_hash, Version.id,
+                            Version.training_parameters_json).filter(Version.id.in_(newest)).all()
+        latest = {h: (digest, idx, _stored_weather_hash(params)) for h, digest, idx, params in versions}
         for horizon in horizons:
-            digest, idx = latest.get(horizon, (None, 0))
-            if digest == series.dataset_hash:
+            digest, idx, weather_digest = latest.get(horizon, (None, 0, None))
+            if digest == series.dataset_hash and weather_digest == weather_hashes[district]:
                 summary["unchanged"] += 1
             else:
                 # Prefer series with no prior evaluation, then the oldest.
@@ -135,7 +163,7 @@ def refresh_price_candidates(db, districts, *, horizons=range(1, 13), max_jobs=8
                 job_passing = []
                 for model in result["models_registered"]:
                     summary["passed" if model["passed_validation_gate"] else "rejected"] += 1
-                    if model["passed_validation_gate"]:
+                    if model["passed_validation_gate"] and (model.get("backtest_folds") or 0) >= MIN_PROMOTION_FOLDS:
                         rmse_v = float(model["rmse"]) if model.get("rmse") is not None else float("inf")
                         mae_v = float(model["mae"]) if model.get("mae") is not None else float("inf")
                         entry = (rmse_v, mae_v, model["id"])

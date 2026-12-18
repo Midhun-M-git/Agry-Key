@@ -8,12 +8,13 @@ import pandas as pd
 
 from app.intelligence.evaluation.model_metrics import compute_forecast_metrics
 from app.intelligence.forecasting.models import MODEL_REGISTRY
+from app.intelligence.processing.evidence import today_ist
 from app.intelligence.processing.feature_builder import (
-    FEATURE_COLUMNS_BASE,
     SEASONAL_PERIOD,
     WEATHER_FEATURE_COLUMNS,
     HistoricalSeriesBundle,
     build_causal_features,
+    feature_columns_for_frequency,
 )
 
 MIN_WALK_FORWARD_FOLDS = 3
@@ -31,6 +32,8 @@ class ModelBacktestResult:
     bias: Optional[float] = None
     directional_accuracy: Optional[float] = None
     interval_coverage: Optional[float] = None
+    mean_interval_width: Optional[float] = None
+    winkler_score: Optional[float] = None
     residuals: List[float] = field(default_factory=list)  # y_actual - y_hat on walk-forward folds
     abs_residuals: List[float] = field(default_factory=list)
     passed_validation_gate: bool = False
@@ -108,13 +111,115 @@ def walk_forward_backtest(
             "results": {},
         }
 
-    available_features = [c for c in FEATURE_COLUMNS_BASE + WEATHER_FEATURE_COLUMNS if c in feat_df.columns]
-    results: Dict[str, ModelBacktestResult] = {}
-    fold_keys: Dict[str, List[int]] = {}
+    available_features = [
+        c for c in feature_columns_for_frequency(bundle.frequency) + WEATHER_FEATURE_COLUMNS
+        if c in feat_df.columns
+    ]
 
+    def _features_used_for(name: str) -> List[str]:
+        # XGBoost consumes the engineered feature set; the ensemble does too
+        # via its XGBoost constituent. All other candidates are univariate
+        # (modal price only). (Previously the ensemble was mis-reported as
+        # univariate.) origin_year/horizon are excluded to match the columns
+        # XGBoostForecaster actually fits on.
+        if name in ("xgboost", "ensemble"):
+            return [c for c in available_features if c not in ("origin_year", "horizon")]
+        return ["modal_price"]
+
+    # Candidate origins: ONLY real observed origins with a real observed
+    # target outcome. Every model is scored on this same origin universe.
+    origins_info: List[Dict[str, Any]] = []
+    as_of = today_ist()
+    for k in range(start_k, max_k + 1):
+        origin_price = series_df["modal_price"].iloc[k]
+        actual_target = series_df["modal_price"].iloc[k + horizon]
+        if pd.isna(origin_price) or pd.isna(actual_target):
+            continue
+        origin_row = feat_df.iloc[k]
+        # An open week's or month's running average is not its final outcome.
+        if "target_available_date" in feat_df.columns and origin_row["target_available_date"] > as_of:
+            continue
+        origins_info.append({
+            "k": k,
+            "origin_price": float(origin_price),
+            "actual_target": float(actual_target),
+            "origin_row": origin_row,
+            "origin_date": origin_row["origin_date"],
+            "available_date": origin_row["available_date"] if "available_date" in feat_df.columns else origin_row["origin_date"],
+        })
+    info_by_k = {info["k"]: info for info in origins_info}
+    has_availability = "target_available_date" in feat_df.columns and "available_date" in feat_df.columns
+
+    # Pass 1: collect point predictions per model per origin. Fitting is
+    # unchanged (strict causal slices); only the *scoring* is unified below.
+    preds_by_model: Dict[str, Dict[int, float]] = {}
+    resolved_model_names: List[str] = []
     for m_name in model_names:
         forecaster = MODEL_REGISTRY.get(m_name)
         if forecaster is None:
+            continue
+        resolved_model_names.append(m_name)
+        model_preds: Dict[int, float] = {}
+        for info in origins_info:
+            k = info["k"]
+            # Strict causal slices: NO future prices in series_slice; training
+            # rows only once their target period is available at this origin.
+            series_slice = series_df.iloc[: k + 1]
+            if has_availability:
+                train_feat_slice = feat_df[feat_df["target_available_date"] <= info["available_date"]]
+            else:
+                train_feat_slice = feat_df[feat_df["target_date"] <= info["origin_date"]]
+            pred = forecaster.fit_predict(
+                series_df=series_slice,
+                train_features_df=train_feat_slice,
+                origin_feature_row=info["origin_row"],
+                frequency=bundle.frequency,
+                horizon=horizon,
+            )
+            if pred is None or not math.isfinite(pred):
+                continue
+            model_preds[k] = float(pred)
+        preds_by_model[m_name] = model_preds
+
+    # H1: identical evaluation windows. Models with at least the minimum
+    # number of predictions are "eligible"; every eligible model is then
+    # scored on the intersection of their origin sets — never on its own
+    # private subset (which biased comparisons toward late-starting models).
+    eligible_models = {
+        name: preds for name, preds in preds_by_model.items()
+        if len(preds) >= MIN_WALK_FORWARD_FOLDS
+    }
+    if eligible_models:
+        common_key_set = set.intersection(*[set(preds.keys()) for preds in eligible_models.values()])
+    else:
+        common_key_set = set()
+    common_keys = sorted(common_key_set)
+
+    results: Dict[str, ModelBacktestResult] = {}
+    for m_name in resolved_model_names:
+        if m_name in eligible_models:
+            continue
+        n_preds = len(preds_by_model.get(m_name, {}))
+        results[m_name] = ModelBacktestResult(
+            model_name=m_name,
+            status="INSUFFICIENT_DATA",
+            backtest_folds=n_preds,
+            reason=f"Fewer than {MIN_WALK_FORWARD_FOLDS} valid out-of-sample walk-forward folds evaluated ({n_preds}).",
+            features_used=_features_used_for(m_name),
+        )
+
+    for m_name, model_preds in eligible_models.items():
+        if len(common_keys) < MIN_WALK_FORWARD_FOLDS:
+            results[m_name] = ModelBacktestResult(
+                model_name=m_name,
+                status="INSUFFICIENT_DATA",
+                backtest_folds=len(common_keys),
+                reason=(
+                    f"Only {len(common_keys)} forecast origins are common to all evaluated models; "
+                    f"at least {MIN_WALK_FORWARD_FOLDS} identical-window folds are required."
+                ),
+                features_used=_features_used_for(m_name),
+            )
             continue
 
         actuals: List[float] = []
@@ -123,55 +228,23 @@ def walk_forward_backtest(
         lowers: List[Optional[float]] = []
         uppers: List[Optional[float]] = []
         residuals: List[float] = []
-        target_indices: List[int] = []
-        fold_keys[m_name] = target_indices
+        prior_targets: List[Tuple[int, float]] = []
 
-        for k in range(start_k, max_k + 1):
-            origin_price = series_df["modal_price"].iloc[k]
-            actual_target = series_df["modal_price"].iloc[k + horizon]
-            # Evaluate ONLY on real observed origins and real observed target outcomes
-            if pd.isna(origin_price) or pd.isna(actual_target):
-                continue
-
-            origin_row = feat_df.iloc[k]
-            origin_date = origin_row["origin_date"]
-
-            # Strict causal slices: NO future prices in series_slice, NO future targets in train_feat_slice
-            series_slice = series_df.iloc[: k + 1]
-            train_feat_slice = feat_df[feat_df["target_date"] <= origin_date]
-
-            pred = forecaster.fit_predict(
-                series_df=series_slice,
-                train_features_df=train_feat_slice,
-                origin_feature_row=origin_row,
-                frequency=bundle.frequency,
-                horizon=horizon,
-            )
-            if pred is None or not math.isfinite(pred):
-                continue
-
+        for k in common_keys:
+            info = info_by_k[k]
+            pred = model_preds[k]
             # Later targets of overlapping multi-step folds are not known at this origin.
-            matured = [err for idx, err in zip(target_indices, residuals) if idx <= k]
+            matured = [err for idx, err in prior_targets if idx <= k]
             lo, hi = _causal_interval_bounds(pred, matured)
-            act_f = float(actual_target)
+            act_f = info["actual_target"]
 
             actuals.append(act_f)
             preds.append(float(pred))
-            origins.append(float(origin_price))
+            origins.append(info["origin_price"])
             lowers.append(lo)
             uppers.append(hi)
             residuals.append(act_f - float(pred))
-            target_indices.append(k + horizon)
-
-        if len(actuals) < MIN_WALK_FORWARD_FOLDS:
-            results[m_name] = ModelBacktestResult(
-                model_name=m_name,
-                status="INSUFFICIENT_DATA",
-                backtest_folds=len(actuals),
-                reason=f"Fewer than {MIN_WALK_FORWARD_FOLDS} valid out-of-sample walk-forward folds evaluated ({len(actuals)}).",
-                features_used=available_features if m_name == "xgboost" else ["modal_price"],
-            )
-            continue
+            prior_targets.append((k + horizon, residuals[-1]))
 
         metrics = compute_forecast_metrics(
             actuals=actuals,
@@ -183,7 +256,7 @@ def walk_forward_backtest(
         results[m_name] = ModelBacktestResult(
             model_name=m_name,
             status="EVALUATED",
-            backtest_folds=len(actuals),
+            backtest_folds=len(common_keys),
             mae=metrics["mae"],
             rmse=metrics["rmse"],
             mape=metrics["mape"],
@@ -191,9 +264,11 @@ def walk_forward_backtest(
             bias=metrics["bias"],
             directional_accuracy=metrics["directional_accuracy"],
             interval_coverage=metrics["interval_coverage"],
+            mean_interval_width=metrics.get("mean_interval_width"),
+            winkler_score=metrics.get("winkler_score"),
             residuals=residuals,
             abs_residuals=[abs(r) for r in residuals],
-            features_used=available_features if m_name == "xgboost" else ["modal_price"],
+            features_used=_features_used_for(m_name),
         )
 
     # Compare against baseline (best of naive and seasonal_naive)
@@ -210,19 +285,17 @@ def walk_forward_backtest(
             "total_periods": n,
             "horizon": horizon,
             "frequency": bundle.frequency,
+            "common_evaluation_origins": len(common_keys),
+            "common_origin_dates": [info_by_k[k]["origin_date"].isoformat() for k in common_keys],
             "results": {k: v.__dict__ for k, v in results.items()},
         }
 
-    # Use widest baseline coverage first. Never reward skipped hard targets.
-    best_baseline = min(baseline_candidates, key=lambda r: (-r.backtest_folds, r.rmse))
+    best_baseline = min(baseline_candidates, key=lambda r: r.rmse if r.rmse is not None else float("inf"))
     base_rmse = best_baseline.rmse
     base_mae = best_baseline.mae
 
     for m_name, res in results.items():
         if res.status != "EVALUATED" or res.rmse is None or res.mae is None or base_rmse is None or base_mae is None:
-            continue
-        if fold_keys[m_name] != fold_keys[best_baseline.model_name]:
-            res.gate_notes = "Rejected: evaluation targets differ from baseline."
             continue
         if m_name in ("naive", "seasonal_naive"):
             res.passed_validation_gate = (res.rmse <= base_rmse * 1.001)
@@ -231,6 +304,33 @@ def walk_forward_backtest(
             # Complex model passes gate ONLY if it strictly beats the best baseline
             max_allowed_rmse = base_rmse * (1.0 - max(0.0, float(min_rmse_improvement)))
             passes = (res.rmse < max_allowed_rmse) and (res.mae <= base_mae)
+            constituent_note = ""
+            if m_name == "ensemble":
+                # M1 / repo M6.1 policy: an ensemble may pass only if it
+                # strictly beats *every* constituent on the same common
+                # window (RMSE strictly lower, MAE no worse), and all
+                # constituents must themselves have been evaluated.
+                constituent_names = ["log_ets", "sarima", "xgboost"]
+                evaluated_constituents = [
+                    results[c] for c in constituent_names
+                    if c in results and results[c].status == "EVALUATED"
+                    and results[c].rmse is not None and results[c].mae is not None
+                ]
+                if len(evaluated_constituents) < len(constituent_names):
+                    missing = [c for c in constituent_names if c not in {r.model_name for r in evaluated_constituents}]
+                    passes = False
+                    constituent_note = (
+                        f" Ensemble rejected: constituent(s) {', '.join(missing)} were not evaluated "
+                        f"on the common window, so ensemble-vs-constituent comparison is unavailable."
+                    )
+                elif not all(res.rmse < c.rmse and res.mae <= c.mae for c in evaluated_constituents):
+                    passes = False
+                    constituent_note = (
+                        " Ensemble rejected: it must strictly beat every constituent "
+                        "(RMSE < each constituent, MAE <= each constituent) on the common window; "
+                        + ", ".join(f"{c.model_name} RMSE={c.rmse:.2f} MAE={c.mae:.2f}" for c in evaluated_constituents)
+                        + f" vs ensemble RMSE={res.rmse:.2f} MAE={res.mae:.2f}."
+                    )
             res.passed_validation_gate = passes
             if passes:
                 res.gate_notes = (
@@ -241,6 +341,7 @@ def walk_forward_backtest(
                 res.gate_notes = (
                     f"Rejected by strict validation gate: did not beat {best_baseline.model_name} "
                     f"(model RMSE={res.rmse:.2f} vs threshold={max_allowed_rmse:.2f}, MAE={res.mae:.2f} vs {base_mae:.2f})."
+                    + constituent_note
                 )
 
     evaluated_passing = [r for r in results.values() if r.passed_validation_gate and r.rmse is not None]
@@ -256,6 +357,8 @@ def walk_forward_backtest(
         "baseline_mae": base_mae,
         "baseline_rmse": base_rmse,
         "selected_model": best_model.model_name,
+        "common_evaluation_origins": len(common_keys),
+        "common_origin_dates": [info_by_k[k]["origin_date"].isoformat() for k in common_keys],
         "results": {k: v.__dict__ for k, v in results.items()},
     }
 
