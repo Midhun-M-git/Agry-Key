@@ -110,6 +110,7 @@ def walk_forward_backtest(
 
     available_features = [c for c in FEATURE_COLUMNS_BASE + WEATHER_FEATURE_COLUMNS if c in feat_df.columns]
     results: Dict[str, ModelBacktestResult] = {}
+    fold_keys: Dict[str, List[int]] = {}
 
     for m_name in model_names:
         forecaster = MODEL_REGISTRY.get(m_name)
@@ -123,6 +124,7 @@ def walk_forward_backtest(
         uppers: List[Optional[float]] = []
         residuals: List[float] = []
         target_indices: List[int] = []
+        fold_keys[m_name] = target_indices
 
         for k in range(start_k, max_k + 1):
             origin_price = series_df["modal_price"].iloc[k]
@@ -211,12 +213,16 @@ def walk_forward_backtest(
             "results": {k: v.__dict__ for k, v in results.items()},
         }
 
-    best_baseline = min(baseline_candidates, key=lambda r: r.rmse if r.rmse is not None else float("inf"))
+    # Use widest baseline coverage first. Never reward skipped hard targets.
+    best_baseline = min(baseline_candidates, key=lambda r: (-r.backtest_folds, r.rmse))
     base_rmse = best_baseline.rmse
     base_mae = best_baseline.mae
 
     for m_name, res in results.items():
         if res.status != "EVALUATED" or res.rmse is None or res.mae is None or base_rmse is None or base_mae is None:
+            continue
+        if fold_keys[m_name] != fold_keys[best_baseline.model_name]:
+            res.gate_notes = "Rejected: evaluation targets differ from baseline."
             continue
         if m_name in ("naive", "seasonal_naive"):
             res.passed_validation_gate = (res.rmse <= base_rmse * 1.001)

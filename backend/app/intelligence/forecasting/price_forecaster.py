@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.intelligence.constants import DataQuality
 from app.intelligence.evaluation.backtesting import walk_forward_backtest
 from app.intelligence.forecasting.models import MODEL_REGISTRY
+from app.intelligence.processing.evidence import today_ist
 from app.intelligence.processing.feature_builder import (
     _advance_period,
     build_causal_features,
@@ -311,6 +312,13 @@ class MarketPriceForecasterService:
         origin_row = feat_df.iloc[-1]
         origin_date = origin_row["origin_date"]
         target_date = _advance_period(origin_date, frequency, horizon)
+        today = today_ist()
+        if origin_date > today or target_date <= today or _advance_period(origin_date, frequency, 2) <= today:
+            return self._unavailable_response(
+                commodity=bundle.commodity_name, district=bundle.district, market=bundle.market_name,
+                frequency=frequency, horizon=horizon,
+                reason="Forecast requires a recent observed origin and a future target.",
+            )
         train_feat_slice = feat_df[feat_df["target_date"] <= origin_date]
 
         expected_val = forecaster.fit_predict(
@@ -335,7 +343,7 @@ class MarketPriceForecasterService:
         if mv.training_parameters_json:
             try:
                 params = json.loads(mv.training_parameters_json)
-                residuals = [float(x) for x in params.get("residuals", [])]
+                residuals = [float(x) for x in params.get("residuals", []) if np.isfinite(float(x))]
             except Exception:
                 residuals = []
 
@@ -355,6 +363,12 @@ class MarketPriceForecasterService:
 
         expected_rounded = round(float(expected_val), 2)
         limitations = []
+        confidence = None
+        if lower_bound is not None and mv.interval_coverage is not None and 0 <= mv.interval_coverage <= 100:
+            confidence = round(mv.interval_coverage / 100, 4)
+            limitations.append("Confidence reflects historical walk-forward interval coverage only.")
+        elif lower_bound is not None:
+            limitations.append("Historical interval coverage is unavailable.")
         if bundle.missing_ratio > 0:
             limitations.append(f"Historical series has {bundle.missing_ratio * 100:.1f}% missing calendar periods.")
         if mv.backtest_folds < 6:
@@ -374,7 +388,7 @@ class MarketPriceForecasterService:
                 expected_price=expected_rounded,
                 lower_prediction_bound=lower_bound,
                 upper_prediction_bound=upper_bound,
-                confidence_level=0.80,
+                confidence_level=confidence if confidence is not None else 0.0,
                 data_quality=DataQuality.ESTIMATED.value,
                 status="AVAILABLE",
                 limitations_json=json.dumps(limitations) if limitations else None,
@@ -395,7 +409,7 @@ class MarketPriceForecasterService:
             "expected_price": expected_rounded,
             "lower_prediction_bound": lower_bound,
             "upper_prediction_bound": upper_bound,
-            "confidence_level": 0.80,
+            "confidence_level": confidence,
             "price_unit": bundle.price_unit,
             "model_name": mv.model_name,
             "model_version": mv.model_version,

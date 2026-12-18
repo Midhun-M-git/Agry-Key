@@ -19,6 +19,20 @@ from app.intelligence.decision.allocation_models import (
 from app.intelligence.decision.models import FeasibilityStatus
 
 
+def seasonal_rotation(items):
+    """Allow reuse only for short, single-cycle crops in one known calendar.
+
+    Without specific planting dates reserve the whole footprint for longer
+    crops and mixed calendars. Season aliases alone cannot prove succession.
+    """
+    calendars = ({"KHARIF", "RABI"}, {"VIRIPPU", "MUNDAKAN", "PUNCHA"})
+    labels = {s.strip().upper() for item in items for s in item.active_seasons}
+    return bool(items) and any(labels <= calendar for calendar in calendars) and all(
+        item.active_seasons and item.duration_days and 0 < item.duration_days <= 120
+        and item.cropping_intensity == 1 for item in items
+    )
+
+
 def _coerce_limit(
     limit: Optional[Union[float, ResourceLimitSpec]],
     *,
@@ -174,9 +188,9 @@ def validate_allocation_solution(
             if key:
                 season_totals[key] = season_totals.get(key, 0.0) + float(item.allocated_area_ha)
 
-    season_indexed = bool(crop_allocations) and all(bool(item.active_seasons) for item in crop_allocations)
-    if season_indexed and season_totals:
-        peak_footprint = max(season_totals.values())
+    season_indexed = seasonal_rotation(crop_allocations)
+    if season_totals:
+        peak_footprint = max(season_totals.values()) if season_indexed else recomputed_area
         recomputed_unused = farm_area_ha - peak_footprint
         for s_key, s_used in sorted(season_totals.items()):
             s_ok = s_used <= farm_area_ha + area_tol
@@ -329,13 +343,13 @@ def validate_allocation_solution(
     # 5. Crop eligibility verification (infeasible/insufficient always 0; conditional separated unless enabled
     #    or explicitly authorized via verified PER_CULTIVATED_HA portfolio blending constraints)
     budget_per_cult_ok = (
-        available_budget_inr is not None
-        and available_budget_inr.scope == "per_cultivated_ha"
+        budget_spec is not None
+        and budget_spec.scope == "per_cultivated_ha"
         and budget_ok
     )
     water_per_cult_ok = (
-        available_water_m3 is not None
-        and available_water_m3.scope == "per_cultivated_ha"
+        water_spec is not None
+        and water_spec.scope == "per_cultivated_ha"
         and w_ok
     )
     elig_ok = True

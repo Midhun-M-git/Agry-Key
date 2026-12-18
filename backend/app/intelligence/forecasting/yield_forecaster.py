@@ -339,7 +339,7 @@ class YieldForecaster:
             # 2-6. Fit encoders/imputers/scalers strictly on train_df inside pipeline, transform test_df, evaluate
             for m_name in model_preds:
                 preds = self._fit_predict_pipeline(m_name, train_df, test_df, active_num, active_cat)
-                if preds is not None and len(preds) == len(y_test):
+                if preds is not None and len(preds) == len(y_test) and np.isfinite(preds).all():
                     model_preds[m_name].extend(preds)
                     model_actuals[m_name].extend(y_test)
 
@@ -359,7 +359,7 @@ class YieldForecaster:
         passing: List[Tuple[str, float]] = []
         for m_name, preds in model_preds.items():
             acts = model_actuals[m_name]
-            if len(preds) < MIN_YIELD_BACKTEST_FOLDS:
+            if len(preds) < MIN_YIELD_BACKTEST_FOLDS or acts != base_actuals or len(preds) != len(base_actuals):
                 results[m_name] = YieldBacktestResult(
                     model_name=m_name,
                     status="INSUFFICIENT_DATA",
@@ -458,9 +458,14 @@ class YieldForecaster:
         active_num = [c for c in NUMERIC_YIELD_FEATURES if df[c].notna().any()]
         active_cat = list(CATEGORICAL_YIELD_FEATURES)
 
-        latest_row = df.iloc[[-1]].copy()
+        candidates = df
         if season:
-            latest_row["season"] = season.upper()
+            candidates = df[df["season"].str.strip().str.upper() == season.strip().upper()]
+        candidates = candidates[candidates["year_num"] == date.today().year - 1]
+        if candidates.empty:
+            return {"status": "UNAVAILABLE", "reason": "No yield history for the requested season.",
+                    "predicted_yield_t_ha": None, "prediction_interval": None}
+        latest_row = candidates.sort_values("year_num").iloc[[-1]].copy()
         if area_ha is not None and area_ha > 0:
             latest_row["cultivated_area_ha"] = float(area_ha)
         latest_row["year_num"] = int(latest_row["year_num"].iloc[0]) + 1

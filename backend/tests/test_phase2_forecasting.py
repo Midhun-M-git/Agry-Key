@@ -139,7 +139,7 @@ def test_missing_periods_preserved_as_nan_and_insufficient_history_unavailable()
         db.close()
 
 
-def test_walk_forward_backtest_compares_baselines_ets_sarima_xgboost_and_versions():
+def test_walk_forward_backtest_compares_baselines_ets_sarima_xgboost_and_versions(monkeypatch):
     """
     Runs chronological walk-forward validation across naive, seasonal_naive, moving_average,
     ets, sarima, and xgboost; verifies version storage, non-auto-promotion, and explicit promotion.
@@ -151,6 +151,7 @@ def test_walk_forward_backtest_compares_baselines_ets_sarima_xgboost_and_version
     db = SessionLocal()
     try:
         _seed_test_monthly_series(db, crop, "Palakkad", mandi, months=32, base_price=2800.0)
+        monkeypatch.setattr("app.intelligence.forecasting.price_forecaster.today_ist", lambda: date(2026, 8, 31))
 
         eval_res = price_forecaster_service.evaluate_and_register_models(
             db=db,

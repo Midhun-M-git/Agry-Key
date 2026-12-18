@@ -319,17 +319,22 @@ async def auto_recommend_crops_endpoint(
         "active_plot_crop_sowed": selected.crop_sowed,
         "active_plot_current_crop": selected.current_crop,
     } if selected else {}
+    different_region = any(
+        supplied and supplied.strip().casefold() != (saved or "").strip().casefold()
+        for supplied, saved in ((request.state, profile.state), (request.district, profile.district))
+    )
+    use_saved_location = not selected and not different_region
     loc_ctx = resolve_location_agricultural_context(
         db,
-        latitude=request.latitude if request.latitude is not None else profile.latitude,
-        longitude=request.longitude if request.longitude is not None else profile.longitude,
+        latitude=request.latitude if request.latitude is not None or not use_saved_location else profile.latitude,
+        longitude=request.longitude if request.longitude is not None or not use_saved_location else profile.longitude,
         state=request.state or profile.state,
         district=request.district or profile.district,
-        sub_district=request.sub_district if selected else request.sub_district or profile.sub_district,
-        village=request.village if selected else request.village or profile.village,
+        sub_district=request.sub_district or (profile.sub_district if use_saved_location else None),
+        village=request.village or (profile.village if use_saved_location else None),
         geo_type=request.geo_type,
         location_source=request.location_source,
-        farmer_profile=profile,
+        farmer_profile=profile if not different_region or selected else None,
         allow_remote_soil=request.allow_remote_soil,
     )
     resolved_loc = loc_ctx["location"]
@@ -383,6 +388,7 @@ async def auto_recommend_crops_endpoint(
         resolved_loc.get("latitude"), resolved_loc.get("longitude"), eff_state, eff_district,
         loc_ctx["fuel"] if loc_ctx["fuel"].get("official") else None,
         current_market=loc_ctx["market"].get("current_agmarknet", ()),
+        season=request.season,
     )
     evidence["district_yield_history"] = district_yield_history(db, eff_state, eff_district)
     evidence["district_cropping_intensity"] = district_intensity(eff_state, eff_district)
@@ -558,7 +564,7 @@ async def auto_recommend_crops_endpoint(
         geo_match_method=resolved_loc.get("geo_match_method"),
         farm_area=eff_area,
         area_unit=eff_unit,
-        season=telemetry["season"],
+        season=(request.season or "").strip().upper() or telemetry["season"],
         soil_info=soil_input,
         climate=ClimatePlanInput(current_weather=climate_input),
         water=WaterPlanInput(irrigation_available=request.irrigation_available),
@@ -588,7 +594,7 @@ async def auto_recommend_crops_endpoint(
             profile=SimpleNamespace(
                 id=profile.id, plots=plots, state=eff_state, district=eff_district,
                 sub_district=resolved_loc.get("sub_district"),
-            ) if selected else profile,
+            ),
             db=db,
         )
         plan_resp = decision_orchestration_service.plan_farm_decisions(

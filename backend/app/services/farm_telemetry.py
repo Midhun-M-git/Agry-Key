@@ -112,10 +112,11 @@ def _valid(value, low, high):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and low <= value <= high
 
 
-def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, state, day):
+def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, state, day, requested_season=None):
     """Keep agronomic screening separate from spot-market and transport freshness checks."""
     soil, weather, nasa, fuel = soil or {}, weather or {}, nasa or {}, fuel or {}
     season = "KHARIF" if 6 <= day.month <= 9 else "ZAID" if 3 <= day.month <= 5 else "RABI"
+    season = (requested_season or "").strip().upper() or season
     checks = {
         "soil_ph": _valid(soil.get("ph_level"), 0, 14),
         "clay": _valid(soil.get("clay_percent"), 0, 100),
@@ -150,7 +151,7 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
             "KHARIF": {"KHARIF", "VIRIPPU"},
             "RABI": {"RABI", "MUNDAKAN", "PUNCHA"},
             "ZAID": {"ZAID", "SUMMER", "PUNCHA"},
-        }[season]
+        }.get(season, {season})
         window = next(
             (
                 candidate
@@ -158,7 +159,7 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
                 if state_name and state_name in candidate.region.casefold()
                 and (
                     (
-                        candidate.season_name in compatible
+                        (season in {"ALL_SEASON", "ANNUAL", "ALL"} or candidate.season_name in compatible)
                         and day.month in (candidate.planting_months or ())
                     )
                     or (
@@ -224,11 +225,11 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
     }
 
 
-async def collect_telemetry(latitude, longitude, state, district, official_fuel=None, current_market=()):
+async def collect_telemetry(latitude, longitude, state, district, official_fuel=None, current_market=(), season=None):
     day = today_ist()
     if latitude is None or longitude is None or not state or not district or settings.ENVIRONMENT in ("test", "testing"):
         return build_energy_coupled_knowledge_base(soil=None, weather=None, nasa=None, fuel=official_fuel,
-                                                   market=list(current_market), state=state or "", day=day)
+                                                   market=list(current_market), state=state or "", day=day, requested_season=season)
     point = (round(latitude, 4), round(longitude, 4))
     region = (state, district, day)
     results = await asyncio.gather(
@@ -242,4 +243,4 @@ async def collect_telemetry(latitude, longitude, state, district, official_fuel=
     soil, weather, nasa, fuel, market = [None if isinstance(v, BaseException) else v for v in results]
     return build_energy_coupled_knowledge_base(soil=soil, weather=weather, nasa=nasa,
                                                fuel=official_fuel or fuel, market=sorted(set(market or ()) | set(current_market)),
-                                               state=state, day=day)
+                                               state=state, day=day, requested_season=season)

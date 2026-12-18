@@ -124,7 +124,7 @@ def test_auto_recommend_request_forwards_not_applicable_farmer_cost_to_plan(monk
         id=7,
         plots=[],
         state="Kerala",
-        district="Palakkad",
+        district="Thrissur",
         sub_district=None,
         village=None,
         latitude=10.60,
@@ -133,6 +133,7 @@ def test_auto_recommend_request_forwards_not_applicable_farmer_cost_to_plan(monk
     request = AutoDecisionRequest(
         state="Kerala",
         district="Palakkad",
+        season="PUNCHA",
         farm_area=1.0,
         area_unit="acres",
         farmer_costs_by_crop={
@@ -187,9 +188,13 @@ def test_auto_recommend_request_forwards_not_applicable_farmer_cost_to_plan(monk
     captured = {}
 
     async def fake_collect_telemetry(*args, **kwargs):
+        assert kwargs["season"] == "PUNCHA"
+        assert args[3] == "Palakkad"
         return telemetry
 
     def fake_plan_farm_decisions(plan_request, **kwargs):
+        assert plan_request.season == "PUNCHA"
+        assert plan_request.district == "Palakkad"
         captured["costs"] = plan_request.farmer_costs_by_crop
         captured["allow_validated_forecast"] = plan_request.preferences.allow_validated_forecast
         return SimpleNamespace(ranking=SimpleNamespace(
@@ -201,7 +206,11 @@ def test_auto_recommend_request_forwards_not_applicable_farmer_cost_to_plan(monk
     monkeypatch.setattr(decision_router, "district_yield_history", lambda *args, **kwargs: {})
     monkeypatch.setattr(decision_router, "district_intensity", lambda *args, **kwargs: None)
     monkeypatch.setattr(decision_router, "crop_outlook", lambda *args, **kwargs: {})
-    monkeypatch.setattr(decision_router, "apply_authoritative_farm_profile", lambda plan_request, **kwargs: (plan_request, [], {}))
+    def apply_profile(plan_request, **kwargs):
+        assert kwargs["profile"].district == "Palakkad"
+        return plan_request, [], {}
+
+    monkeypatch.setattr(decision_router, "apply_authoritative_farm_profile", apply_profile)
     monkeypatch.setattr(decision_orchestration_service, "plan_farm_decisions", fake_plan_farm_decisions)
     monkeypatch.setattr(decision_router, "_crop_advice_disclosures", lambda *args, **kwargs: [])
 

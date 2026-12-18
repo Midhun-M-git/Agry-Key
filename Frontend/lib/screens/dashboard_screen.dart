@@ -1521,7 +1521,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final crop = _activeHomeCrop;
     if (knowledgeBase != null && plot != null && crop != null) {
       final recommendations = knowledgeBase.allCrops
-          .where((item) => item.cropId != crop.cropId)
+          .where((item) =>
+              !sameCrop(crop.cropId, item.cropId, item.cropNameEn) &&
+              !sameCrop(_planted, item.cropId, item.cropNameEn))
           .take(3)
           .toList();
       return Column(

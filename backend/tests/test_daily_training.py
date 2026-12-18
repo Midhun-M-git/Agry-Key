@@ -25,6 +25,30 @@ def database():
     engine.dispose()
 
 
+def test_historical_weather_excludes_forecasts_duplicates_and_other_regions(database, monkeypatch):
+    from datetime import timedelta
+    from app.services.agricultural_data_service import agricultural_data_service
+
+    today = date(2026, 10, 1)
+    monkeypatch.setattr("app.services.agricultural_data_service.today_ist", lambda: today)
+    for offset, kind, state, rain in [
+        (1, "HISTORICAL_DAILY", "Kerala", 1),
+        *[(i, "HISTORICAL_DAILY", "Kerala", 2) for i in range(1, 31)],
+        (-1, "HISTORICAL_DAILY", "Kerala", 100),
+        (2, "FORECAST_DAILY", "Kerala", 100),
+        (3, "HISTORICAL_DAILY", "Tamil Nadu", 100),
+    ]:
+        database.add(WeatherObservation(
+            district="Palakkad", state=state, observation_date=today - timedelta(days=offset),
+            dedupe_key=f"{offset}-{kind}-{state}-{rain}",
+            observation_type=kind, latitude=10.7, longitude=76.6, rainfall_mm=rain, temp_mean_c=rain,
+        ))
+    database.commit()
+    ctx = agricultural_data_service.resolve_environmental_context(db=database, use_regional_soil_estimate=False)
+    assert ctx["rainfall_mm"] == 60
+    assert ctx["temperature_c"] == 2
+
+
 def quote(month, day=1, unit="quintal", source="AGMARKNET Historical Export"):
     return MarketPriceTrend(
         state="Kerala", district="Thrissur", mandi_name="Market", sector="CROP",
@@ -203,7 +227,8 @@ def test_cli_exit_codes_for_readiness_learn_daily_and_publish(database, monkeypa
     assert pub_out["status"] == "PROMOTED"
 
 
-def test_review_ids_and_validated_selection_prioritize_lowest_rmse(database):
+def test_review_ids_and_validated_selection_prioritize_lowest_rmse(database, monkeypatch):
+    monkeypatch.setattr("app.intelligence.forecasting.price_forecaster.today_ist", lambda: date(2023, 12, 31))
     from app.intelligence.forecasting.price_forecaster import price_forecaster_service
 
     # Seasonal + upward trend over 36 months so seasonal/ML models differ in RMSE from naive
@@ -253,6 +278,12 @@ def test_review_ids_and_validated_selection_prioritize_lowest_rmse(database):
     )
     assert fc["status"] == "available"
     assert fc["model_version"] == best_model.model_version
+    monkeypatch.setattr("app.intelligence.forecasting.price_forecaster.today_ist", lambda: date(2025, 2, 1))
+    stale = price_forecaster_service.forecast_harvest_price(
+        database, commodity="Banana", district="Palakkad", frequency="monthly",
+        horizon=1, allow_validated_candidate=True, persist_history=False,
+    )
+    assert stale["status"] == "unavailable"
 
 
 def test_combined_agmarknet_csv_skips_season_reports_and_normalizes_keralam_aliases(database, tmp_path, monkeypatch):
