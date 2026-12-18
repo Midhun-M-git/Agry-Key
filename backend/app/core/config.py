@@ -143,6 +143,7 @@ class Settings(BaseSettings):
         return v
 
     WEATHER_API_KEY: str = Field(default="sample_weather_key")
+    GEMINI_CHAT_MODEL: str = "gemini-3.1-flash-lite"
     GEMINI_AUDIO_MODEL: str = "gemini-2.5-flash"
     GEMINI_API_KEY: str = Field(default="sample_gemini_key")
     DATA_GOV_IN_API_KEY: str = Field(default="")

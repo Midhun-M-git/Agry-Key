@@ -17,8 +17,8 @@ class LLMClient:
     UNAVAILABLE_RESPONSE = "Advisory unavailable: AI analysis could not be generated."
     FALLBACK_RESPONSE = UNAVAILABLE_RESPONSE
 
-    def __init__(self, model_id: str = "gemini-1.5-flash", max_retries: int = 3):
-        self.model_id = model_id
+    def __init__(self, model_id: str = "", max_retries: int = 3):
+        self.model_id = model_id or settings.GEMINI_CHAT_MODEL
         self.max_retries = max(1, max_retries)
         self.api_key = settings.GEMINI_API_KEY.strip()
         self.model = None
@@ -155,6 +155,7 @@ class LLMClient:
                 try:
                     response = self.model.generate_content(
                         contents,
+                        request_options={"timeout": 7},
                         generation_config={
                             "max_output_tokens": 800,
                             "temperature": 0.3,
@@ -167,7 +168,7 @@ class LLMClient:
                 except Exception as exc:
                     print(
                         f"[LLM-Client] Gemini request failed "
-                        f"(attempt {attempt + 1}/{self.max_retries}): {exc}"
+                        f"(attempt {attempt + 1}/{self.max_retries}): {type(exc).__name__}"
                     )
                     if attempt < self.max_retries - 1:
                         time.sleep(2**attempt)

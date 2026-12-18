@@ -144,7 +144,7 @@ jobs:
       - name: Build debug validation APK for pull requests
         if: github.event_name == 'pull_request'
         working-directory: Frontend
-        run: flutter build apk --debug --flavor github --dart-define=DISTRIBUTION=github
+        run: bash scripts/retry-android-build.sh flutter build apk --debug --flavor github --dart-define=DISTRIBUTION=github
 
       - name: Decode Android Release Keystore
         if: github.event_name != 'pull_request'
@@ -170,7 +170,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           echo "Building explicit Play release variant (APK + AAB)..."
-          flutter build apk --release --flavor play --android-skip-build-dependency-validation --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=DISTRIBUTION=play
+          bash scripts/retry-android-build.sh flutter build apk --release --flavor play --android-skip-build-dependency-validation --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=DISTRIBUTION=play
 
           PLAY_APK="build/app/outputs/flutter-apk/app-play-release.apk"
           if [ ! -s "$PLAY_APK" ]; then
@@ -179,7 +179,7 @@ jobs:
           fi
           echo "Play release APK successfully generated: $(ls -lh "$PLAY_APK")"
 
-          flutter build appbundle --release --flavor play --android-skip-build-dependency-validation --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=DISTRIBUTION=play
+          bash scripts/retry-android-build.sh flutter build appbundle --release --flavor play --android-skip-build-dependency-validation --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=DISTRIBUTION=play
 
           PLAY_AAB="build/app/outputs/bundle/playRelease/app-play-release.aab"
           if [ ! -s "$PLAY_AAB" ]; then
@@ -241,7 +241,7 @@ jobs:
           APP_VER="v2.0.0-beta.${{ github.run_number }}"
           BUILD_NAME="2.0.0-beta.${{ github.run_number }}"
           echo "Building APK pointing to backend: $BACKEND_URL with version $APP_VER (Flavor: github)"
-          flutter build apk --release --flavor github --android-skip-build-dependency-validation --build-name="$BUILD_NAME" --build-number="${{ github.run_number }}" --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=APP_VERSION="$APP_VER" --dart-define=DISTRIBUTION=github
+          bash scripts/retry-android-build.sh flutter build apk --release --flavor github --android-skip-build-dependency-validation --build-name="$BUILD_NAME" --build-number="${{ github.run_number }}" --dart-define=BACKEND_URL="$BACKEND_URL" --dart-define=APP_VERSION="$APP_VER" --dart-define=DISTRIBUTION=github
 
       - name: Verify APK Generated
         if: github.event_name != 'pull_request'

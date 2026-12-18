@@ -9,6 +9,59 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('casual greetings and a request for simpler language stay local', () {
+    final chat = FarmConversation(const CropBrief(
+        name: 'Banana',
+        ml: false,
+        leading: true,
+        cost: 74374,
+        earnings: 109110));
+    expect(chat.answer('Hey!'), contains('Banana'));
+    expect(chat.answer('what do you mean?'), contains('₹1,09,110'));
+    expect(chat.answer('thanks'), contains('welcome'));
+  });
+
+  test('reject placeholders, echoes and broken chat output', () {
+    for (final value in [
+      null,
+      '',
+      'None',
+      'NULL.',
+      'N/A',
+      'undefined',
+      '???',
+      '<html>',
+      {},
+      'my question?'
+    ]) {
+      expect(usableChatReply(value, 'my question'), isFalse);
+    }
+    expect(usableChatReply('ഏത് വിളയാണ്?', 'hello'), isTrue);
+  });
+
+  testWidgets('empty provider output prompts a useful follow-up',
+      (tester) async {
+    const brief = CropBrief(
+        name: 'Banana',
+        ml: false,
+        leading: true,
+        cost: 74374,
+        earnings: 109110);
+    final muted = TTSService.isMuted;
+    TTSService.isMuted = true;
+    addTearDown(() => TTSService.isMuted = muted);
+    final client =
+        MockClient((_) async => http.Response('{"answer":null}', 200));
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            home: AIAssistantScreen(client: client, brief: brief))));
+    await tester.enterText(find.byType(TextField), 'Can we talk about that?');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('For Banana, do you mean'), findsOneWidget);
+    expect(find.text('null'), findsNothing);
+  });
+
   testWidgets(
       'farm chat answers cost from the card and keeps context for follow-ups',
       (tester) async {

@@ -73,3 +73,18 @@ def test_farm_conversation_only_accepts_known_intents(monkeypatch):
     assert not response.answer
     assert advisory._farm_reply("transport 5000").farm_intent is None
     assert advisory._farm_reply("reset").farm_intent is None
+
+
+@pytest.mark.parametrize("answer", [None, "null", "", "NONE.", "???", "hi", "undefined", "{}", "<html>"])
+def test_unusable_chat_replies_prompt_for_context(monkeypatch, answer):
+    monkeypatch.setattr(advisory.llm_client, "generate_response", lambda **kwargs: answer)
+    request = advisory.ChatRequest(question="Hi", language="ml", farm_conversation=True)
+    result = asyncio.run(advisory.chat_with_ai(request))
+    assert result.farm_intent == "clarify"
+    assert "കൃഷി" in result.answer
+
+
+def test_model_currency_is_not_a_plot_calculation():
+    response = advisory._farm_reply("Guaranteed profit of ₹100000")
+    assert response.farm_intent == "clarify"
+    assert "100000" not in response.answer

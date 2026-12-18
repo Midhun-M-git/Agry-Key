@@ -207,6 +207,25 @@ class FarmConversation {
             'ചെലവിന് ${_money(_total)} മാറ്റിവെച്ചാൽ ബജറ്റിൽ $amount ബാക്കിയുണ്ട്. മറ്റ് ചെലവുകളും ഓർക്കണം.');
   }
 
+  String clarify({bool offline = false}) {
+    final prefix =
+        offline ? _t('I couldn’t reach the adviser. ', 'സേവനം ലഭ്യമല്ല. ') : '';
+    if (_waiting == _Input.budget) {
+      return prefix +
+          _t('How much can you spend on ${brief.name}? Say the total in rupees.',
+              '${brief.name} കൃഷിക്ക് ആകെ എത്ര രൂപ മാറ്റിവയ്ക്കാം?');
+    }
+    if (_waiting == _Input.extras) {
+      return prefix +
+          _t('What extra amount should I include? Say the total in rupees.',
+              'അധികമായി എത്ര രൂപ കൂടി ചേർക്കണം?');
+    }
+    _clarifying = true;
+    return prefix +
+        _t('For ${brief.name}, do you mean the money to start, the selling price, or what you’ll take home?',
+            '${brief.name} കൃഷി തുടങ്ങാനുള്ള പണമാണോ, വിൽക്കുന്ന വിലയാണോ, ഒടുവിൽ കിട്ടുന്ന തുകയാണോ ചോദിച്ചത്?');
+  }
+
   String? respondTo(FarmIntent intent) {
     final s = brief.scenario;
     if (s == null) return null;
@@ -242,9 +261,46 @@ class FarmConversation {
   }
 
   String? answer(String question) {
+    final raw = question.toLowerCase().trim();
+    final casual = raw.replaceFirst(RegExp(r'[.!?]+$'), '');
+    if (const {
+      'hey',
+      'hi',
+      'hello',
+      'hey there',
+      'ഹായ്',
+      'നമസ്കാരം',
+      'ഹലോ',
+      'hai'
+    }.contains(casual)) {
+      return _t(
+          'Hi! We can check what ${brief.name} could leave you after costs.',
+          'നമസ്കാരം! ${brief.name} കൃഷിയിൽ ചെലവ് കഴിഞ്ഞ് എത്ര കിട്ടുമെന്ന് നോക്കാം.');
+    }
+    if (const {'thanks', 'thank you', 'thanks a lot', 'നന്ദി', 'ശരി നന്ദി'}
+        .contains(casual)) {
+      return _t(
+          'You’re welcome. If the selling price changes, we can check the figures again.',
+          'സന്തോഷം. വില മാറിയാൽ നമുക്ക് വീണ്ടും കണക്ക് നോക്കാം.');
+    }
+    if (const {
+      'what do you mean',
+      'i didn’t understand',
+      "i didn't understand",
+      'മനസ്സിലായില്ല',
+      'മനസിലായില്ല',
+      'എങ്ങനെ'
+    }.contains(casual)) {
+      final sales = brief.scenario == null
+          ? brief.cost + brief.earnings
+          : ((_price ?? brief.scenario!.quote.price) * brief.scenario!.saleKg)
+              .round();
+      return _t(
+          'Start with ${_money(sales)} in estimated sales. Subtract ${_money(_total)} in costs. That leaves ${_money(sales - _total)}. ${brief.caution}',
+          'വിൽപ്പനയിൽ ഏകദേശം ${_money(sales)} കിട്ടാം. അതിൽ നിന്ന് ${_money(_total)} ചെലവ് കുറച്ചാൽ ${_money(sales - _total)}. ${brief.caution}');
+    }
     final s = brief.scenario;
     if (s == null) return brief.reply(question);
-    final raw = question.toLowerCase().trim();
     final q = raw.replaceAll(RegExp(r'(?<=[0-9]),(?=[0-9])'), '');
     bool has(List<String> words) => words.any(q.contains);
     final yes = const {
@@ -262,12 +318,34 @@ class FarmConversation {
     final clarifying = _clarifying;
     _clarifying = false;
     if (clarifying && !RegExp(r'[0-9]').hasMatch(q)) {
+      if (has([
+        'take home',
+        'left over',
+        'third',
+        'profit',
+        'last one',
+        'കിട്ടുന്ന',
+        'ഒടുവിൽ',
+        'ലാഭ',
+        'മൂന്നാമ'
+      ])) {
+        return respondTo(FarmIntent.livelihood);
+      }
+      if (has(['selling price', 'വിൽക്കുന്ന വില'])) return brief.reply('price');
       if (has(
           ['price', 'market', 'selling', 'second', 'വില', 'രണ്ടാമ', 'vila'])) {
         return respondTo(FarmIntent.downside);
       }
-      if (has(
-          ['start', 'money', 'first', 'cash', 'പണം', 'കാശ്', 'ആദ്യ', 'paisa'])) {
+      if (has([
+        'start',
+        'money',
+        'first',
+        'cash',
+        'പണം',
+        'കാശ്',
+        'ആദ്യ',
+        'paisa'
+      ])) {
         return respondTo(FarmIntent.cash);
       }
     }
