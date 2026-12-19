@@ -145,7 +145,14 @@ class Settings(BaseSettings):
     WEATHER_API_KEY: str = Field(default="sample_weather_key")
     GEMINI_CHAT_MODEL: str = "gemini-3.1-flash-lite"
     GEMINI_AUDIO_MODEL: str = "gemini-2.5-flash"
-    GEMINI_API_KEY: str = Field(default="sample_gemini_key")
+    GEMINI_LIVE_VOICE_ENABLED: bool = Field(default=False)
+    GEMINI_LIVE_MODEL: str = Field(default="gemini-2.5-flash-native-audio")
+    GEMINI_LIVE_SESSION_TTL_SECONDS: int = Field(default=300, ge=60, le=900)
+    GEMINI_LIVE_NEW_SESSION_WINDOW_SECONDS: int = Field(default=60, ge=15, le=120)
+    GEMINI_LIVE_MAX_CONCURRENT_PER_USER: int = Field(default=1, ge=1, le=3)
+    GEMINI_LIVE_TOKEN_RATE_LIMIT_PER_WINDOW: int = Field(default=6, ge=1, le=60)
+    GEMINI_LIVE_TOKEN_RATE_WINDOW_SECONDS: int = Field(default=600, ge=60, le=3600)
+    GEMINI_API_KEY: str = Field(default="sample_gemini_key", repr=False)
     DATA_GOV_IN_API_KEY: str = Field(default="")
     DATA_GOV_IN_RESOURCE_ID: str = Field(default="9ef84268-d588-465a-a308-a864a43d0070")
     DATA_GOV_IN_BASE_URL: str = Field(default="https://api.data.gov.in/resource")

@@ -2,11 +2,14 @@
 import base64
 import binascii
 import httpx
+from typing import Any, Dict
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import settings
+from app.models.user import User
 from app.routers.auth import get_current_user
+from app.services.gemini_live_service import LiveVoiceError, gemini_live_service
 
 router = APIRouter(prefix="/voice", tags=["Speech"], dependencies=[Depends(get_current_user)])
 
@@ -49,3 +52,66 @@ async def transcribe(clip: Clip):
             return {"transcript": transcript}
     except (httpx.HTTPError, ValueError, KeyError, IndexError, AttributeError, TypeError):
         raise HTTPException(503, "Could not hear that. Please try again.")
+
+
+class LiveSessionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    locale: str = Field(default="en-IN", pattern="^[a-zA-Z]{2}([_-][a-zA-Z]{2})?$")
+
+
+class LiveToolExecuteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(min_length=8, max_length=128)
+    tool_name: str = Field(min_length=1, max_length=64)
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/live/status")
+def live_voice_status():
+    """Return Gemini Live availability and audio requirements without exposing secrets."""
+    return gemini_live_service.get_status()
+
+
+@router.post("/live/session")
+async def create_live_voice_session(
+    req: LiveSessionCreateRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Provision a short-lived, single-use ephemeral token for Gemini Live WebSocket."""
+    try:
+        return await gemini_live_service.create_session(
+            user_id=current_user.id,
+            locale=req.locale,
+        )
+    except LiveVoiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@router.post("/live/tool")
+def execute_live_voice_tool(
+    req: LiveToolExecuteRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """Execute an allowlisted, read-only agricultural tool call using a short-lived DB session."""
+    try:
+        return gemini_live_service.execute_allowlisted_tool(
+            session_id=req.session_id,
+            user_id=current_user.id,
+            tool_name=req.tool_name,
+            arguments=req.arguments,
+        )
+    except LiveVoiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@router.delete("/live/session/{session_id}")
+def close_live_voice_session(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Close and remove an owned live voice session."""
+    try:
+        closed = gemini_live_service.close_session(session_id, current_user.id)
+        return {"closed": closed}
+    except LiveVoiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
