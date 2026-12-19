@@ -62,10 +62,7 @@ def prepare(payload, version):
     return records
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply", action="store_true")
-    args = parser.parse_args()
+def fetch_records():
     with httpx.Client(timeout=45) as client:
         page = client.get(CATALOG).raise_for_status().text
         meta = json.loads(html.unescape(re.search(r'data-page="([^"]+)"', page)[1]))["props"]
@@ -76,6 +73,14 @@ def main():
         records = prepare(client.get(EXPORT).raise_for_status().content, version)
     if not records:
         raise ValueError("No usable EARAS records")
+    return records
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    records = fetch_records()
     if args.apply:
         with SessionLocal() as db:
             run = production_ingestor.ingest_records(db, records, job_name="kerala_des_earas")

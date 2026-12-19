@@ -1,4 +1,5 @@
 import 'package:agrikey/utils/crop_planning.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:agrikey/widgets/crop_options.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,63 @@ void main() {
               body: SingleChildScrollView(
                   child:
                       CropOptions(status: status, current: 'Paddy', ml: ml)))));
+
+  testWidgets(
+      'a priced option opens before calendar-only crops and checks a buyer offer',
+      (tester) async {
+    final day = DateTime.now()
+        .toUtc()
+        .add(const Duration(hours: 5, minutes: 30))
+        .toIso8601String()
+        .split('T')
+        .first;
+    SharedPreferences.setMockInitialValues({
+      'kerala_market_v1_Palakkad':
+          '[{"crop":"Banana","state":"Kerala","district":"Palakkad","mandi":"A","official_source":"AGMARKNET","validation_status":"VALID","observation_date":"$day","unit":"kg","modal_price":50}]'
+    });
+    await show(tester, const {
+      'plot_state': 'Kerala',
+      'plot_district': 'Palakkad',
+      'plot_soil': 'LOAM',
+      'district_yield_history': {
+        'Banana': {
+          'unit': 't/ha',
+          'region': 'Palakkad',
+          'source': 'Kerala DES EARAS',
+          'value': 11.565,
+          'applicable_season': '2023-24',
+          'missing_status': 'AVAILABLE'
+        }
+      },
+      'telemetry': {
+        'seasonal_candidates': ['groundnut', 'banana'],
+        'area_acres': 0.88,
+        'open_meteo': {'temperature_c': 33},
+        'seasonal_details': {
+          'banana': {'crop_name': 'Banana'}
+        }
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Planning estimate only'), findsOneWidget);
+    expect(find.text('Top choice for this plot'), findsNothing);
+    expect(find.textContaining('Before planting Banana'), findsOneWidget);
+    final offer = find.text('Check a buyer’s offer');
+    await tester.ensureVisible(offer);
+    await tester.tap(offer);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '20');
+    await tester.enterText(find.byType(TextField).last, '5000');
+    await tester.pump();
+    expect(find.textContaining('Possible loss'), findsOneWidget);
+    expect(find.textContaining('₹21.42/kg'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '30');
+    await tester.pump();
+    expect(find.textContaining('Amount left'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '-10');
+    await tester.pump();
+    expect(find.textContaining('non-negative'), findsOneWidget);
+  });
 
   testWidgets('seasonal reasons exclude planted crop and withhold profit',
       (tester) async {

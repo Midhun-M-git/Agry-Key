@@ -470,7 +470,7 @@ class FinancialDecisionService:
         else:
             expected_price = round(mean(float(r.modal_price) for r in same_date_rows), 2)
             distinct_markets = sorted({r.mandi_name for r in same_date_rows})
-            chosen_market = distinct_markets[0] if len(distinct_markets) == 1 else f"{len(distinct_markets)} Palakkad mandis ({', '.join(distinct_markets[:2])})"
+            chosen_market = distinct_markets[0] if len(distinct_markets) == 1 else f"{len(distinct_markets)} {district} mandis ({', '.join(distinct_markets[:2])})"
 
         distinct_dates = sorted({r.observation_date for r in unit_rows if r.observation_date is not None})
         hist_avg = round(mean(float(r.modal_price) for r in unit_rows), 2) if len(unit_rows) >= 2 else None
@@ -853,7 +853,9 @@ class FinancialDecisionService:
 
         # Avoid double-counting transport between cultivation cost and additional selling expenses
         cost_breakdown_by_cat = {x["category"]: x for x in cost_res["expense_breakdown"]}
-        transport_in_cultivation = cost_breakdown_by_cat["transportation"]["status"] != "MISSING"
+        transport = cost_breakdown_by_cat["transportation"]
+        exempt = transport["status"] == "NOT_APPLICABLE"
+        transport_in_cultivation = not exempt and transport["status"] != "MISSING" and transport.get("total_cost_inr") is not None
         additional_selling_dec = Decimal(str(additional_selling_cost_inr))
         selling_exp_dec = additional_selling_dec
         selling_exp_notes: List[str] = []
@@ -873,7 +875,7 @@ class FinancialDecisionService:
             or the quantity is non-positive. Scenario profits call this per
             scenario so freight scales with each scenario's marketable output.
             """
-            if transport_in_cultivation or mandi_distance_km is None or marketable_tonnes <= 0:
+            if exempt or transport_in_cultivation or mandi_distance_km is None or marketable_tonnes <= 0:
                 return Decimal("0.00"), "none"
             if (
                 fuel_row is not None
@@ -899,7 +901,9 @@ class FinancialDecisionService:
                     )
             return Decimal("0"), "unavailable"
 
-        if transport_in_cultivation:
+        if exempt:
+            assumptions.append("Transportation marked not applicable. No additional freight was charged.")
+        elif transport_in_cultivation:
             assumptions.append(
                 f"Transportation (₹{cost_breakdown_by_cat['transportation']['total_cost_inr']:,.2f}) is already included "
                 "inside cultivation expenses and excluded from additional selling expenses to avoid double-counting."

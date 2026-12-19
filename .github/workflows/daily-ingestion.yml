@@ -13,6 +13,8 @@ on:
           - backfill
           - learn
           - readiness
+          - yields
+          - evaluate
       districts:
         description: "Comma-separated priority districts"
         required: false
@@ -71,8 +73,13 @@ jobs:
           OPENBLAS_NUM_THREADS: "1"
           DATA_GOV_IN_API_KEY: ${{ secrets.DATA_GOV_IN_API_KEY }}
           DATA_GOV_IN_TIMEOUT_SECONDS: "45.0"
+          FETCH_KERALA_EARAS: "true"
         run: |
           : "${DATABASE_URL:?Set DATABASE_URL to the persistent application database}"
+          if [ "$INGEST_MODE" = yields ]; then
+            python -m scripts.import_earas --apply
+            exit 0
+          fi
           if [ "$INGEST_MODE" = learn ]; then
             : "${DATA_GOV_IN_API_KEY:?Set DATA_GOV_IN_API_KEY for market ingestion}"
           fi

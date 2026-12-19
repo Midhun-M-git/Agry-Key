@@ -30,7 +30,7 @@ def cycle_failed(summary):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Agry-Key M6.7 Agricultural Knowledge Base Ingestion Worker")
-    parser.add_argument("--mode", choices=["daily", "backfill", "learn", "readiness", "publish"], default="daily")
+    parser.add_argument("--mode", choices=["daily", "backfill", "learn", "evaluate", "readiness", "publish"], default="daily")
     parser.add_argument("--reviewed-version", type=int, help="Validated price model ID for manual publication")
     parser.add_argument("--districts", type=str, default=None, help="Comma-separated priority districts")
     parser.add_argument("--days-back", type=int, default=30, help="Lookback days for weather backfill mode")
@@ -81,6 +81,11 @@ def main() -> int:
         with SessionLocal() as db:
             print(json.dumps(training_report(db, ingestion_scheduler._priority_districts()), indent=2))
         return 0
+
+    if args.mode == "evaluate":
+        result = ingestion_scheduler.run_learning_job()
+        print(json.dumps(result, indent=2, default=str))
+        return 1 if result.get("failed") else 0
 
     if args.mode == "learn":
         result = ingestion_scheduler.run_training_cycle()

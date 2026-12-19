@@ -16,6 +16,11 @@ class LLMClient:
 
     UNAVAILABLE_RESPONSE = "Advisory unavailable: AI analysis could not be generated."
     FALLBACK_RESPONSE = UNAVAILABLE_RESPONSE
+    _RETIRED_CLOUDFLARE_MODELS = {
+        "@cf/meta/llama-3.1-8b-instruct",
+        "@cf/meta/llama-3.1-8b-instruct-awq",
+        "@cf/meta/llama-3.1-70b-instruct",
+    }
 
     def __init__(self, model_id: str = "", max_retries: int = 3):
         self.model_id = model_id or settings.GEMINI_CHAT_MODEL
@@ -38,6 +43,10 @@ class LLMClient:
         account = settings.CLOUDFLARE_ACCOUNT_ID.strip()
         token = settings.CLOUDFLARE_API_TOKEN.strip()
         model = settings.CLOUDFLARE_MODEL.strip()
+        # Render may still contain the former default. Migrate it in memory so
+        # a redeploy does not silently lose the conversational assistant.
+        if model in self._RETIRED_CLOUDFLARE_MODELS:
+            model = "@cf/google/gemma-4-26b-a4b-it"
         log = logging.getLogger(__name__)
         if not re.fullmatch(r"[a-fA-F0-9]{32}", account) or not token or not model.startswith("@cf/"):
             log.warning("Workers AI configuration missing or invalid")

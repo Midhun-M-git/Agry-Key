@@ -26,6 +26,8 @@ def compute_forecast_metrics(
             "bias": None,
             "directional_accuracy": None,
             "interval_coverage": None,
+            "mean_interval_width": None,
+            "winkler_score": None,
         }
 
     y = np.asarray(actuals, dtype=float)
@@ -72,16 +74,32 @@ def compute_forecast_metrics(
         if dir_hits:
             dir_acc = float(np.mean(dir_hits) * 100.0)
 
-    # Empirical prediction interval coverage
+    # Empirical prediction interval coverage, mean width, and Winkler score (alpha=0.20 for 80% intervals).
+    # Coverage alone can be gamed by arbitrarily wide intervals; width/Winkler make sharpness visible.
     coverage: Optional[float] = None
+    mean_interval_width: Optional[float] = None
+    winkler_score: Optional[float] = None
     if lowers is not None and uppers is not None and len(lowers) == len(actuals):
         cov_hits = []
+        widths = []
+        winkler_terms = []
+        alpha = 0.20
         for act, lo, hi in zip(y, lowers, uppers):
             if lo is None or hi is None or math.isnan(lo) or math.isnan(hi):
                 continue
             cov_hits.append(1.0 if (lo <= act <= hi) else 0.0)
+            width = float(hi) - float(lo)
+            widths.append(width)
+            if act < lo:
+                winkler_terms.append(width + (2.0 / alpha) * (float(lo) - float(act)))
+            elif act > hi:
+                winkler_terms.append(width + (2.0 / alpha) * (float(act) - float(hi)))
+            else:
+                winkler_terms.append(width)
         if cov_hits:
             coverage = float(np.mean(cov_hits) * 100.0)
+            mean_interval_width = float(np.mean(widths))
+            winkler_score = float(np.mean(winkler_terms))
 
     return {
         "mae": round(mae, 4),
@@ -91,4 +109,6 @@ def compute_forecast_metrics(
         "bias": round(bias, 4),
         "directional_accuracy": round(dir_acc, 2) if dir_acc is not None else None,
         "interval_coverage": round(coverage, 2) if coverage is not None else None,
+        "mean_interval_width": round(mean_interval_width, 4) if mean_interval_width is not None else None,
+        "winkler_score": round(winkler_score, 4) if winkler_score is not None else None,
     }

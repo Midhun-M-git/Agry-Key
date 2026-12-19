@@ -60,7 +60,7 @@ class _ProfitIntelligenceScreenState
         _farm = farm;
         _loadingFarm = false;
         if (farm.plots.isNotEmpty) {
-          _selectedPlotId = farm.plots.first.id;
+          _selectedPlotId = farm.primaryPlot?.id ?? farm.plots.first.id;
         }
       });
     } catch (e) {
@@ -97,7 +97,7 @@ class _ProfitIntelligenceScreenState
     final plot = farm.plots
         .where((p) => p.id == _selectedPlotId)
         .firstOrNull;
-    final farmArea = plot?.acreage ?? farm.totalAcreage;
+    final farmArea = plot == null ? farm.totalAcreage : plot.planningAcres;
     if (farmArea == null || farmArea <= 0) {
       setState(() => _predictError =
           'Farm area is required. Save your farm profile with plot acreage first.');
@@ -106,7 +106,7 @@ class _ProfitIntelligenceScreenState
 
     final budgetText = _budgetController.text.trim();
     final budget = double.tryParse(budgetText);
-    if (budgetText.isNotEmpty && (budget == null || budget < 0)) {
+    if (budgetText.isNotEmpty && (budget == null || !budget.isFinite || budget < 0)) {
       setState(() => _predictError = 'Enter a valid budget amount in INR.');
       return;
     }
@@ -177,9 +177,9 @@ class _ProfitIntelligenceScreenState
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.12),
+        color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withOpacity(0.4)),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
       ),
       child: Text(label, style: TextStyle(fontSize: 11, color: color)),
     );

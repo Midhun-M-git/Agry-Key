@@ -1,6 +1,7 @@
 import 'package:agrikey/utils/farm_intent.dart';
 import 'package:agrikey/utils/crop_brief.dart';
 import 'package:agrikey/utils/crop_scenario.dart';
+import 'package:agrikey/utils/district_reference.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -45,6 +46,53 @@ void main() {
       }
     }
   };
+  test('offline district estimates need a confirmed plot and a local quote',
+      () {
+    final local = {...status, 'calendar_only': true, 'irrigation': true}
+      ..remove('district_yield_history');
+    addDistrictReference(local, 'Palakkad', null);
+    expect(cropScenarios(local, quotes, null), isEmpty);
+    addDistrictReference(local, 'Palakkad', 42);
+    expect(cropScenarios(local, {}, null), isEmpty);
+    final preview = cropScenarios(local, quotes, null).single;
+    expect(preview.historicalPreview, isTrue);
+    expect(preview.ready, isFalse);
+    expect(preview.yieldRate, 11.565);
+    expect(preview.minimumBid(5000), '21.42');
+    expect(cropScenarios({...local, 'plot_district': 'Thrissur'}, quotes, null),
+        isEmpty);
+  });
+  test('a matching laboratory sample can rule out a grid-based match', () {
+    final updated = {
+      ...status,
+      'telemetry': {
+        ...status['telemetry'],
+        'screening_soil': {'ph_level': 8.5}
+      }
+    };
+    expect(cropScenarios(updated, quotes, null), isEmpty);
+  });
+  test('only repeated plot evidence can lower the planning yield', () {
+    CropScenario estimate(int count, num yieldRate) => cropScenarios({
+          ...status,
+          'telemetry': {
+            ...status['telemetry'],
+            'plot_yields': {
+              'banana': {
+                'source': 'FARMER_CONFIRMED',
+                'harvests': count,
+                'yield_t_ha': yieldRate
+              }
+            }
+          }
+        }, quotes, null)
+            .single;
+    final baseline = estimate(1, 8);
+    expect(baseline.yieldRate, 11.565);
+    expect(estimate(3, 8).margin, lessThan(baseline.margin));
+    expect(estimate(3, 16).margin, baseline.margin);
+    expect(estimate(3, 8).plotHarvests, 3);
+  });
   test(
       'indirect utterances use local intent and clarify rather than assume money',
       () {
@@ -97,6 +145,10 @@ void main() {
     expect(
         chat.answer('price drops 20%'), contains(b.money(s.downside - 5000)));
     expect(chat.answer('what is left?'), contains(b.money(s.downside - 5000)));
+    for (final detailed in [true, false]) {
+      expect(chat.explainEstimate(detailed: detailed),
+          contains(b.money(s.downside - 5000)));
+    }
     expect(chat.answer('my budget'), contains('rupees'));
     expect(chat.answer('70000'), contains(b.money(s.cost + 5000 - 70000)));
     expect(chat.answer('yes'), contains('No second crop'));

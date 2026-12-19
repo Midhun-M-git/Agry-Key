@@ -203,7 +203,7 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = Field(default="huggingface")
     CLOUDFLARE_ACCOUNT_ID: str = Field(default="", repr=False)
     CLOUDFLARE_API_TOKEN: str = Field(default="", repr=False)
-    CLOUDFLARE_MODEL: str = "@cf/meta/llama-3.1-8b-instruct"
+    CLOUDFLARE_MODEL: str = "@cf/google/gemma-4-26b-a4b-it"
     HF_INFERENCE_ENDPOINT_URL: str = Field(default="https://router.huggingface.co/v1")
     HF_MODEL_ID: str = Field(default="Qwen/Qwen2.5-72B-Instruct")
     LOCAL_LLM_URL: str = Field(default="http://localhost:11434/v1")

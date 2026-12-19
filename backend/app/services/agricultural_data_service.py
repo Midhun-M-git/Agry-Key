@@ -18,6 +18,8 @@ from app.intelligence.constants import COMMODITY_ALIASES, DataQuality, Validatio
 from app.intelligence.ingestion.soil_ingestor import soil_ingestor
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.models.climate import WeatherObservation
+from app.intelligence.processing.evidence import today_ist
+from datetime import timedelta
 from app.models.economics import CropCost, CropSuitability
 
 logger = logging.getLogger(__name__)
@@ -720,16 +722,28 @@ class AgriculturalDataService:
 
         # 3. Optional Historical Weather DB aggregation when climate params omitted
         if db is not None and (ctx["rainfall_mm"] is None or ctx["temperature_c"] is None or ctx["humidity_pct"] is None):
-            obs_rows = (
+            today = today_ist()
+            query = (
                 db.query(WeatherObservation)
                 .filter(
                     WeatherObservation.district.ilike(norm_district),
-                    WeatherObservation.validation_status != ValidationStatus.REJECTED.value,
+                    WeatherObservation.state.ilike(norm_state),
+                    WeatherObservation.validation_status == ValidationStatus.VALID.value,
+                    WeatherObservation.observation_type == "HISTORICAL_DAILY",
+                    WeatherObservation.observation_date >= today - timedelta(days=30),
+                    WeatherObservation.observation_date < today,
                 )
-                .order_by(WeatherObservation.observation_date.desc())
-                .limit(120)
-                .all()
             )
+            if latitude is not None and longitude is not None:
+                query = query.filter(
+                    WeatherObservation.latitude.between(latitude - 0.05, latitude + 0.05),
+                    WeatherObservation.longitude.between(longitude - 0.05, longitude + 0.05),
+                )
+            # A daily total may be reported by multiple stations or providers.
+            by_date = {}
+            for row in query.order_by(WeatherObservation.id.desc()):
+                by_date.setdefault(row.observation_date, row)
+            obs_rows = list(by_date.values())
             if obs_rows:
                 rains = [float(r.rainfall_mm) for r in obs_rows if r.rainfall_mm is not None]
                 temps = [float(r.temp_mean_c) for r in obs_rows if r.temp_mean_c is not None]

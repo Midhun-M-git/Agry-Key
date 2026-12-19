@@ -226,6 +226,17 @@ class CropScenario {
   final num? ph, temp;
   final bool? irrigation;
   final bool canCompare;
+  final bool temperatureRisk;
+  final bool historicalPreview;
+  final bool soilMatches;
+  bool get ready =>
+      !historicalPreview && canCompare && irrigation == true && margin > 0;
+  bool get conditional =>
+      !temperatureRisk &&
+      margin > 0 &&
+      (soilMatches || soil.isEmpty || soil == 'UNKNOWN');
+  final int plotHarvests;
+  final double? districtRate;
   CropScenario(
       this.id,
       this.district,
@@ -240,12 +251,19 @@ class CropScenario {
       this.ph,
       this.temp,
       this.irrigation,
-      this.canCompare);
+      this.canCompare,
+      {this.temperatureRisk = false,
+      this.historicalPreview = false,
+      this.soilMatches = true,
+      this.plotHarvests = 0,
+      this.districtRate});
   double get saleKg => acres * 0.40468564224 * yieldRate * 1000 * fraction;
   int get sales => (saleKg * quote.price).round();
   int get margin => sales - cost;
   int get downside => (saleKg * quote.price * 0.8).round() - cost;
   double get breakEven => cost / saleKg;
+  String minimumBid([num extras = 0]) =>
+      (((cost + extras) / saleKg * 100).ceil() / 100).toStringAsFixed(2);
 }
 
 List<CropScenario> cropScenarios(
@@ -258,7 +276,8 @@ List<CropScenario> cropScenarios(
       data is! Map ||
       history is! Map ||
       status['recommendation_status'] == 'BUDGET_CONSTRAINED' ||
-      status['calendar_only'] == true) {
+      (status['calendar_only'] == true &&
+          status['historical_preview'] != true)) {
     return [];
   }
   final index = _districts.indexOf(district.toLowerCase());
@@ -271,10 +290,11 @@ List<CropScenario> cropScenarios(
     return [];
   }
   final hectares = acres * 0.40468564224;
-  final ph = status['lab_ph'] ?? data['soilgrids']?['ph_level'];
+  final soilData = data['screening_soil'] ?? data['soilgrids'];
+  final ph = status['lab_ph'] ?? soilData?['ph_level'];
   final temp =
       data['open_meteo']?['temperature_c'] ?? status['recent_temperature'];
-  final soil = (status['plot_soil'] ?? data['soilgrids']?['soil_texture'] ?? '')
+  final soil = (status['plot_soil'] ?? soilData?['soil_texture'] ?? '')
       .toString()
       .trim()
       .toUpperCase()
@@ -361,13 +381,27 @@ List<CropScenario> cropScenarios(
     if (denied) continue;
     final cost = (hectares * perHa).round();
     if (status['budget'] is num && cost > status['budget']) continue;
+    // Use a lower, consistent farm history for planning. Never boost projected
+    // sales above the district reference on self-reported harvests alone.
+    final plotYields = data['plot_yields'];
+    final own = plotYields is Map ? plotYields[id] : null;
+    final ownRate = own is Map ? own['yield_t_ha'] : null;
+    final count = own is Map ? own['harvests'] : null;
+    final personal = own is Map &&
+        own['source'] == 'FARMER_CONFIRMED' &&
+        count is int &&
+        count >= 3 &&
+        ownRate is num &&
+        ownRate.isFinite &&
+        ownRate > 0 &&
+        ownRate < rate;
     result.add(CropScenario(
         id,
         district,
         ref['applicable_season'],
         soil,
         acres.toDouble(),
-        rate.toDouble(),
+        personal ? ownRate.toDouble() : rate.toDouble(),
         profile.sold,
         cost,
         (hectares * _fertilizer[key]!).round(),
@@ -375,7 +409,12 @@ List<CropScenario> cropScenarios(
         ph is num ? ph : null,
         temp is num ? temp : null,
         profile.irrigated ? irrigation : true,
-        !risky && ph is num && temp is num && profile.soils.contains(soil)));
+        !risky && ph is num && temp is num && profile.soils.contains(soil),
+        temperatureRisk: risky,
+        historicalPreview: status['historical_preview'] == true,
+        soilMatches: profile.soils.contains(soil),
+        plotHarvests: personal ? count : 0,
+        districtRate: rate.toDouble()));
   }
   // Prefer a positive margin even with a 20% price drop. This is a stress
   // test, not a probability or a calibrated price prediction.

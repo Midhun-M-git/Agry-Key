@@ -25,6 +25,35 @@ def database():
     engine.dispose()
 
 
+def test_historical_weather_excludes_forecasts_duplicates_and_other_regions(database, monkeypatch):
+    from datetime import timedelta
+    from app.services.agricultural_data_service import agricultural_data_service
+
+    today = date(2026, 10, 1)
+    monkeypatch.setattr("app.services.agricultural_data_service.today_ist", lambda: today)
+    for offset, kind, state, rain in [
+        (1, "HISTORICAL_DAILY", "Kerala", 1),
+        *[(i, "HISTORICAL_DAILY", "Kerala", 2) for i in range(1, 31)],
+        (-1, "HISTORICAL_DAILY", "Kerala", 100),
+        (2, "FORECAST_DAILY", "Kerala", 100),
+        (3, "HISTORICAL_DAILY", "Tamil Nadu", 100),
+    ]:
+        database.add(WeatherObservation(
+            district="Palakkad", state=state, observation_date=today - timedelta(days=offset),
+            dedupe_key=f"{offset}-{kind}-{state}-{rain}",
+            observation_type=kind, latitude=10.7, longitude=76.6, rainfall_mm=rain, temp_mean_c=rain,
+        ))
+    database.commit()
+    ctx = agricultural_data_service.resolve_environmental_context(db=database, use_regional_soil_estimate=False)
+    assert ctx["rainfall_mm"] == 60
+    assert ctx["temperature_c"] == 2
+    from app.services.location_intelligence_service import resolve_weather_for_location
+    monkeypatch.setattr("app.services.location_intelligence_service.today_ist", lambda: today)
+    cached = resolve_weather_for_location(database, state="Kerala", district="Palakkad",
+                                          latitude=10.7, longitude=76.6)
+    assert cached["rainfall_mm"] == 60 and cached["observation_count"] == 30
+
+
 def quote(month, day=1, unit="quintal", source="AGMARKNET Historical Export"):
     return MarketPriceTrend(
         state="Kerala", district="Thrissur", mandi_name="Market", sector="CROP",
@@ -33,6 +62,25 @@ def quote(month, day=1, unit="quintal", source="AGMARKNET Historical Export"):
         modal_price=100 + month, min_price=90 + month, max_price=110 + month,
         validation_status="VALID",
     )
+
+
+def test_market_alert_tracks_current_feed_per_district(database, monkeypatch):
+    from datetime import datetime, timezone
+    from app.intelligence.processing.evidence import today_ist
+
+    worker = scheduler.DataIngestionScheduler()
+    monkeypatch.setattr(worker, "_priority_districts", lambda: ["Thrissur", "Palakkad"])
+    old, live = quote(1), quote(2)
+    old.data_quality = "STALE"
+    live.is_live, live.data_quality = True, "LIVE"
+    live.observation_date = today_ist()
+    live.fetched_at = datetime.now(timezone.utc)
+    database.add_all([old, live])
+    database.commit()
+    assert worker.districts_missing_prices(database) == ["Palakkad"]
+    live.observation_date = old.observation_date
+    database.commit()
+    assert worker.districts_missing_prices(database) == ["Palakkad", "Thrissur"]
 
 
 def test_training_needs_distinct_months_and_homogeneous_evidence(database):
@@ -50,7 +98,10 @@ def test_training_needs_distinct_months_and_homogeneous_evidence(database):
 
 
 def test_training_persists_versions_and_skips_unchanged_series(database):
-    database.add_all([quote(m) for m in range(24)])
+    # 30 months (not 24): with identical-window scoring (H1), the common
+    # origins for all candidates on 24 months yield only ~5 folds, below
+    # the 6-fold promotion floor (H5) exercised at the end of this test.
+    database.add_all([quote(m) for m in range(30)])
     database.commit()
     first = refresh_price_candidates(database, ["Thrissur"], horizons=(1, 2), max_jobs=1)
     assert first["evaluated"] == first["deferred"] == 1
@@ -59,13 +110,20 @@ def test_training_persists_versions_and_skips_unchanged_series(database):
     assert versions and all(v.deployment_status in {"VALIDATED", "REJECTED"} for v in versions)
     second = refresh_price_candidates(database, ["Thrissur"], horizons=(1,))
     assert second["unchanged"] == 1 and second["evaluated"] == 0
+    database.add(WeatherObservation(
+        district="Thrissur", state="Kerala", observation_date=date(2021, 1, 7),
+        latitude=10.5, longitude=76.2, rainfall_mm=6, dedupe_key="weather-change"))
+    database.flush()
+    changed = refresh_price_candidates(database, ["Thrissur"], horizons=(1,), max_jobs=0)
+    assert changed["unchanged"] == 0 and changed["deferred"] == 1
+    database.rollback()
     candidate = versions[0]
     candidate.passed_validation_gate = False
     with pytest.raises(ValueError, match="backtest"):
         publish_reviewed_price_model(database, candidate.id)
     candidate.passed_validation_gate = True
     candidate.deployment_status = "VALIDATED"
-    database.add(quote(24))
+    database.add(quote(30))
     database.flush()
     with pytest.raises(ValueError, match="changed"):
         publish_reviewed_price_model(database, candidate.id)
@@ -143,7 +201,9 @@ def test_cli_exit_codes_for_readiness_learn_daily_and_publish(database, monkeypa
     import sys
     from scripts import run_daily_ingestion
 
-    database.add_all([quote(m) for m in range(24)])
+    # 30 months so the publish flow clears the 6-fold promotion floor (H5)
+    # on identical evaluation windows (H1).
+    database.add_all([quote(m) for m in range(30)])
     database.commit()
     engine = database.get_bind()
     monkeypatch.setattr(run_daily_ingestion, "SessionLocal", lambda: Session(engine))
@@ -203,7 +263,8 @@ def test_cli_exit_codes_for_readiness_learn_daily_and_publish(database, monkeypa
     assert pub_out["status"] == "PROMOTED"
 
 
-def test_review_ids_and_validated_selection_prioritize_lowest_rmse(database):
+def test_review_ids_and_validated_selection_prioritize_lowest_rmse(database, monkeypatch):
+    monkeypatch.setattr("app.intelligence.forecasting.price_forecaster.today_ist", lambda: date(2023, 12, 31))
     from app.intelligence.forecasting.price_forecaster import price_forecaster_service
 
     # Seasonal + upward trend over 36 months so seasonal/ML models differ in RMSE from naive
@@ -253,6 +314,12 @@ def test_review_ids_and_validated_selection_prioritize_lowest_rmse(database):
     )
     assert fc["status"] == "available"
     assert fc["model_version"] == best_model.model_version
+    monkeypatch.setattr("app.intelligence.forecasting.price_forecaster.today_ist", lambda: date(2025, 2, 1))
+    stale = price_forecaster_service.forecast_harvest_price(
+        database, commodity="Banana", district="Palakkad", frequency="monthly",
+        horizon=1, allow_validated_candidate=True, persist_history=False,
+    )
+    assert stale["status"] == "unavailable"
 
 
 def test_combined_agmarknet_csv_skips_season_reports_and_normalizes_keralam_aliases(database, tmp_path, monkeypatch):

@@ -1490,8 +1490,8 @@ def test_validated_finance_reaches_allocation(monkeypatch, area, unit, price):
     assert summary.price_upper_inr_per_tonne == 30000
     assert summary.conservative_return_inr == pytest.approx(30000 * area)
     assert summary.optimistic_return_inr == pytest.approx(130000 * area)
-    # M4 annualizes the catalog paddy duration to three full cycles.
-    cycles = 3
+    # The request targets a single named planting season.
+    cycles = 1
     assert bounds.available
     assert bounds.conservative_total_net_return_inr == pytest.approx(30000 * area * cycles)
     assert bounds.expected_total_net_return_inr == pytest.approx(75000 * area * cycles)

@@ -88,3 +88,23 @@ def test_model_currency_is_not_a_plot_calculation():
     response = advisory._farm_reply("Guaranteed profit of ₹100000")
     assert response.farm_intent == "clarify"
     assert "100000" not in response.answer
+
+
+@pytest.mark.parametrize("style,phrase", [("brief", "one short sentence"), ("detail", "step by step")])
+def test_voice_style_preserves_recent_context(monkeypatch, style, phrase):
+    import json
+
+    def reply(prompt, system_message):
+        payload = json.loads(prompt)
+        assert phrase in system_message
+        assert payload["history"][-1]["text"] == "my last question"
+        assert len(prompt) <= 6000
+        return "transport"
+
+    monkeypatch.setattr(advisory.llm_client, "generate_response", reply)
+    request = advisory.ChatRequest(
+        question="Tell me more", farm_conversation=True, reply_style=style,
+        history=[{"role": "user", "text": "a" * 3900}] * 3
+        + [{"role": "user", "text": "my last question"}],
+    )
+    assert asyncio.run(advisory.chat_with_ai(request)).farm_intent == "transport"

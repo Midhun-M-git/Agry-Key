@@ -1,6 +1,7 @@
 """Market Price Forecasting Orchestrator, Version Registry, and Uncertainty Calibration."""
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 from typing import Any, Dict, List, Optional
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.intelligence.constants import DataQuality
 from app.intelligence.evaluation.backtesting import walk_forward_backtest
 from app.intelligence.forecasting.models import MODEL_REGISTRY
+from app.intelligence.processing.evidence import today_ist
 from app.intelligence.processing.feature_builder import (
     _advance_period,
     build_causal_features,
@@ -20,6 +22,35 @@ from app.intelligence.processing.feature_builder import (
 from app.models.forecasting import ForecastModelVersion, PriceForecastHistory
 
 UNCERTAINTY_DISCLAIMER = "Prediction interval — not a guaranteed minimum or maximum selling price."
+
+# Promotion floors (H5): a model may be promoted only with sufficient
+# walk-forward evidence, regardless of caller. Six folds is the production
+# minimum already recommended in docs/M6_1_AGRICULTURAL_DATA_READINESS_AUDIT.md
+# §10.2 (>= 6-12 folds); 24 observations matches the monthly readiness gate.
+MIN_PROMOTION_FOLDS = 6
+MIN_PROMOTION_OBSERVATIONS = 24
+BASELINE_MODEL_NAMES = ("naive", "seasonal_naive")
+
+
+def _weather_dataset_hash(weather_df) -> str:
+    """Hash the weather inputs actually loaded for a training/serving run.
+
+    Weather is an XGBoost input, so a weather change must be able to
+    invalidate an artifact even when prices are unchanged (M8). Empty-input
+    hash is stable so weather-free evaluations remain comparable.
+    """
+    columns = ["rainfall_mm", "temp_mean_c", "et0_evapotranspiration_mm", "soil_moisture_0_to_7cm"]
+    if weather_df is None or len(weather_df) == 0 or "observation_date" not in getattr(weather_df, "columns", []):
+        return hashlib.sha256(b"weather:empty").hexdigest()
+    rows = []
+    for _, row in weather_df.sort_values("observation_date").iterrows():
+        def _v(col):
+            if col not in weather_df.columns:
+                return None
+            val = row[col]
+            return None if val is None or (isinstance(val, float) and math.isnan(val)) else round(float(val), 4)
+        rows.append([str(row["observation_date"])[:10]] + [_v(c) for c in columns])
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 class MarketPriceForecasterService:
@@ -52,8 +83,20 @@ class MarketPriceForecasterService:
             "model_version": None,
             "validation_mae": None,
             "validation_rmse": None,
+            "validation_mape": None,
+            "validation_smape": None,
+            "validation_bias": None,
             "directional_accuracy": None,
             "interval_coverage": None,
+            "mean_interval_width": None,
+            "winkler_score": None,
+            "common_evaluation_origins": None,
+            "backtest_folds": None,
+            "training_start_date": None,
+            "training_end_date": None,
+            "interval_width": None,
+            "available_date": None,
+            "explanation": None,
             "data_quality": DataQuality.UNAVAILABLE.value,
             "disclaimer": UNCERTAINTY_DISCLAIMER,
         }
@@ -121,6 +164,10 @@ class MarketPriceForecasterService:
             params_payload = {
                 "residuals": res["residuals"],
                 "best_baseline": bt.get("best_baseline"),
+                "weather_dataset_hash": _weather_dataset_hash(weather_df),
+                "common_evaluation_origins": bt.get("common_evaluation_origins"),
+                "mean_interval_width": res.get("mean_interval_width"),
+                "winkler_score": res.get("winkler_score"),
             }
             mv = ForecastModelVersion(
                 model_name=m_name,
@@ -168,6 +215,8 @@ class MarketPriceForecasterService:
                 "bias": mv.bias,
                 "directional_accuracy": mv.directional_accuracy,
                 "interval_coverage": mv.interval_coverage,
+                "mean_interval_width": res.get("mean_interval_width"),
+                "winkler_score": res.get("winkler_score"),
                 "gate_notes": mv.gate_notes,
             })
 
@@ -197,6 +246,34 @@ class MarketPriceForecasterService:
             raise ValueError(f"Model version id={model_version_id} not found.")
         if not mv.passed_validation_gate or mv.deployment_status == "REJECTED":
             raise ValueError("Cannot promote a model that failed the validation gate.")
+        # H5: promotion-time evidence floors, enforced here (not only in
+        # callers) so no code path can promote on thin or legacy evidence.
+        if not mv.training_dataset_hash:
+            raise ValueError(
+                "Cannot promote a model version without a training dataset hash; "
+                "re-run evaluation so the artifact is bound to its training data."
+            )
+        if (mv.backtest_folds or 0) < MIN_PROMOTION_FOLDS:
+            raise ValueError(
+                f"Cannot promote: only {mv.backtest_folds or 0} walk-forward folds "
+                f"(minimum {MIN_PROMOTION_FOLDS} required). Run a longer evaluation first."
+            )
+        if (mv.observation_count or 0) < MIN_PROMOTION_OBSERVATIONS:
+            raise ValueError(
+                f"Cannot promote: only {mv.observation_count or 0} training observations "
+                f"(minimum {MIN_PROMOTION_OBSERVATIONS} required)."
+            )
+        if mv.model_name not in BASELINE_MODEL_NAMES:
+            if mv.rmse is None or mv.baseline_rmse is None or not mv.rmse < mv.baseline_rmse:
+                raise ValueError(
+                    "Cannot promote: model RMSE does not strictly beat the best baseline RMSE; "
+                    "promotion requires comparative evidence on identical evaluation windows."
+                )
+            if mv.mae is not None and mv.baseline_mae is not None and mv.mae > mv.baseline_mae:
+                raise ValueError(
+                    "Cannot promote: model MAE is worse than the best baseline MAE; "
+                    "promotion requires comparative evidence on identical evaluation windows."
+                )
 
         prior_promoted = (
             db.query(ForecastModelVersion)
@@ -273,6 +350,7 @@ class MarketPriceForecasterService:
                 ForecastModelVersion.deployment_status.in_(allowed_statuses),
             )
             .order_by(
+                case((ForecastModelVersion.training_dataset_hash == bundle.dataset_hash, 0), else_=1),
                 case((ForecastModelVersion.deployment_status == "PROMOTED", 0), else_=1),
                 ForecastModelVersion.rmse.asc(),
                 ForecastModelVersion.mae.asc(),
@@ -302,6 +380,51 @@ class MarketPriceForecasterService:
             )
 
         weather_df = load_weather_series_for_district(db, district)
+
+        # H4/M8: reject stale/mismatched artifacts at prediction time. Every
+        # version produced by evaluate_and_register_models carries the hash
+        # of the exact training inputs; if the current bundle differs, the
+        # stored metrics/intervals no longer describe this artifact. Legacy
+        # versions without a hash are served with an explicit limitation
+        # (new promotions require a hash — see promote_model_version).
+        model_params: Dict[str, Any] = {}
+        if mv.training_parameters_json:
+            try:
+                model_params = json.loads(mv.training_parameters_json)
+            except Exception:
+                model_params = {}
+        if mv.training_dataset_hash and mv.training_dataset_hash != bundle.dataset_hash:
+            return self._unavailable_response(
+                commodity=bundle.commodity_name,
+                district=bundle.district,
+                market=bundle.market_name,
+                frequency=frequency,
+                horizon=horizon,
+                reason=(
+                    "Stale model artifact: the training dataset has changed since this "
+                    "model version was evaluated. Re-run backtesting and publish a "
+                    "reviewed model before forecasting."
+                ),
+            )
+        stored_weather_hash = model_params.get("weather_dataset_hash")
+        if (
+            mv.model_name in ("xgboost", "ensemble")
+            and stored_weather_hash
+            and stored_weather_hash != _weather_dataset_hash(weather_df)
+        ):
+            return self._unavailable_response(
+                commodity=bundle.commodity_name,
+                district=bundle.district,
+                market=bundle.market_name,
+                frequency=frequency,
+                horizon=horizon,
+                reason=(
+                    "Stale model artifact: weather inputs have changed since this "
+                    "model version was evaluated. Re-run backtesting and publish a "
+                    "reviewed model before forecasting."
+                ),
+            )
+
         feat_df = build_causal_features(
             series_df=bundle.series_df,
             frequency=frequency,
@@ -311,7 +434,18 @@ class MarketPriceForecasterService:
         origin_row = feat_df.iloc[-1]
         origin_date = origin_row["origin_date"]
         target_date = _advance_period(origin_date, frequency, horizon)
-        train_feat_slice = feat_df[feat_df["target_date"] <= origin_date]
+        today = today_ist()
+        if origin_date > today or target_date <= today or _advance_period(origin_date, frequency, 2) <= today:
+            return self._unavailable_response(
+                commodity=bundle.commodity_name, district=bundle.district, market=bundle.market_name,
+                frequency=frequency, horizon=horizon,
+                reason="Forecast requires a recent observed origin and a future target.",
+            )
+        available_date = min(today, origin_row.get("available_date", origin_date))
+        if "target_available_date" in feat_df.columns and "available_date" in feat_df.columns:
+            train_feat_slice = feat_df[feat_df["target_available_date"] <= available_date]
+        else:
+            train_feat_slice = feat_df[feat_df["target_date"] <= origin_date]
 
         expected_val = forecaster.fit_predict(
             series_df=bundle.series_df,
@@ -330,14 +464,31 @@ class MarketPriceForecasterService:
                 reason="Forecast model could not produce a finite prediction from recent observations.",
             )
 
+        # Optional model explanation (XGBoost only). Never let explanation
+        # failures break forecasting; the method label distinguishes exact
+        # SHAP values from the labelled gain-importance fallback.
+        explanation: Optional[Dict[str, Any]] = None
+        if mv.model_name == "xgboost":
+            try:
+                explain_fn = getattr(forecaster, "explain_prediction", None)
+                if explain_fn is not None:
+                    explanation = explain_fn(
+                        series_df=bundle.series_df,
+                        train_features_df=train_feat_slice,
+                        origin_feature_row=origin_row,
+                        frequency=frequency,
+                        horizon=horizon,
+                    )
+            except Exception:
+                explanation = {"status": "unavailable", "method": None, "prediction": None,
+                               "top_positive": [], "top_negative": [], "top_features": []}
+
         # Calibrate uncertainty interval from walk-forward residuals stored with model version
         residuals: List[float] = []
-        if mv.training_parameters_json:
-            try:
-                params = json.loads(mv.training_parameters_json)
-                residuals = [float(x) for x in params.get("residuals", [])]
-            except Exception:
-                residuals = []
+        try:
+            residuals = [float(x) for x in model_params.get("residuals", []) if np.isfinite(float(x))]
+        except Exception:
+            residuals = []
 
         if len(residuals) >= 3:
             res_arr = np.asarray(residuals, dtype=float)
@@ -355,6 +506,16 @@ class MarketPriceForecasterService:
 
         expected_rounded = round(float(expected_val), 2)
         limitations = []
+        if origin_row.get("available_date", origin_date) > today:
+            limitations.append("The latest price is a partial-period average and can still change.")
+        confidence = None
+        if lower_bound is not None and mv.interval_coverage is not None and 0 <= mv.interval_coverage <= 100:
+            confidence = round(mv.interval_coverage / 100, 4)
+            limitations.append("Confidence reflects historical walk-forward interval coverage only.")
+        elif lower_bound is not None:
+            limitations.append("Historical interval coverage is unavailable.")
+        if not mv.training_dataset_hash:
+            limitations.append("Legacy model version without a training dataset hash; freshness cannot be verified.")
         if bundle.missing_ratio > 0:
             limitations.append(f"Historical series has {bundle.missing_ratio * 100:.1f}% missing calendar periods.")
         if mv.backtest_folds < 6:
@@ -374,7 +535,7 @@ class MarketPriceForecasterService:
                 expected_price=expected_rounded,
                 lower_prediction_bound=lower_bound,
                 upper_prediction_bound=upper_bound,
-                confidence_level=0.80,
+                confidence_level=confidence if confidence is not None else 0.0,
                 data_quality=DataQuality.ESTIMATED.value,
                 status="AVAILABLE",
                 limitations_json=json.dumps(limitations) if limitations else None,
@@ -395,15 +556,30 @@ class MarketPriceForecasterService:
             "expected_price": expected_rounded,
             "lower_prediction_bound": lower_bound,
             "upper_prediction_bound": upper_bound,
-            "confidence_level": 0.80,
+            "confidence_level": confidence,
             "price_unit": bundle.price_unit,
             "model_name": mv.model_name,
             "model_version": mv.model_version,
             "deployment_status": mv.deployment_status,
             "validation_mae": mv.mae,
             "validation_rmse": mv.rmse,
+            "validation_mape": mv.mape,
+            "validation_smape": mv.smape,
+            "validation_bias": mv.bias,
             "directional_accuracy": mv.directional_accuracy,
             "interval_coverage": mv.interval_coverage,
+            "mean_interval_width": model_params.get("mean_interval_width"),
+            "winkler_score": model_params.get("winkler_score"),
+            "common_evaluation_origins": model_params.get("common_evaluation_origins"),
+            "backtest_folds": mv.backtest_folds,
+            "training_start_date": mv.training_start_date.isoformat() if mv.training_start_date else None,
+            "training_end_date": mv.training_end_date.isoformat() if mv.training_end_date else None,
+            "interval_width": (
+                round(float(upper_bound) - float(lower_bound), 2)
+                if lower_bound is not None and upper_bound is not None else None
+            ),
+            "available_date": available_date.isoformat(),
+            "explanation": explanation,
             "data_quality": DataQuality.ESTIMATED.value,
             "limitations": limitations,
             "disclaimer": UNCERTAINTY_DISCLAIMER,

@@ -84,7 +84,10 @@ def test_no_future_data_leakage_in_features_and_training_slices():
     df_a = pd.DataFrame({"modal_price": prices_a, "min_price": prices_a, "max_price": prices_a, "arrival_quantity": [100.0] * 20}, index=dates)
     df_b = pd.DataFrame({"modal_price": prices_b, "min_price": prices_b, "max_price": prices_b, "arrival_quantity": [100.0] * 20}, index=dates)
 
-    # Also test weather causality: future weather at 2025-06-01 must NOT leak into origin 2024-12-01
+    # Also test weather causality: weather after the origin period's
+    # availability date (2024-12-31 for the Dec-2024 monthly origin) must NOT
+    # leak into that origin. Weather *within* Dec 2024 is legitimately known
+    # at availability (H3 availability semantics).
     w_dates = pd.date_range("2024-01-01", "2025-08-01", freq="D")
     weather_a = pd.DataFrame({
         "observation_date": w_dates,
@@ -93,7 +96,7 @@ def test_no_future_data_leakage_in_features_and_training_slices():
         "et0_evapotranspiration_mm": [4.0] * len(w_dates),
     })
     weather_b = weather_a.copy()
-    weather_b.loc[weather_b["observation_date"] > pd.Timestamp("2024-12-01"), "rainfall_mm"] = 999.0
+    weather_b.loc[weather_b["observation_date"] > pd.Timestamp("2024-12-31"), "rainfall_mm"] = 999.0
 
     feat_a = build_causal_features(df_a, frequency="monthly", horizon=3, weather_df=weather_a)
     feat_b = build_causal_features(df_b, frequency="monthly", horizon=3, weather_df=weather_b)
@@ -139,7 +142,7 @@ def test_missing_periods_preserved_as_nan_and_insufficient_history_unavailable()
         db.close()
 
 
-def test_walk_forward_backtest_compares_baselines_ets_sarima_xgboost_and_versions():
+def test_walk_forward_backtest_compares_baselines_ets_sarima_xgboost_and_versions(monkeypatch):
     """
     Runs chronological walk-forward validation across naive, seasonal_naive, moving_average,
     ets, sarima, and xgboost; verifies version storage, non-auto-promotion, and explicit promotion.
@@ -151,6 +154,7 @@ def test_walk_forward_backtest_compares_baselines_ets_sarima_xgboost_and_version
     db = SessionLocal()
     try:
         _seed_test_monthly_series(db, crop, "Palakkad", mandi, months=32, base_price=2800.0)
+        monkeypatch.setattr("app.intelligence.forecasting.price_forecaster.today_ist", lambda: date(2026, 8, 31))
 
         eval_res = price_forecaster_service.evaluate_and_register_models(
             db=db,
@@ -233,6 +237,9 @@ def test_rejected_model_cannot_be_promoted_and_rollback_archives_prior():
             passed_validation_gate=False,
             deployment_status="REJECTED",
         )
+        # Manually-seeded versions must now carry sufficient promotion
+        # evidence (H5 floors): dataset hash, >= 6 folds, >= 24 observations,
+        # and baseline-comparative metrics.
         valid_1 = ForecastModelVersion(
             model_name="naive",
             model_version=f"v2-naive-1-{uid}",
@@ -241,6 +248,13 @@ def test_rejected_model_cannot_be_promoted_and_rollback_archives_prior():
             market_name="ALL",
             frequency="monthly",
             horizon=6,
+            training_dataset_hash=f"test-hash-{uid}-1",
+            observation_count=36,
+            backtest_folds=12,
+            mae=10.0,
+            rmse=12.0,
+            baseline_mae=10.0,
+            baseline_rmse=12.0,
             passed_validation_gate=True,
             deployment_status="VALIDATED",
         )
@@ -252,6 +266,13 @@ def test_rejected_model_cannot_be_promoted_and_rollback_archives_prior():
             market_name="ALL",
             frequency="monthly",
             horizon=6,
+            training_dataset_hash=f"test-hash-{uid}-2",
+            observation_count=36,
+            backtest_folds=12,
+            mae=8.0,
+            rmse=10.0,
+            baseline_mae=10.0,
+            baseline_rmse=12.0,
             passed_validation_gate=True,
             deployment_status="VALIDATED",
         )

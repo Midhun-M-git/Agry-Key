@@ -1,4 +1,12 @@
 class Plot {
+  double? get planningAcres {
+    final measured = areaSqM;
+    if (farmerConfirmed && measured != null && measured.isFinite && measured > 0) {
+      return measured / 4046.8564224;
+    }
+    return acreage;
+  }
+
   final int? id;
   final String plotName;
   final double? acreage;
@@ -446,8 +454,11 @@ class SavedFarmProfile {
   Plot? get primaryPlot {
     final candidates = plots.where((p) => p.farmerConfirmed &&
         validCoordinates(p.latitude, p.longitude)).toList()
-      ..sort((a,b) => (b.measuredAt?.millisecondsSinceEpoch ?? 0)
-          .compareTo(a.measuredAt?.millisecondsSinceEpoch ?? 0));
+      ..sort((a, b) {
+        final order = (b.measuredAt?.millisecondsSinceEpoch ?? 0)
+            .compareTo(a.measuredAt?.millisecondsSinceEpoch ?? 0);
+        return order != 0 ? order : (b.id ?? 0).compareTo(a.id ?? 0);
+      });
     return candidates.firstOrNull;
   }
 

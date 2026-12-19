@@ -224,6 +224,7 @@ class DecisionService {
 
   /// Runs location-driven automatic agricultural data lookup and profit-ranked crop recommendation.
   Future<Map<String, dynamic>> autoRecommendCrops({
+    bool backgroundRefresh = false,
     int? plotId,
     double? latitude,
     double? longitude,
@@ -271,7 +272,9 @@ class DecisionService {
       method: 'POST',
       endpoint: '/api/v1/decision/auto-recommend',
       body: body,
-      timeout: ApiService.decisionPlanningTimeout,
+      timeout: backgroundRefresh
+          ? const Duration(seconds: 100)
+          : ApiService.decisionPlanningTimeout,
     );
   }
 

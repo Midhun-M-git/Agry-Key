@@ -5,6 +5,13 @@ import 'package:agrikey/services/planting_cycle.dart';
 import 'package:agrikey/widgets/planting_picker.dart';
 
 void main() {
+  test('Paddy aliases never count as a different planting', () {
+    expect(sameCrop(' Rice ', 'paddy', 'Paddy'), isTrue);
+    expect(sameCrop('നെല്ല്', 'rice', 'Rice'), isTrue);
+    expect(sameCrop('Rice', 'banana', 'Banana'), isFalse);
+    expect(sameCrop('', '', 'Banana'), isFalse);
+  });
+
   test('A recommendation preview never becomes a planting', () async {
     SharedPreferences.setMockInitialValues({'plot_crop_id': 'banana'});
     final prefs = await SharedPreferences.getInstance();

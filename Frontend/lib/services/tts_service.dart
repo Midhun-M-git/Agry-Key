@@ -6,6 +6,7 @@ class TTSService {
   static final FlutterTts _tts = FlutterTts();
   static String? _activeLocale;
   static bool _isInitialized = false;
+  static int _utterance = 0;
   static bool isMuted = false;
   static final ValueNotifier<bool> muteNotifier = ValueNotifier<bool>(false);
 
@@ -99,19 +100,22 @@ class TTSService {
   /// If muted by the user, this silently returns.
   static Future<void> speak(String text, {String? language}) async {
     if (isMuted || text.isEmpty) return;
+    final id = ++_utterance;
     await _init();
+    if (id != _utterance || isMuted) return;
 
     try {
       final locale = language == null && _activeLocale != null
           ? _activeLocale!
           : getLocaleForLanguage(language);
       await _tts.setLanguage(locale);
-      await _tts.speak(text);
+      if (id == _utterance && !isMuted) await _tts.speak(text);
     } catch (e) {
       debugPrint('[TTSService] Speak error: $e');
       try {
+        if (id != _utterance || isMuted) return;
         await _tts.setLanguage('en-IN');
-        await _tts.speak(text);
+        if (id == _utterance && !isMuted) await _tts.speak(text);
       } catch (_) {}
     }
   }
@@ -150,6 +154,7 @@ class TTSService {
 
   /// Immediately silences ongoing speech.
   static Future<void> stop() async {
+    _utterance++;
     try {
       await _tts.stop();
     } catch (_) {}

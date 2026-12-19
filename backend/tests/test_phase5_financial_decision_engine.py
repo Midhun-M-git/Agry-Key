@@ -112,6 +112,16 @@ def test_revenue_cost_no_double_counting_profit_roi_breakeven():
         )
         assert res_a["status"] == "complete"
         assert res_a["transport_included_in_cultivation"] is True
+        for marker in ({"not_applicable": True}, {"applicable": False}):
+            exempt = financial_decision_service.evaluate_crop_financials(
+                crop_name="Banana", district=dist, area_ha=1.0, soil_type="ALLUVIAL",
+                soil_ph=6.0, irrigation_available=True, drainage="MODERATE", season="VIRIPPU",
+                farmer_costs=costs_with_transport[:-1] + [{"category": "transportation", **marker}],
+                mandi_distance_km=25.0, marketable_yield_pct=90.0,
+                additional_selling_cost_inr=1000.0, db=db,
+            )
+            assert exempt["transport_included_in_cultivation"] is False
+            assert exempt["additional_selling_expenses_inr"] == 1000.0
         # Additional selling expenses must ONLY be the explicit ₹1,000, NOT ₹1,000 + freight!
         assert res_a["additional_selling_expenses_inr"] == 1000.0
         assert res_a["scenarios_status"] == "insufficient_historical_data"

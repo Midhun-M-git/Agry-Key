@@ -28,7 +28,7 @@ from app.intelligence.decision.allocation_models import (
     SolverStatus,
 )
 from app.intelligence.decision.allocation_sensitivity import run_allocation_sensitivity
-from app.intelligence.decision.allocation_validation import validate_allocation_solution
+from app.intelligence.decision.allocation_validation import seasonal_rotation, validate_allocation_solution
 from app.intelligence.decision.catalog_adapter import CropCatalogAdapter, crop_catalog_adapter
 from app.intelligence.decision.models import (
     Crop,
@@ -137,6 +137,9 @@ def cycles_per_year(
     if dur_days is None or dur_days <= 0:
         return None
 
+    # A request for one named planting season funds only that harvest.
+    if season and season.strip().upper() not in ("", "ALL", "ALL_SEASON", "ANNUAL"):
+        return 1.0
     if water_available is False and dur_days <= 365.0:
         return 1.0
 
@@ -214,7 +217,7 @@ def solve_linear_farm_allocation(
 
     budget_spec = _coerce_resource_limit(budget_limit_inr, unit="INR")
     water_spec = _coerce_resource_limit(water_limit_m3, unit="m3")
-    season_indexed = all(len(c.active_seasons) > 0 for c in ordered)
+    season_indexed = seasonal_rotation(ordered)
     season_rows: Dict[str, List[int]] = {}
     if season_indexed:
         for i, c in enumerate(ordered):
@@ -1032,6 +1035,11 @@ class FarmAllocationEngine:
                 cycles = 1.0
                 intensity_basis = "synthetic_single_cycle_passthrough"
 
+            # Explicit occupancy windows bound how many harvests can be counted.
+            windows = season_lookup.get(cid_l, season_lookup.get(cname_l))
+            if windows and cycles > len(set(windows)):
+                cycles = float(len(set(windows)))
+                intensity_basis = f"scheduled_cycles={cycles:g}"
             annual_ret_per_ha = round(per_cycle_ret * cycles, 4)
             cons_per_ha = round(cons_per_ha_raw * cycles, 4) if cons_per_ha_raw is not None else None
             opt_per_ha = round(opt_per_ha_raw * cycles, 4) if opt_per_ha_raw is not None else None
@@ -1087,11 +1095,11 @@ class FarmAllocationEngine:
                     farm.season is None
                     or farm.season.strip().upper() in ("", "ALL", "ALL_SEASON", "ANNUAL")
                 )
-                and catalog_crop.crop_season_specs
+                and catalog_crop.agronomic_requirements.season_specs
             ):
                 raw_seasons = {
                     cs.season_name.strip().upper()
-                    for cs in catalog_crop.crop_season_specs
+                    for cs in catalog_crop.agronomic_requirements.season_specs
                     if cs.season_name and cs.season_name.strip()
                 }
                 if "ALL_SEASON" in raw_seasons or "ANNUAL" in raw_seasons:
@@ -1107,8 +1115,8 @@ class FarmAllocationEngine:
                 crop_id=rec.crop_id,
                 crop_name=rec.crop_name,
                 expected_return_per_ha_inr=annual_ret_per_ha,
-                cost_per_ha_inr=cost_per_ha,
-                net_irrigation_m3_per_ha=net_irrig_per_ha,
+                cost_per_ha_inr=round(cost_per_ha * cycles, 4),
+                net_irrigation_m3_per_ha=round(net_irrig_per_ha * cycles, 4) if net_irrig_per_ha is not None else None,
                 min_area_ha=applied_min,
                 max_area_ha=applied_max,
                 must_plant=must_plant,
@@ -1443,7 +1451,7 @@ class FarmAllocationEngine:
                     season_land_usage_ha[s_norm] = round(
                         season_land_usage_ha.get(s_norm, 0.0) + float(item.allocated_area_ha), 6
                     )
-        season_indexed_plan = bool(crop_items) and all(bool(item.active_seasons) for item in crop_items)
+        season_indexed_plan = seasonal_rotation(crop_items)
         physical_footprint_ha = (
             max(season_land_usage_ha.values(), default=0.0)
             if season_indexed_plan and season_land_usage_ha

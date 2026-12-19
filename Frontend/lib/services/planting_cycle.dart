@@ -11,10 +11,19 @@ String? plantedCrop(SharedPreferences prefs, String key, String? reported) {
   return value == null || value.trim().isEmpty ? null : value.trim();
 }
 
-bool sameCrop(String? planted, String id, String name) =>
-    planted != null &&
-    [id, name]
-        .any((s) => s.trim().toLowerCase() == planted.trim().toLowerCase());
+// Only for planting identity. Milled rice and paddy prices stay separate.
+String _plantingName(String value) {
+  final key = value.trim().toLowerCase();
+  return const {'rice', 'paddy (dhan) common', 'നെല്ല്'}.contains(key)
+      ? 'paddy'
+      : key;
+}
+
+bool sameCrop(String? planted, String id, String name) {
+  if (planted == null || planted.trim().isEmpty) return false;
+  final crop = _plantingName(planted);
+  return _plantingName(id) == crop || _plantingName(name) == crop;
+}
 
 String? declaredPlanting(String text) {
   final statement = text.trim().replaceFirst(RegExp(r'[.!]+$'), '');

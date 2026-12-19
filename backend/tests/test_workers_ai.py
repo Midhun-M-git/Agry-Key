@@ -42,3 +42,14 @@ def test_missing_token_does_not_make_request(client, monkeypatch):
     with patch("app.agents.llm_client.httpx.post") as post:
         assert client.generate_response("Hello") == client.FALLBACK_RESPONSE
         post.assert_not_called()
+
+
+def test_retired_cloudflare_model_is_migrated_before_request(client, monkeypatch):
+    monkeypatch.setattr(settings, "CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct")
+    with patch("app.agents.llm_client.httpx.post") as post:
+        post.return_value.json.return_value = {
+            "choices": [{"message": {"content": "Short answer"}}]
+        }
+        assert client.generate_response("Hello") == "Short answer"
+        payload = post.call_args.kwargs["json"]
+        assert payload["model"] == "@cf/google/gemma-4-26b-a4b-it"

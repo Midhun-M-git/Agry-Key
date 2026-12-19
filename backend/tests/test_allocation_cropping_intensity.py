@@ -22,6 +22,7 @@ from app.intelligence.decision.models import (
     ObservationAreaScope,
     ProvenanceObservation,
     WaterAvailability,
+    WaterBalanceBreakdown,
 )
 from app.intelligence.decision.ranking_models import (
     CropRankingResponse,
@@ -75,6 +76,13 @@ def _synthetic_ranking(specs: List[Dict[str, Any]], farm_area_ha: float = 1.0) -
             region_verification="VERIFIED",
             region="Kerala (Palakkad)",
             suitable_seasons=["ALL"],
+            water_balance=WaterBalanceBreakdown(
+                total_crop_water_demand_m3_per_ha=_obs(1000, "m3/ha"),
+                effective_rainfall_m3_per_ha=_obs(0, "m3/ha"),
+                soil_moisture_contribution_m3_per_ha=_obs(0, "m3/ha"),
+                actual_irrigation_requirement_m3_per_ha=_obs(1000, "m3/ha"),
+                available_irrigation_water_m3=_obs(2000, "m3"),
+            ) if sp.get("water") else None,
             reasons=["Eligible for optimization"],
         )
         recs.append(
@@ -137,6 +145,35 @@ def test_cycles_per_year_helper_ratios_perennial_and_missing():
     assert cycles_per_year(vegetables, season="ANNUAL", water_available=True) is None
 
 
+def test_all_season_real_catalog_crops():
+    ranking = _synthetic_ranking(
+        [{"crop_id": name.lower(), "crop_name": name, "net_return_per_ha": 50000}
+         for name in ("Paddy", "Banana")],
+        farm_area_ha=1.0,
+    )
+    plan = farm_allocation_engine.allocate_land(
+        farm=_make_farm(season="ALL_SEASON", water_m3=None),
+        ranking_response=ranking, run_sensitivity=False,
+    )
+    assert plan.solver_status == SolverStatus.OPTIMAL
+    assert sum(c.allocated_area_ha for c in plan.crop_allocations) <= 1.0001
+    assert any(c.active_seasons for c in plan.crop_allocations)
+
+
+def test_annual_irrigation_cap_limits_three_harvests():
+    ranking = _synthetic_ranking(
+        [{"crop_id": "short", "crop_name": "Short", "net_return_per_ha": 50000, "water": True}],
+        farm_area_ha=1.0,
+    )
+    plan = farm_allocation_engine.allocate_land(
+        farm=_make_farm(water_m3=2000), ranking_response=ranking,
+        duration_days_by_crop={"short": 120}, run_sensitivity=False,
+    )
+    crop = plan.crop_allocations[0]
+    assert crop.net_irrigation_requirement_m3_per_ha == 3000
+    assert crop.allocated_area_ha == pytest.approx(2 / 3, abs=1e-5)
+
+
 def test_annualized_objective_prefers_shorter_cycle_by_three_to_one_ratio():
     farm = _make_farm(area_ha=2.0, season="ANNUAL", water_m3=None)
     ranking = _synthetic_ranking(
@@ -156,6 +193,8 @@ def test_annualized_objective_prefers_shorter_cycle_by_three_to_one_ratio():
     assert res.objective_basis == "INR_per_ha_per_year"
     by_id = {c.crop_id: c for c in res.crop_allocations}
     assert by_id["short_110d"].cropping_intensity == pytest.approx(3.0)
+    assert by_id["short_110d"].cultivation_cost_per_ha_inr == pytest.approx(60000)
+    assert cycles_per_year({"duration_days": 110}, "VIRIPPU", True) == 1
     assert by_id["long_360d"].cropping_intensity == pytest.approx(1.0)
     ratio = by_id["short_110d"].expected_net_return_per_ha_inr / by_id["long_360d"].expected_net_return_per_ha_inr
     assert ratio == pytest.approx(3.0, rel=1e-6)
@@ -227,8 +266,8 @@ def test_season_indexed_land_constraint_allows_sequential_rejects_simultaneous()
         excluded_crops=[],
         conditional_crops_separated=[],
         farm_area_ha=1.0,
-        available_budget_inr=None,
-        available_water_m3=None,
+        available_budget_inr=50000.0,
+        available_water_m3=2000.0,
         solver_reported_objective_inr=300000.0,
     )
     assert bad_sim.is_valid is False
@@ -246,6 +285,13 @@ def test_season_indexed_land_constraint_allows_sequential_rejects_simultaneous()
     assert res_seq.independent_validation is not None
     assert res_seq.independent_validation.is_valid is True
     assert res_seq.season_land_usage_ha == {"KHARIF": 1.0, "RABI": 1.0}
+    overlap = farm_allocation_engine.allocate_land(
+        farm=farm, ranking_response=ranking_sim,
+        duration_days_by_crop={"crop_x": 365, "crop_y": 120},
+        active_seasons_by_crop={"crop_x": ["KHARIF"], "crop_y": ["RABI"]},
+        run_sensitivity=False,
+    )
+    assert sum(item.allocated_area_ha for item in overlap.crop_allocations) <= 1.0001
     assert res_seq.allocated_area_ha == pytest.approx(1.0, abs=1e-4)
     assert res_seq.unused_area_ha == pytest.approx(0.0, abs=1e-4)
 

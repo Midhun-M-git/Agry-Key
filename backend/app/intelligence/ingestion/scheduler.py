@@ -180,7 +180,17 @@ class DataIngestionScheduler:
             db.close()
 
     def run_production_job(self, csv_path: Optional[str] = None) -> Dict[str, Any]:
-        return self._csv_job(production_ingestor, csv_path or settings.resolve_crop_production_csv(), "Production")
+        path = csv_path or settings.resolve_crop_production_csv()
+        if path or os.getenv("FETCH_KERALA_EARAS", "").lower() != "true":
+            return self._csv_job(production_ingestor, path, "Production")
+        from scripts.import_earas import fetch_records
+        records = fetch_records()
+        with SessionLocal() as db:
+            run = production_ingestor.ingest_records(
+                db, records, job_name="kerala_des_earas", require_provenance=True)
+            return {"status": run.status, "source": "Kerala DES EARAS",
+                    "inserted": run.records_inserted, "duplicates": run.records_skipped_duplicate,
+                    "rejected": run.records_rejected, "eligible": len(records)}
 
     def run_data_processing_job(self) -> Dict[str, Any]:
         """Job D: Marks aged LIVE market rows as STALE and generates summary DataQualityReport."""
@@ -257,6 +267,20 @@ class DataIngestionScheduler:
             db.close()
         return results
 
+    def districts_missing_prices(self, db):
+        """Measure live feed coverage separately from retained historical rows."""
+        from sqlalchemy import func
+        from app.intelligence.processing.evidence import market_evidence
+
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(hours=settings.MARKET_STALE_HOURS)
+        m = MarketPriceTrend
+        fresh = {name for (name,) in db.query(func.lower(m.district)).filter(
+            *market_evidence(), m.data_quality == DataQuality.LIVE.value, m.is_live.is_(True),
+            m.fetched_at.between(cutoff, now), m.observation_date >= cutoff.astimezone(IST_TZ).date(),
+        ).distinct()}
+        return sorted({d for d in self._priority_districts() if d.lower() not in fresh})
+
     def check_freshness_and_drift(self) -> Dict[str, Any]:
         """Logs stale datasets and reconciles matured forecasts for drift detection."""
         from app.services.financial_decision_service import reconcile_and_evaluate_forecasts
@@ -276,6 +300,7 @@ class DataIngestionScheduler:
                 logger.warning(f"[DataIngestionScheduler] Forecast drift alert: MAPE={metrics['mape']:.2f}%")
             return {
                 "stale_market_records": stale_count,
+                "districts_missing_current_prices": self.districts_missing_prices(db),
                 "reconciliation_status": recon.get("status"),
                 "drift_alert": drift_alert,
             }
@@ -343,11 +368,13 @@ class DataIngestionScheduler:
             if metrics.get("drift_alert"):
                 alerts.append("forecast_drift")
             threshold = settings.MARKET_STALE_ALERT_COUNT
-            if metrics.get("stale_market_records", 0) >= threshold:
+            missing_prices = metrics.get("districts_missing_current_prices")
+            if (len(missing_prices) if missing_prices is not None else metrics.get("stale_market_records", 0)) >= threshold:
                 alerts.append("stale_market")
             logger.log(logging.ERROR if alerts else logging.INFO, json.dumps({
                 "event": "ingestion_cycle", "failed_steps": failed_steps, "alerts": alerts,
                 "stale_threshold": threshold, "stale_records": metrics.get("stale_market_records"),
+                "districts_missing_current_prices": missing_prices,
                 "drift_alert": metrics.get("drift_alert"),
             }))
             return {
