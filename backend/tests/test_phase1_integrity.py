@@ -220,9 +220,13 @@ def test_readiness_fails_if_demo_seed_in_deployed():
 
 def test_weather_preserves_none_for_null_optional_provider_fields():
     """Explicit null optional fields must stay None instead of crashing or becoming 0.0."""
+    from datetime import datetime, timezone, timedelta
+
+    now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
     service = DataFetcherService()
     payload = {
         "current": {
+            "time": now.isoformat(),
             "temperature_2m": 31.2,
             "relative_humidity_2m": 62,
             "wind_speed_10m": None,
@@ -230,7 +234,7 @@ def test_weather_preserves_none_for_null_optional_provider_fields():
             "weather_code": None,
         },
         "daily": {
-            "time": ["2026-12-15"],
+            "time": [now.date().isoformat()],
             "temperature_2m_max": [33.0],
             "temperature_2m_min": [24.0],
             "precipitation_sum": [None],

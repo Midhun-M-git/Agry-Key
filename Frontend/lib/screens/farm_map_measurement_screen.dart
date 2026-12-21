@@ -1618,6 +1618,14 @@ class _FarmMapMeasurementScreenState
                         ),
                       ),
                   ],
+                  if (_vertices.length >= 3 && _serverMeasurement == null)
+                    Text(
+                      L10n.get(
+                        'Estimated area. The saved measurement may differ.',
+                        'ഏകദേശ വിസ്തീർണ്ണം. സേവ് ചെയ്യുമ്പോൾ അളവ് മാറാം.',
+                      ),
+                      key: const Key('plot_area_preview_notice'),
+                    ),
                   _buildReferenceAreaTiles(
                     acres: displayAcres,
                     cents: displayCents,

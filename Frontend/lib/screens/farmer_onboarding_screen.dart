@@ -1114,8 +1114,9 @@ class _FarmerOnboardingScreenState
                   ),
                   const SizedBox(height: 22),
 
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       const Text(
                         "Agricultural Plots",
@@ -1142,8 +1143,9 @@ class _FarmerOnboardingScreenState
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text(
                                   "Plot #${i + 1}",
@@ -1282,8 +1284,9 @@ class _FarmerOnboardingScreenState
                     ),
 
                   const SizedBox(height: 20),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       const Text("Livestock (Optional)", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                       TextButton.icon(
@@ -1303,8 +1306,9 @@ class _FarmerOnboardingScreenState
                         padding: const EdgeInsets.all(12),
                         child: Column(
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text("Livestock #${i + 1}", style: const TextStyle(fontWeight: FontWeight.bold)),
                                 IconButton(
@@ -1341,8 +1345,9 @@ class _FarmerOnboardingScreenState
                     ),
 
                   const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       const Text("Poultry (Optional)", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                       TextButton.icon(
@@ -1362,8 +1367,9 @@ class _FarmerOnboardingScreenState
                         padding: const EdgeInsets.all(12),
                         child: Column(
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text("Poultry #${i + 1}", style: const TextStyle(fontWeight: FontWeight.bold)),
                                 IconButton(
@@ -1394,8 +1400,9 @@ class _FarmerOnboardingScreenState
                     ),
 
                   const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       const Text("Aquaculture (Optional)", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                       TextButton.icon(
@@ -1415,8 +1422,9 @@ class _FarmerOnboardingScreenState
                         padding: const EdgeInsets.all(12),
                         child: Column(
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text("Pond #${i + 1}", style: const TextStyle(fontWeight: FontWeight.bold)),
                                 IconButton(

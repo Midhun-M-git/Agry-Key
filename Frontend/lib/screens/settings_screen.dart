@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import '../core/api_config.dart';
 import '../core/app_state.dart';
 import '../core/locale_provider.dart';
@@ -21,12 +22,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final l10n = context.l10n;
     final currentLocale = ref.watch(localeProvider);
     final activeCode = currentLocale.languageCode;
-    final currentLangLabel = activeCode == 'ml' ? 'Malayalam' : 'English';
-    final enOptionLabel = "English ${l10n.settingsReviewed}";
-    final mlOptionLabel = "Malayalam ${l10n.settingsReviewed}";
+    final ml = l10n.isMalayalam;
+    const enOptionLabel = 'English';
+    const mlOptionLabel = 'മലയാളം';
+    Future<void> openPermissions() async {
+      try {
+        if (await Geolocator.openAppSettings()) return;
+      } catch (_) {
+        // Some devices do not expose the system settings shortcut.
+      }
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(ml
+              ? 'ഫോണിലെ ക്രമീകരണങ്ങളിൽ AgriKey തുറക്കുക.'
+              : 'Open AgriKey in your phone’s app settings.')));
+    }
+
     final hiOptionLabel = "Hindi ${l10n.settingsUnreviewed}";
     final taOptionLabel = "Tamil ${l10n.settingsUnreviewed}";
-    final versionLabel = "${l10n.settingsAppVersionPrefix} ${ApiConfig.appVersion}";
+    final versionLabel =
+        "${l10n.settingsAppVersionPrefix} ${ApiConfig.appVersion}";
 
     final dropdownItems = <DropdownMenuItem<String>>[
       DropdownMenuItem(
@@ -66,15 +81,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               color: Colors.green,
             ),
             title: Text(l10n.settingsLanguageTitle),
-            subtitle: Text(currentLangLabel),
-            trailing: DropdownButton<String>(
-              value: dropdownItems.any((item) => item.value == activeCode) ? activeCode : 'en',
+            subtitle: DropdownButton<String>(
+              isExpanded: true,
+              itemHeight: null,
+              value: dropdownItems.any((item) => item.value == activeCode)
+                  ? activeCode
+                  : 'en',
               items: dropdownItems,
               onChanged: (value) {
                 if (value == null) return;
-                final fullLang = value == 'ml' ? 'Malayalam' : (value == 'hi' ? 'Hindi' : (value == 'ta' ? 'Tamil' : 'English'));
+                final fullLang = value == 'ml'
+                    ? 'Malayalam'
+                    : (value == 'hi'
+                        ? 'Hindi'
+                        : (value == 'ta' ? 'Tamil' : 'English'));
                 ref.read(languageProvider.notifier).setLanguage(fullLang);
-                ref.read(localeProvider.notifier).setLocale(Locale(value), isExplicit: true);
+                ref
+                    .read(localeProvider.notifier)
+                    .setLocale(Locale(value), isExplicit: true);
               },
             ),
           ),
@@ -85,7 +109,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               color: Colors.green,
             ),
             title: Text(l10n.settingsNotificationsTitle),
-            subtitle: Text(l10n.settingsNotificationsSubtitle),
+            subtitle: Text(ml
+                ? 'ഫോണിൽ അറിയിപ്പുകൾ ക്രമീകരിക്കുക'
+                : 'Manage notifications in phone settings'),
+            onTap: openPermissions,
           ),
           const Divider(),
           ListTile(
@@ -94,7 +121,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               color: Colors.green,
             ),
             title: Text(l10n.settingsPrivacyTitle),
-            subtitle: Text(l10n.settingsPrivacySubtitle),
+            subtitle: Text(ml
+                ? 'ലൊക്കേഷൻ, മൈക്ക്, ക്യാമറ അനുമതികൾ'
+                : 'Review location, microphone and camera permissions'),
+            onTap: openPermissions,
           ),
           const Divider(),
           ListTile(
@@ -103,7 +133,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               color: Colors.green,
             ),
             title: Text(l10n.settingsHelpTitle),
-            subtitle: Text(l10n.settingsHelpSubtitle),
+            subtitle: Text(ml
+                ? 'വില, വിള നിർദേശം, ശബ്ദം'
+                : 'Market prices, crop advice and voice input'),
+            onTap: () => showDialog<void>(
+                context: context,
+                builder: (dialog) => AlertDialog(
+                      title: Text(l10n.settingsHelpTitle),
+                      content: SingleChildScrollView(
+                          child: Text(ml
+                              ? 'വിലകൾ കാണാൻ ജില്ല തിരഞ്ഞെടുക്കുക. വില രേഖപ്പെടുത്തിയ തീയതി പരിശോധിക്കുക.\n\nസീസൺ പട്ടികയിലെ വിളകൾക്ക് ലാഭം സ്ഥിരീകരിച്ചിട്ടില്ല. നടുന്നതിനു മുമ്പ് കൃഷി ഓഫീസറോട് ചോദിക്കുക.\n\nശബ്ദം ലഭ്യമല്ലെങ്കിൽ ടൈപ്പ് ചെയ്യാം.'
+                              : 'To check market prices, choose a district and check the observation date.\n\nSeasonal crops have no verified return. Confirm soil and water needs with a local agricultural officer before planting.\n\nIf voice input is unavailable, type in the same field.')),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(dialog),
+                            child: Text(MaterialLocalizations.of(dialog)
+                                .closeButtonLabel))
+                      ],
+                    )),
           ),
           const Divider(),
           ListTile(
@@ -112,23 +159,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               color: Colors.green,
             ),
             title: Text(l10n.settingsAppUpdateTitle),
-            subtitle: Text(versionLabel),
-            trailing: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: Colors.green.shade50,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.green.shade200),
-              ),
-              child: Text(
-                l10n.settingsAppUpdateCheck,
-                style: const TextStyle(
-                  color: Colors.green,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 12,
-                ),
-              ),
-            ),
+            subtitle: Text('$versionLabel\n${l10n.settingsAppUpdateCheck}'),
+            trailing: const Icon(Icons.chevron_right),
             onTap: () => UpdateService.checkForUpdate(context, manual: true),
           ),
           const Divider(),
@@ -139,6 +171,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
             title: Text(l10n.settingsAboutTitle),
             subtitle: Text(l10n.settingsAboutSubtitle),
+            onTap: () => showAboutDialog(
+                context: context,
+                applicationName: l10n.appTitle,
+                applicationVersion: ApiConfig.appVersion),
           ),
         ],
       ),

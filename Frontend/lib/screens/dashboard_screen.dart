@@ -773,15 +773,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final l10n = context.l10n;
     final loc = _weatherLocation ??
         "${AppState.activeFarm.district}, ${AppState.activeFarm.state}";
+    if (!weather.isRecent(DateTime.now())) {
+      _read(l10n.weatherUnavailable);
+      return;
+    }
     final temp = "${weather.temperature.toStringAsFixed(1)}°C";
     final weatherAlert = resolveHighestWeatherAlert(
       _weatherData,
       ml: l10n.isMalayalam,
     );
+    final now = DateTime.now();
+    final next = weather.upcoming(now).firstOrNull;
     _read([
       l10n.dashboardVoiceGreeting(loc, temp),
       weatherCondition(weather.condition, l10n.isMalayalam),
       if (weatherAlert != null) weatherAlert.spokenText,
+      if (next != null)
+        '${weather.dayLabel(next, l10n.isMalayalam, now)}. ${next.rainSummary(l10n.isMalayalam)}',
       if (_activeHomeCrop != null) _activeHomeCrop!.cropNameLocal
     ].join('. '));
   }
@@ -1487,7 +1495,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
     if (plot != null && recent && !_weatherCached && _weatherData != null) {
       final data = planning['telemetry'] as Map;
-      final daily = _weatherData!.forecast;
+      final daily = _weatherData!.upcoming(DateTime.now());
       final outlook =
           Map<String, dynamic>.from(data['crop_outlook'] as Map? ?? const {});
       for (final id in (data['seasonal_candidates'] as List? ?? const [])

@@ -81,6 +81,8 @@ class AdvisoryAgent:
 
     def _construct_prompt(self, intel: Dict, forecasts: List[Dict], synergies: List[str], portfolio: Dict) -> str:
         climate = intel["environment"]["climate"]
+        high = climate.get("avg_max_temperature_c")
+        rain = climate.get("total_precipitation_mm")
         costs = intel["economics"]["input_costs"]
         
         prompt = f"""
@@ -90,8 +92,9 @@ class AdvisoryAgent:
         {portfolio}
         
         ENVIRONMENT:
-        - Avg Max Temp: {climate['avg_max_temperature_c']}C
-        - Total Rain (30d): {climate['total_precipitation_mm']}mm
+        - Forecast average high (7 days): {f"{high} C" if high is not None else "Unavailable"}
+        - Forecast total rain (7 days): {f"{rain} mm" if rain is not None else "Unavailable"}
+        Do not infer missing weather values or assume zero rainfall.
         - Condition: {climate['climate_condition']}
         
         INPUT COSTS:

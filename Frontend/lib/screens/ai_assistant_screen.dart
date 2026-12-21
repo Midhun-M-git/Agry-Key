@@ -387,13 +387,15 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       }
       final requested = ReplyStyle.requested(q);
       if (requested != null) _style = requested;
-      final estimate = _conversation != null &&
+      final guarded = _brief?.fixedEstimateReply(question);
+      final estimate = guarded == null &&
+          _conversation != null &&
           (ReplyStyle.estimateQuestion(q) ||
               (_lastEstimate && ReplyStyle.restatesLast(q)));
       final direct = estimate && _style != ReplyStyle.auto
           ? _conversation!
               .explainEstimate(detailed: _style == ReplyStyle.detail)
-          : guided ?? _conversation?.answer(question);
+          : guided ?? guarded ?? _conversation?.answer(question);
       _lastEstimate = estimate ||
           (previous != guide?.index && _brief != null) ||
           (direct != null &&

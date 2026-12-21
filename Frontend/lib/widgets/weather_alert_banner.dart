@@ -52,8 +52,11 @@ ResolvedWeatherAlert? resolveHighestWeatherAlert(
   // 1. Official NDMA SACHET / IMD-SDMA CAP alerts (never expired)
   for (final alert in weather.officialAlerts) {
     if (alert.level == WeatherAlertLevel.none) continue;
-    final exp = alert.expires != null ? DateTime.tryParse(alert.expires!) : null;
-    if (exp != null && exp.isBefore(refNow)) continue;
+    final exp =
+        alert.expires != null ? DateTime.tryParse(alert.expires!) : null;
+    if (alert.expires != null && (exp == null || !exp.isAfter(refNow))) {
+      continue;
+    }
     final msg = (ml && alert.headlineMl.trim().isNotEmpty)
         ? alert.headlineMl.trim()
         : (alert.headlineEn.trim().isNotEmpty
@@ -73,7 +76,8 @@ ResolvedWeatherAlert? resolveHighestWeatherAlert(
 
   // 2. Current heat-stroke safety check (air temp >= 40°C or feels-like >= 42°C)
   final feelsLike = weather.feelsLike;
-  if (weather.temperature >= 40 || (feelsLike != null && feelsLike >= 42)) {
+  if (weather.isRecent(refNow) &&
+      (weather.temperature >= 40 || (feelsLike != null && feelsLike >= 42))) {
     final t = weather.temperature.round();
     final f = feelsLike?.round();
     candidates.add(ResolvedWeatherAlert(
@@ -92,7 +96,9 @@ ResolvedWeatherAlert? resolveHighestWeatherAlert(
   }
 
   // 3. IMD-aligned forecast thresholds
-  for (final day in weather.forecast) {
+  for (final day in weather.upcoming(refNow)) {
+    final when = weather.dayLabel(day, ml, refNow);
+    final forecastLabel = ml ? 'പ്രവചനം' : 'Forecast';
     final rain = day.precipitationMm;
     if (rain != null && rain >= 204.5) {
       final mm = rain.toStringAsFixed(0);
@@ -100,8 +106,8 @@ ResolvedWeatherAlert? resolveHighestWeatherAlert(
         level: WeatherAlertLevel.red,
         badge: _badgeFor(WeatherAlertLevel.red, ml: ml, isOfficial: false),
         message: ml
-            ? 'അതിതീവ്ര മഴയ്ക്ക് സാധ്യത (${mm}mm). ഉടൻ സുരക്ഷാ നടപടികൾ സ്വീകരിക്കുക; വെള്ളപ്പൊക്ക സാധ്യതയുള്ള ഇടങ്ങൾ ഒഴിവാക്കുക.'
-            : 'Extremely heavy rain forecast (${mm}mm). Take immediate action and stay away from flooded fields.',
+            ? '$when · $forecastLabel. അതിതീവ്ര മഴയ്ക്ക് സാധ്യത (${mm}mm). ഉടൻ സുരക്ഷാ നടപടികൾ സ്വീകരിക്കുക; വെള്ളപ്പൊക്ക സാധ്യതയുള്ള ഇടങ്ങൾ ഒഴിവാക്കുക.'
+            : '$when · $forecastLabel. Extremely heavy rain forecast (${mm}mm). Take immediate action and stay away from flooded fields.',
         guidance: ml
             ? 'വൈദ്യുതി/കീടനാശിനി പ്രവർത്തനങ്ങൾ നിർത്തിവയ്ക്കുക; കന്നുകാലികളെ സുരക്ഷിത സ്ഥാനത്തേക്ക് മാറ്റുക.'
             : 'Halt spraying and electrical work; move livestock to safe shelter.',
@@ -113,8 +119,8 @@ ResolvedWeatherAlert? resolveHighestWeatherAlert(
         level: WeatherAlertLevel.orange,
         badge: _badgeFor(WeatherAlertLevel.orange, ml: ml, isOfficial: false),
         message: ml
-            ? 'വളരെ ശക്തമായ മഴയ്ക്ക് സാധ്യത (${mm}mm). നീർച്ചാലുകൾ വൃത്തിയാക്കുക; വിളവെടുത്തവ സുരക്ഷിതമായി സൂക്ഷിക്കുക.'
-            : 'Very heavy rain forecast (${mm}mm). Clear drainage channels and protect harvested produce.',
+            ? '$when · $forecastLabel. വളരെ ശക്തമായ മഴയ്ക്ക് സാധ്യത (${mm}mm). നീർച്ചാലുകൾ വൃത്തിയാക്കുക; വിളവെടുത്തവ സുരക്ഷിതമായി സൂക്ഷിക്കുക.'
+            : '$when · $forecastLabel. Very heavy rain forecast (${mm}mm). Clear drainage channels and protect harvested produce.',
         guidance: ml
             ? 'മഴ കഴിയുന്നത് വരെ സ്പ്രേയിംഗ് മാറ്റിവയ്ക്കുക.'
             : 'Postpone spraying until heavy rain passes.',
@@ -126,8 +132,8 @@ ResolvedWeatherAlert? resolveHighestWeatherAlert(
         level: WeatherAlertLevel.yellow,
         badge: _badgeFor(WeatherAlertLevel.yellow, ml: ml, isOfficial: false),
         message: ml
-            ? 'കനത്ത മഴയ്ക്ക് സാധ്യതയുണ്ട് (${mm}mm). പാടത്ത് വെള്ളക്കെട്ട് ഒഴിവാക്കാൻ നീർച്ചാലുകൾ ഒരുക്കുക; സ്പ്രേയിംഗ് മാറ്റിവയ്ക്കുക.'
-            : 'Heavy rain expected (${mm}mm). Improve field drainage and postpone spraying.',
+            ? '$when · $forecastLabel. കനത്ത മഴയ്ക്ക് സാധ്യതയുണ്ട് (${mm}mm). പാടത്ത് വെള്ളക്കെട്ട് ഒഴിവാക്കാൻ നീർച്ചാലുകൾ ഒരുക്കുക; സ്പ്രേയിംഗ് മാറ്റിവയ്ക്കുക.'
+            : '$when · $forecastLabel. Heavy rain expected (${mm}mm). Improve field drainage and postpone spraying.',
         sourceLabel: 'Open-Meteo',
       ));
     }
@@ -138,8 +144,8 @@ ResolvedWeatherAlert? resolveHighestWeatherAlert(
         level: WeatherAlertLevel.orange,
         badge: ml ? 'അതിശൈത്യ മുന്നറിയിപ്പ്' : 'FROST ALERT',
         message: ml
-            ? 'അതിശൈത്യ സാധ്യത ($tMin°C). ലോലമായ വിളകൾക്ക് സംരക്ഷണം നൽകുക.'
-            : 'Frost risk expected ($tMin°C). Protect sensitive crops.',
+            ? '$when · $forecastLabel. അതിശൈത്യ സാധ്യത ($tMin°C). ലോലമായ വിളകൾക്ക് സംരക്ഷണം നൽകുക.'
+            : '$when · $forecastLabel. Frost risk expected ($tMin°C). Protect sensitive crops.',
         sourceLabel: 'Open-Meteo',
       ));
     }
@@ -148,10 +154,11 @@ ResolvedWeatherAlert? resolveHighestWeatherAlert(
       final temp = day.maxTemp.toStringAsFixed(0);
       candidates.add(ResolvedWeatherAlert(
         level: WeatherAlertLevel.heatStroke,
-        badge: _badgeFor(WeatherAlertLevel.heatStroke, ml: ml, isOfficial: false),
+        badge:
+            _badgeFor(WeatherAlertLevel.heatStroke, ml: ml, isOfficial: false),
         message: ml
-            ? 'ഉഷ്ണതരംഗ / സൂര്യാഘാത സാധ്യത ($temp°C). പകൽ 11–3 വരെ തുറസ്സായ കൃഷിപ്പണി ഒഴിവാക്കുക.'
-            : 'Heat wave / heat stroke risk ($temp°C). Avoid open-field work between 11 AM and 3 PM.',
+            ? '$when · $forecastLabel. ഉഷ്ണതരംഗ / സൂര്യാഘാത സാധ്യത ($temp°C). പകൽ 11–3 വരെ തുറസ്സായ കൃഷിപ്പണി ഒഴിവാക്കുക.'
+            : '$when · $forecastLabel. Heat stroke risk ($temp°C). Avoid open-field work between 11 AM and 3 PM.',
         guidance: _heatStrokeGuidance(ml),
         sourceLabel: 'Open-Meteo',
       ));
@@ -161,29 +168,17 @@ ResolvedWeatherAlert? resolveHighestWeatherAlert(
         level: WeatherAlertLevel.yellow,
         badge: ml ? 'ചൂട് മുന്നറിയിപ്പ്' : 'HEAT ADVISORY',
         message: ml
-            ? 'ചൂട് കൂടാൻ സാധ്യതയുണ്ട് ($temp°C). ജലസേചനം ശ്രദ്ധിക്കുക; ഉച്ചസമയത്തെ കൃഷിപ്പണി ഒഴിവാക്കുക.'
-            : 'High temperature expected ($temp°C). Check irrigation and avoid field work during peak heat.',
+            ? '$when · $forecastLabel. ചൂട് കൂടാൻ സാധ്യതയുണ്ട് ($temp°C). ജലസേചനം ശ്രദ്ധിക്കുക; ഉച്ചസമയത്തെ കൃഷിപ്പണി ഒഴിവാക്കുക.'
+            : '$when · $forecastLabel. It may get hot ($temp°C). Check irrigation and avoid field work during peak heat.',
         sourceLabel: 'Open-Meteo',
       ));
     }
   }
 
-  // 4. Legacy advisory string fallback
-  final advisory = weather.agriculturalAdvisory?.trim();
-  if (advisory != null &&
-      RegExp(r'warning|alert|heat|heavy rain|flood|drought',
-              caseSensitive: false)
-          .hasMatch(advisory)) {
-    candidates.add(ResolvedWeatherAlert(
-      level: WeatherAlertLevel.yellow,
-      badge: _badgeFor(WeatherAlertLevel.yellow, ml: ml, isOfficial: false),
-      message: advisory,
-    ));
-  }
-
   if (candidates.isEmpty) return null;
-  candidates.sort((a, b) => b.level.priority.compareTo(a.level.priority));
-  return candidates.first;
+  // Keep official alerts first and prefer the earliest forecast on a tie.
+  return candidates
+      .reduce((a, b) => b.level.priority > a.level.priority ? b : a);
 }
 
 String _heatStrokeGuidance(bool ml) => ml
@@ -244,11 +239,13 @@ class WeatherAlertBanner extends StatelessWidget {
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
             ),
-            border: Border.all(color: style.border, width: style.isSevere ? 1.8 : 1.4),
+            border: Border.all(
+                color: style.border, width: style.isSevere ? 1.8 : 1.4),
             borderRadius: BorderRadius.circular(18),
             boxShadow: [
               BoxShadow(
-                color: style.shadow.withValues(alpha: style.isSevere ? 0.30 : 0.14),
+                color: style.shadow
+                    .withValues(alpha: style.isSevere ? 0.30 : 0.14),
                 blurRadius: style.isSevere ? 16 : 12,
                 offset: const Offset(0, 5),
               ),
@@ -290,7 +287,8 @@ class WeatherAlertBanner extends StatelessWidget {
                         height: 1.4,
                       ),
                     ),
-                    if (alert.guidance != null && alert.guidance!.isNotEmpty) ...[
+                    if (alert.guidance != null &&
+                        alert.guidance!.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Text(
                         alert.guidance!,

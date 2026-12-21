@@ -7,6 +7,9 @@ class CropBrief {
   final bool ml, leading;
   final CropScenario? scenario;
   final num cost, earnings;
+  final int? durationDays;
+  final num? downside;
+  final num? investment;
   final Map<String, num> alternatives;
   const CropBrief(
       {required this.name,
@@ -14,6 +17,9 @@ class CropBrief {
       required this.leading,
       required this.cost,
       required this.earnings,
+      this.durationDays,
+      this.downside,
+      this.investment,
       this.alternatives = const {},
       this.scenario});
 
@@ -39,15 +45,39 @@ class CropBrief {
           ? t('Estimated net profit', 'പ്രതീക്ഷിക്കുന്ന അറ്റലാഭം')
           : t('After cultivation costs', 'കൃഷിച്ചെലവ് കഴിഞ്ഞ്');
   String get caution => scenario == null
-      ? t('Estimate for one harvest', 'ഒരു വിളവെടുപ്പിന്റെ ഏകദേശ കണക്ക്')
+      ? cycleSummary
       : t('Before extra transport, family labour and interest.',
           'അധിക യാത്രച്ചെലവ്, കുടുംബാധ്വാനം, പലിശ എന്നിവ കുറയ്ക്കണം.');
+  String get cycleSummary {
+    final days = durationDays;
+    final low = downside;
+    return [
+      if (days != null && days > 0)
+        t('One crop cycle takes about $days days.',
+            'ഒരു വിളക്കാലം ഏകദേശം $days ദിവസമാണ്.')
+      else
+        t('Cycle length unknown.', 'വിളക്കാലത്തിന്റെ ദൈർഘ്യം ലഭ്യമല്ല.'),
+      if (low == null || !low.isFinite)
+        t('Downside estimate unavailable.',
+            'പ്രതികൂല സാഹചര്യത്തിലെ കണക്ക് ലഭ്യമല്ല.')
+      else if (low.abs() < 0.5)
+        t('In a weaker season you could just cover costs.',
+            'പ്രതികൂല സാഹചര്യത്തിൽ ചെലവ് മാത്രം തിരികെ കിട്ടിയേക്കാം.')
+      else if (low < 0)
+        t('In a weaker season you could lose ${money(low.abs())}.',
+            'പ്രതികൂല സാഹചര്യത്തിൽ ${money(low.abs())} നഷ്ടം വരാം.')
+      else
+        t('In a weaker season you might keep ${money(low)} after costs. This is not guaranteed.',
+            'പ്രതികൂല സാഹചര്യത്തിൽ ചെലവ് കഴിഞ്ഞ് ${money(low)} മിച്ചം വന്നേക്കാം. ഇത് ഉറപ്പല്ല.')
+    ].join(' ');
+  }
+
   String get intro {
     final amount = money(earnings.abs());
     if (scenario == null) {
       return t(
-          'For $name, I estimate a ${earnings < 0 ? "loss" : "profit"} of $amount this harvest. Want to go over the costs?',
-          '$name കൃഷിയിൽ ഇത്തവണ ഏകദേശം $amount ${earnings < 0 ? "നഷ്ടം" : "ലാഭം"} വരാം. ചെലവ് നോക്കട്ടേ?');
+          'For $name, I estimate a ${earnings < 0 ? "loss" : "profit"} of $amount this harvest. $caution Want to go over the costs?',
+          '$name കൃഷിയിൽ ഇത്തവണ ഏകദേശം $amount ${earnings < 0 ? "നഷ്ടം" : "ലാഭം"} വരാം. $caution ചെലവ് നോക്കട്ടേ?');
     }
     final result = earnings < 0
         ? t('a loss of $amount', '$amount നഷ്ടം')
@@ -99,7 +129,93 @@ class CropBrief {
           t('Yield', 'വിളവ്')
         ]
       ];
+
+  /// A verified card has a fixed estimate, not a model for new inputs.
+  /// Handle changed assumptions before generic profit or reply-style matching.
+  String? fixedEstimateReply(String question) {
+    if (scenario != null) return null;
+    final q = question.trim().toLowerCase();
+    bool has(List<String> words) => words.any(q.contains);
+    if (RegExp(r'\b(budget|afford|cash|investment|upfront|capital|loan|borrow)\b')
+            .hasMatch(q) ||
+        has([
+          'can i spend',
+          'i have only',
+          'ബജറ്റ്',
+          'ബഡ്ജറ്റ്',
+          'മുതൽമുടക്ക്',
+          'കയ്യിൽ',
+          'കൈയിൽ',
+          'പണം',
+          'വായ്പ'
+        ])) {
+      final amount = investment;
+      return [
+        if (amount != null && amount.isFinite && amount >= 0)
+          t('Estimated cultivation investment for $name is ${money(amount)}.',
+              '$name കൃഷിക്ക് ഏകദേശം ${money(amount)} മുതൽമുടക്ക് വേണം.')
+        else
+          t('I don’t have a separate cultivation investment estimate for $name.',
+              '$name കൃഷിയുടെ മുതൽമുടക്ക് പ്രത്യേകം കണക്കാക്കിയിട്ടില്ല.'),
+        t('Recorded costs for the whole cycle total ${money(cost)}, including selling costs. Check which bills are due before harvest.',
+            'വിൽപ്പനച്ചെലവ് ഉൾപ്പെടെ ഒരു വിളക്കാലത്തെ രേഖപ്പെടുത്തിയ ആകെ ചെലവ് ${money(cost)} ആണ്. വിളവെടുപ്പിന് മുമ്പ് ഏതൊക്കെ തുക നൽകണമെന്ന് പരിശോധിക്കുക.')
+      ].join(' ');
+    }
+    final moneyQuestion = has([
+      'profit',
+      'income',
+      'earn',
+      'cost',
+      'expense',
+      'balance',
+      'take home',
+      'return',
+      'ലാഭ',
+      'വരുമാന',
+      'കിട്ടും',
+      'മിച്ചം',
+      'ചെലവ',
+      'ചിലവ'
+    ]);
+    if (has([
+          'price',
+          'yield',
+          'buyer offer',
+          'break even',
+          'breakeven',
+          'extra cost',
+          'additional cost',
+          'വില',
+          'വിളവ്',
+          'വിളവു',
+          'അധിക ചെലവ',
+          'അധികച്ചെലവ'
+        ]) ||
+        (moneyQuestion &&
+            (RegExp(r'[0-9൦-൯₹%]|\b(if|more|less|lower|higher|change|extra|additional|without|falls?|drops?|rises?)\b')
+                    .hasMatch(q) ||
+                has([
+                  'കുറയ',
+                  'കുറഞ്ഞ',
+                  'കൂടിയ',
+                  'കൂടുതൽ',
+                  'അധിക',
+                  'എങ്കിൽ',
+                  'ആയാൽ'
+                ])))) {
+      return t(
+          'I can’t recalculate profit for that change from this card. Multiply the quantity you can sell by the new unit price, then subtract all costs. Check Details and count transport only once.',
+          'ഈ മാറ്റത്തിന് അനുസരിച്ചുള്ള ലാഭം ഈ കാർഡിൽ നിന്ന് കണക്കാക്കാൻ കഴിയില്ല. വിൽക്കാവുന്ന അളവിനെ യൂണിറ്റ് വില കൊണ്ട് ഗുണിച്ച് ആകെ ചെലവ് കുറയ്ക്കുക. വിശദാംശങ്ങൾ നോക്കി യാത്രാച്ചെലവ് ഒരിക്കൽ മാത്രം ഉൾപ്പെടുത്തുക.');
+    }
+    if (has(['loss', 'risk', 'downside', 'നഷ്ട', 'അപകടസാധ്യത'])) {
+      return cycleSummary;
+    }
+    return null;
+  }
+
   String? reply(String question) {
+    final guarded = fixedEstimateReply(question);
+    if (guarded != null) return guarded;
     final q = question.trim().toLowerCase();
     bool has(List<String> words) => words.any(q.contains);
     final s = scenario;
@@ -174,6 +290,11 @@ class CropBrief {
     }
     if (has(['why', 'എന്തുകൊണ്ട്', 'എന്ത് കൊണ്ട്'])) return why;
     if (has(['cost', 'expense', 'spend', 'ചെലവ്', 'ചിലവ്'])) {
+      if (s == null) {
+        return t(
+            'Recorded costs for $name total ${money(cost)} for one cycle, including selling costs.',
+            '$name കൃഷിയിൽ വിൽപ്പനച്ചെലവ് ഉൾപ്പെടെ ഒരു വിളക്കാലത്തെ രേഖപ്പെടുത്തിയ ആകെ ചെലവ് ${money(cost)} ആണ്.');
+      }
       return t('$name costs about ${money(cost)} to grow on this plot.',
           'ഈ സ്ഥലത്ത് $name കൃഷി ചെയ്യാൻ ഏകദേശം ${money(cost)} വേണം.');
     }

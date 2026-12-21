@@ -15,7 +15,7 @@ class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
 
   @override
-  _LoginScreenState createState() => _LoginScreenState();
+  ConsumerState<LoginScreen> createState() => _LoginScreenState();
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
@@ -42,7 +42,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   void dispose() {
-    _speech.stop();
+    if (_isListening) _speech.stop().catchError((Object _) {});
     phoneController.dispose();
     super.dispose();
   }
@@ -53,38 +53,51 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (mounted) setState(() => _isListening = false);
       return;
     }
-    final available = await _speech.initialize();
-    if (!available) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('Microphone speech input is unavailable.')),
-        );
-      }
-      return;
-    }
-    final langCode = ref.read(localeProvider).languageCode;
-    final speechLocale = supportedLanguages
-        .firstWhere((language) => language.code == langCode,
-            orElse: () => supportedLanguages.first)
-        .speechLocale;
-    setState(() => _isListening = true);
-    await _speech.listen(
-      localeId: speechLocale,
-      listenFor: const Duration(seconds: 8),
-      onResult: (result) {
-        final digits = result.recognizedWords.replaceAll(RegExp(r'\D'), '');
-        if (digits.isNotEmpty && digits.length <= 10) {
-          phoneController.value = TextEditingValue(
-            text: digits,
-            selection: TextSelection.collapsed(offset: digits.length),
-          );
-        }
-        if (result.finalResult && mounted) {
+    try {
+      final available = await _speech.initialize(onStatus: (status) {
+        if (mounted && (status == 'done' || status == 'notListening')) {
           setState(() => _isListening = false);
         }
-      },
-    );
+      });
+      if (!mounted) return;
+      if (!available) {
+        _voiceUnavailable();
+        return;
+      }
+      final langCode = ref.read(localeProvider).languageCode;
+      final speechLocale = supportedLanguages
+          .firstWhere((language) => language.code == langCode,
+              orElse: () => supportedLanguages.first)
+          .speechLocale;
+      setState(() => _isListening = true);
+      await _speech.listen(
+        listenOptions: stt.SpeechListenOptions(
+            localeId: speechLocale, listenFor: const Duration(seconds: 8)),
+        onResult: (result) {
+          if (!mounted) return;
+          final digits = result.recognizedWords.replaceAll(RegExp(r'\D'), '');
+          if (digits.isNotEmpty && digits.length <= 10) {
+            phoneController.value = TextEditingValue(
+              text: digits,
+              selection: TextSelection.collapsed(offset: digits.length),
+            );
+          }
+          if (result.finalResult && mounted) {
+            setState(() => _isListening = false);
+          }
+        },
+      );
+    } catch (_) {
+      if (mounted) _voiceUnavailable();
+    }
+  }
+
+  void _voiceUnavailable() {
+    setState(() => _isListening = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(L10n.get(
+            'Voice input unavailable. Type your mobile number.',
+            'ശബ്ദം ലഭ്യമല്ല. മൊബൈൽ നമ്പർ ടൈപ്പ് ചെയ്യുക.'))));
   }
 
   String? _normalizeInput(String raw) {
@@ -190,6 +203,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Widget build(BuildContext context) {
     AppState.watchAll(ref);
     final selectedCode = ref.watch(localeProvider).languageCode;
+    final ml = selectedCode == 'ml';
+    final compact = MediaQuery.sizeOf(context).width < 360 ||
+        MediaQuery.textScalerOf(context).scale(16) > 20;
     final selectedLanguage = supportedLanguages.firstWhere(
       (language) => language.code == selectedCode,
       orElse: () => supportedLanguages.first,
@@ -201,25 +217,29 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         backgroundColor: const Color(0xFF2E7D32),
         foregroundColor: Colors.white,
         titleSpacing: 16,
-        title: Row(
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Container(
-                color: Colors.white,
-                padding: const EdgeInsets.all(2),
-                child: Image.asset('assets/images/logo.png',
-                    width: 30, height: 30),
+        title: compact
+            ? const Text('AgriKey',
+                maxLines: 1, overflow: TextOverflow.ellipsis)
+            : Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      color: Colors.white,
+                      padding: const EdgeInsets.all(2),
+                      child: Image.asset('assets/images/logo.png',
+                          width: 30, height: 30),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  const Text('AGRI KEY',
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                ],
               ),
-            ),
-            const SizedBox(width: 10),
-            const Text('AGRI KEY',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-          ],
-        ),
         actions: [
           PopupMenuButton<AppLanguage>(
-            tooltip: 'Choose language',
+            tooltip: ml ? 'ഭാഷ തിരഞ്ഞെടുക്കുക' : 'Choose language',
             onSelected: (language) {
               ref
                   .read(localeProvider.notifier)
@@ -228,10 +248,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             itemBuilder: (context) => supportedLanguages
                 .map((language) => PopupMenuItem<AppLanguage>(
                       value: language,
-                      child: Row(
+                      child: Wrap(
+                        spacing: 10,
                         children: [
                           SizedBox(
-                            width: 92,
                             child: Text(language.nativeName,
                                 style: const TextStyle(
                                     fontWeight: FontWeight.w600)),
@@ -242,24 +262,27 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       ),
                     ))
                 .toList(),
-            child: Container(
-              height: 38,
-              margin: const EdgeInsets.only(right: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: .14),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.language, size: 17),
-                  const SizedBox(width: 6),
-                  Text(selectedLanguage.nativeName,
-                      style: const TextStyle(
-                          fontSize: 12, fontWeight: FontWeight.bold)),
-                ],
-              ),
-            ),
+            child: compact
+                ? const Padding(
+                    padding: EdgeInsets.all(14), child: Icon(Icons.language))
+                : Container(
+                    height: 48,
+                    margin: const EdgeInsets.only(right: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: .14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.language, size: 17),
+                        const SizedBox(width: 6),
+                        Text(selectedLanguage.nativeName,
+                            style: const TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                  ),
           ),
         ],
       ),
@@ -327,19 +350,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Expanded(
-                              child: Text(
-                                L10n.get('Mobile number', 'മൊബൈൽ നമ്പർ',
-                                    'मोबाइल नंबर', 'மொபைல் எண்'),
-                                style: const TextStyle(
-                                    fontSize: 14, fontWeight: FontWeight.w700),
-                              ),
+                            Text(
+                              L10n.get('Mobile number', 'മൊബൈൽ നമ്പർ',
+                                  'मोबाइल नंबर', 'மொபைல் எண்'),
+                              style: const TextStyle(
+                                  fontSize: 14, fontWeight: FontWeight.w700),
                             ),
                             TextButton.icon(
-                              onPressed: () => TTSService.speak(
-                                  'Enter your mobile number to continue.'),
+                              onPressed: () => TTSService.speak(ml
+                                  ? 'തുടരാൻ നിങ്ങളുടെ മൊബൈൽ നമ്പർ നൽകുക.'
+                                  : 'Enter your mobile number to continue.'),
                               icon: const Icon(Icons.volume_up_outlined,
                                   size: 17),
                               label: Text(L10n.get(
@@ -364,13 +388,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                 fontWeight: FontWeight.bold,
                                 color: Colors.black87,
                                 fontSize: 16),
-                            hintText: '10-digit mobile number',
+                            hintText:
+                                ml ? '10 അക്ക നമ്പർ' : '10-digit mobile number',
                             filled: true,
                             fillColor: Colors.white,
                             suffixIcon: IconButton(
                               tooltip: _isListening
-                                  ? 'Stop voice input'
-                                  : 'Speak mobile number',
+                                  ? (ml
+                                      ? 'ശബ്ദ ഇൻപുട്ട് നിർത്തുക'
+                                      : 'Stop voice input')
+                                  : (ml
+                                      ? 'മൊബൈൽ നമ്പർ പറയുക'
+                                      : 'Speak mobile number'),
                               onPressed: _listenForPhoneNumber,
                               icon: Icon(
                                   _isListening ? Icons.mic : Icons.mic_none,
@@ -391,8 +420,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           ),
                         ),
                         const SizedBox(height: 14),
-                        SizedBox(
-                          height: 52,
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 52),
                           child: ElevatedButton(
                             onPressed: _isLoading ? null : sendOtp,
                             style: ElevatedButton.styleFrom(
@@ -422,8 +451,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                             'மொபைல் எண் மூலம் தொடரவும்',
                                           ),
                                           textAlign: TextAlign.center,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
                                           style: const TextStyle(
                                               fontSize: 14,
                                               fontWeight: FontWeight.bold),
@@ -442,8 +469,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             Expanded(
                               child: Text(
                                 L10n.get(
-                                  'OTP verification is secure. WebOTP SMS ready.',
-                                  'OTP സുരക്ഷിതമാണ്. WebOTP SMS തയ്യാറാണ്.',
+                                  'We’ll send a verification code by SMS.',
+                                  'SMS വഴി സ്ഥിരീകരണ കോഡ് അയയ്ക്കും.',
                                 ),
                                 style: const TextStyle(
                                     fontSize: 11, color: Colors.black54),
@@ -469,10 +496,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       color: Color(0xFF2E7D32)),
                   label: Text(
                     L10n.get(
-                      'Explore Live Market Prices (Guest Mode)',
-                      'തത്സമയ മാർക്കറ്റ് വിലകൾ കാണുക (അതിഥി മോഡ്)',
-                      'लाइव मंडी भाव देखें (अतिथि मोड)',
-                      'நேரலை சந்தை விலைகளைப் பார்க்கவும்',
+                      'Check market prices as a guest',
+                      'ലോഗിൻ ചെയ്യാതെ വിപണി വിലകൾ കാണുക',
+                      'मंडी भाव देखें (अतिथि मोड)',
+                      'சந்தை விலைகளைப் பார்க்கவும்',
                     ),
                     style: const TextStyle(
                         color: Color(0xFF2E7D32), fontWeight: FontWeight.bold),

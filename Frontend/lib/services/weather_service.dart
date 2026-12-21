@@ -10,6 +10,30 @@ class WeatherService {
 
   static WeatherData? get cachedWeather => _lastCachedWeather;
 
+  static DateTime? observationTime(
+      Object? raw, int? offsetSeconds, DateTime now) {
+    if (raw is! String ||
+        !RegExp(r'^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d').hasMatch(raw)) {
+      return null;
+    }
+    final date = DateTime.tryParse('${raw.substring(0, 10)}T00:00:00Z');
+    if (date == null ||
+        !date.toIso8601String().startsWith(raw.substring(0, 10))) {
+      return null;
+    }
+    final zoned = RegExp(r'(Z|[+-]\d{2}:?\d{2})$').hasMatch(raw);
+    final time = zoned
+        ? DateTime.tryParse(raw)
+        : DateTime.tryParse('${raw}Z')
+            ?.subtract(Duration(seconds: offsetSeconds ?? 19800));
+    if (time == null) return null;
+    final age = now.difference(time);
+    if (age < const Duration(minutes: -15) || age > const Duration(hours: 3)) {
+      return null;
+    }
+    return time.toLocal();
+  }
+
   /// Fetches real-time weather from backend or Open-Meteo.
   /// Strictly fails closed: Returns null if weather cannot be fetched. Never fabricates values.
   static Future<WeatherData?> fetchWeather({double? lat, double? lng}) async {
@@ -48,23 +72,28 @@ class WeatherService {
           final windVal = (current['wind_speed_kmh'] as num?)?.toDouble();
           final rainVal = (current['precipitation_mm'] as num?)?.toDouble();
           final rawForecast = data['forecast'] as List<dynamic>? ?? [];
-          final alerts = data['alerts'] as List<dynamic>? ?? [];
 
-          if (tempVal != null &&
+          final observed = observationTime(data['timestamp'],
+              (data['utc_offset_seconds'] as num?)?.toInt(), DateTime.now());
+          if (observed != null &&
+              tempVal != null &&
+              tempVal.isFinite &&
               humidVal != null &&
+              humidVal >= 0 &&
+              humidVal <= 100 &&
               windVal != null &&
+              windVal.isFinite &&
+              windVal >= 0 &&
               rainVal != null &&
+              rainVal.isFinite &&
+              rainVal >= 0 &&
               current['weather_code'] is num) {
             final forecastList = rawForecast
                 .where((f) =>
                     f is Map &&
                     f['date'] != null &&
-                    [
-                      'temperature_min_c',
-                      'temperature_max_c',
-                      'weather_code',
-                      'precipitation_probability_percent'
-                    ].every((k) => f[k] is num))
+                    ['temperature_min_c', 'temperature_max_c', 'weather_code']
+                        .every((k) => f[k] is num))
                 .map((f) {
               final item = f as Map<String, dynamic>;
               return ForecastDay(
@@ -75,17 +104,9 @@ class WeatherService {
                 condition: _mapWeatherCode(item['weather_code'] as int? ?? 0),
                 rainfallProbability:
                     (item['precipitation_probability_percent'] as num?)
-                            ?.toDouble() ??
-                        0.0,
+                        ?.toDouble(),
               );
             }).toList();
-
-            String? alertMsg;
-            if (alerts.isNotEmpty) {
-              final firstAlert = alerts.first as Map<String, dynamic>;
-              alertMsg =
-                  "${firstAlert['title'] ?? 'Alert'}: ${firstAlert['description'] ?? ''}";
-            }
 
             final weatherData = WeatherData(
               latitude: latitude,
@@ -107,8 +128,7 @@ class WeatherService {
                   (current['soil_moisture_0_to_1cm_m3_m3'] as num?)?.toDouble(),
               forecast: forecastList,
               officialAlerts: await officialAlertsFuture,
-              agriculturalAdvisory: alertMsg,
-              updatedAt: DateTime.now(),
+              updatedAt: observed,
             );
 
             _lastCachedWeather = weatherData;
@@ -156,10 +176,20 @@ class WeatherService {
                   : null;
           final wCode = (current['weather_code'] as num?)?.toInt() ?? 0;
 
-          if (tempVal != null &&
+          final observed = observationTime(current['time'],
+              (data['utc_offset_seconds'] as num?)?.toInt(), DateTime.now());
+          if (observed != null &&
+              tempVal != null &&
+              tempVal.isFinite &&
               humidVal != null &&
+              humidVal >= 0 &&
+              humidVal <= 100 &&
               windVal != null &&
+              windVal.isFinite &&
+              windVal >= 0 &&
               rainVal != null &&
+              rainVal.isFinite &&
+              rainVal >= 0 &&
               current['weather_code'] is num) {
             final times = (daily['time'] as List<dynamic>? ?? []);
             final maxTemps =
@@ -174,7 +204,7 @@ class WeatherService {
 
             final forecastList = <ForecastDay>[];
             for (int i = 0; i < times.length; i++) {
-              if ([minTemps, maxTemps, dailyCodes, dailyProbs]
+              if ([minTemps, maxTemps, dailyCodes]
                   .any((list) => i >= list.length || list[i] is! num)) {
                 continue;
               }
@@ -194,9 +224,9 @@ class WeatherService {
                             ?.toInt() ??
                         0),
                 rainfallProbability:
-                    (dailyProbs.length > i ? dailyProbs[i] as num? : null)
-                            ?.toDouble() ??
-                        0.0,
+                    i < dailyProbs.length && dailyProbs[i] is num
+                        ? (dailyProbs[i] as num).toDouble()
+                        : null,
               ));
             }
 
@@ -219,7 +249,7 @@ class WeatherService {
               topsoilMoistureM3M3: topsoilMoisture,
               forecast: forecastList,
               officialAlerts: await officialAlertsFuture,
-              updatedAt: DateTime.now(),
+              updatedAt: observed,
             );
 
             _lastCachedWeather = weatherData;

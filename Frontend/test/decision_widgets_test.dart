@@ -235,7 +235,7 @@ void main() {
         'missing_evidence': ['cost_coverage'],
       },
     ))));
-    for (final value in ['Observed price', 'AGMARKNET', 'Estimated soil', 'ISRIC', 'stale', 'cost coverage']) {
+    for (final value in ['Observed price', 'AGMARKNET', 'Estimated soil', 'ISRIC', 'stale', 'Check all growing costs']) {
       expect(find.textContaining(value, findRichText: true), findsOneWidget);
     }
     expect(find.textContaining('Prediction interval', findRichText: true), findsNothing);
@@ -262,11 +262,22 @@ void main() {
     ))));
 
     expect(find.textContaining('Paddy', findRichText: true), findsOneWidget);
-    expect(find.textContaining('promoted, validated price forecast', findRichText: true), findsOneWidget);
-    expect(find.textContaining('complete cultivation costs', findRichText: true), findsOneWidget);
+    expect(find.textContaining('No verified price forecast ready to use', findRichText: true), findsOneWidget);
+    expect(find.textContaining('Check all growing costs', findRichText: true), findsOneWidget);
     expect(find.textContaining('not promoted', findRichText: true), findsOneWidget);
     expect(find.textContaining('Banana', findRichText: true), findsOneWidget);
-    expect(find.textContaining('soil ph', findRichText: true), findsOneWidget);
+    expect(find.textContaining('Check soil pH', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('Malayalam explains missing price and harvest information', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DecisionEvidence(
+      malayalam: true,
+      status: {
+        'financial_missing_evidence': ['price_forecast', 'yield_forecast'],
+      },
+    ))));
+    expect(find.textContaining('വില പ്രവചനം ലഭ്യമല്ല', findRichText: true), findsOneWidget);
+    expect(find.textContaining('വിളവിന്റെ കണക്ക് ലഭ്യമല്ല', findRichText: true), findsOneWidget);
   });
 
   testWidgets('verified interval, dates and coverage are kept with the forecast', (tester) async {
@@ -704,8 +715,8 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.textContaining('promoted, validated price forecast', findRichText: true),
-      findsOneWidget,
+      find.textContaining('No verified price forecast ready to use', findRichText: true),
+      findsNWidgets(2), // Paddy and the plot-wide list of missing information.
     );
   });
 }

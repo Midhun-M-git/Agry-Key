@@ -240,6 +240,16 @@ def ingest_data_gov_cmd(
         db.close()
 
 
+def market_coverage_cmd(district: str):
+    """Report local evidence without triggering provider calls or reading farmer data."""
+    from app.services.crop_advice_availability import kerala_market_coverage
+
+    if not district.strip():
+        raise SystemExit("Choose a Kerala district.")
+    with SessionLocal() as db:
+        print(json.dumps(kerala_market_coverage(db, district), indent=2))
+
+
 def ingestion_status_cmd():
     from app.routers.data_quality import build_data_quality_status
     db = SessionLocal()
@@ -301,6 +311,9 @@ def main():
 
     subparsers.add_parser("ingestion-status", help="Inspect data.gov.in status, coverage, checkpoints, and quality")
 
+    coverage = subparsers.add_parser("market-coverage", help="Check Kerala crop price coverage without fetching data")
+    coverage.add_argument("--district", required=True, help="District name, for example Palakkad")
+
     args = parser.parse_args()
 
     if args.command == "seed-demo":
@@ -340,6 +353,8 @@ def main():
             dry_run=args.dry_run,
             local_only=args.local_only,
         )
+    elif args.command == "market-coverage":
+        market_coverage_cmd(args.district)
     elif args.command == "ingestion-status":
         ingestion_status_cmd()
     elif args.command == "verify-clean":

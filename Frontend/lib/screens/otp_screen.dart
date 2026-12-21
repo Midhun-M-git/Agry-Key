@@ -80,7 +80,8 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
 
     if (phone.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Mobile number not found. Please log in again.")),
+        const SnackBar(
+            content: Text("Mobile number not found. Please log in again.")),
       );
       Navigator.pop(context);
       return;
@@ -173,10 +174,11 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
           accessToken: accessToken,
           refreshToken: refreshToken,
         );
+        if (!mounted) return;
         ref.read(authProvider.notifier).setTokens(
-          accessToken: accessToken,
-          refreshToken: refreshToken,
-        );
+              accessToken: accessToken,
+              refreshToken: refreshToken,
+            );
       }
 
       final userName = userData["full_name"] as String? ?? "";
@@ -195,6 +197,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
         userName: userName,
         phoneNumber: phone,
       );
+      if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -228,7 +231,8 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(result["message"] ?? "Invalid or expired verification code"),
+          content:
+              Text(result["message"] ?? "Invalid or expired verification code"),
           backgroundColor: Colors.red.shade700,
         ),
       );
@@ -324,7 +328,8 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
                 borderRadius: BorderRadius.circular(20),
                 onTap: () => Navigator.pop(context),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                   decoration: BoxDecoration(
                     color: Colors.green.shade100,
                     borderRadius: BorderRadius.circular(20),
@@ -332,14 +337,15 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
+                      Flexible(
+                          child: Text(
                         phone.isNotEmpty ? phone : "+91 ----------",
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           color: Colors.green,
                           fontSize: 15,
                         ),
-                      ),
+                      )),
                       const SizedBox(width: 6),
                       const Icon(
                         Icons.edit,
@@ -352,7 +358,6 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
               ),
 
               const SizedBox(height: 35),
-
 
               // 6-digit PIN Box Visual Display with Android OTP Autofill
               GestureDetector(
@@ -369,38 +374,45 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
                         final isCurrent = index == currentCode.length;
                         final digit = isFilled ? currentCode[index] : "";
 
-                        return Container(
-                          width: 46,
-                          height: 54,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: isCurrent
-                                  ? Colors.green
-                                  : (isFilled ? Colors.green.shade600 : Colors.grey.shade300),
-                              width: isCurrent || isFilled ? 2 : 1.2,
-                            ),
-                            boxShadow: isCurrent
-                                ? [
-                                    BoxShadow(
-                                      color: Colors.green.withOpacity(0.2),
-                                      blurRadius: 8,
-                                      spreadRadius: 1,
-                                    )
-                                  ]
-                                : null,
-                          ),
-                          child: Text(
-                            digit,
-                            style: const TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.black87,
-                            ),
-                          ),
-                        );
+                        return Flexible(
+                            child: Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 2),
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                      maxWidth: 54, minHeight: 54),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: isCurrent
+                                          ? Colors.green
+                                          : (isFilled
+                                              ? Colors.green.shade600
+                                              : Colors.grey.shade300),
+                                      width: isCurrent || isFilled ? 2 : 1.2,
+                                    ),
+                                    boxShadow: isCurrent
+                                        ? [
+                                            BoxShadow(
+                                              color: Colors.green
+                                                  .withValues(alpha: 0.2),
+                                              blurRadius: 8,
+                                              spreadRadius: 1,
+                                            )
+                                          ]
+                                        : null,
+                                  ),
+                                  child: Text(
+                                    digit,
+                                    style: const TextStyle(
+                                      fontSize: 24,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.black87,
+                                    ),
+                                  ),
+                                )));
                       }),
                     ),
 
@@ -428,9 +440,9 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
               const SizedBox(height: 35),
 
               // Verify Button
-              SizedBox(
-                width: double.infinity,
-                height: 54,
+              ConstrainedBox(
+                constraints: const BoxConstraints(
+                    minHeight: 54, minWidth: double.infinity),
                 child: ElevatedButton(
                   onPressed: (_isVerifying || currentCode.length != 6)
                       ? null
@@ -454,8 +466,9 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
                             color: Colors.white,
                           ),
                         )
-                      : Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                      : Wrap(
+                          alignment: WrapAlignment.center,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             const Icon(Icons.check_circle_outline),
                             const SizedBox(width: 8),
@@ -479,8 +492,9 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
               const SizedBox(height: 20),
 
               // Resend OTP Section
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
                     L10n.get(

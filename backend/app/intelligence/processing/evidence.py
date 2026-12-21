@@ -19,6 +19,8 @@ def market_evidence():
         # Valid official observations remain useful as historical evidence;
         # recency is evaluated separately wherever a live quote is required.
         M.observation_date <= today_ist(),
+        # Reject clock-skewed imports before ranking so they cannot hide a valid quote.
+        M.fetched_at <= datetime.now(timezone.utc),
         M.modal_price > 0,
         M.price_unit.in_(set(VALID_PRICE_UNITS.values())),
         func.length(func.trim(M.official_source)) > 0,

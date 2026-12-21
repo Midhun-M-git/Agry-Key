@@ -183,7 +183,7 @@ def _format_price_entry(record: Dict[str, Any]) -> Dict[str, Any]:
         "observation_date": obs_date_str,
         "fetched_at": fetched_at_str,
         "is_live": is_live and dq == DataQuality.LIVE.value,
-        "is_fresh": is_fresh,
+        "is_fresh": is_fresh and is_live and dq == DataQuality.LIVE.value,
         "data_quality": dq,
         "validation_status": record.get("validation_status", ValidationStatus.VALID.value),
         "data_type": "reference_market_price",
@@ -224,6 +224,39 @@ def _db_row_to_dict(r: MarketPriceTrend) -> Dict[str, Any]:
     }
 
 
+def _latest_market_entries(
+    db: Session, *, district: Optional[str] = None, state: Optional[str] = None,
+    crop: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Rank valid observations in SQL so the API only loads the latest rows."""
+    m = MarketPriceTrend
+    ordering = (m.observation_date.desc(), m.fetched_at.desc(), m.id.desc())
+    rank = func.row_number().over(
+        partition_by=(
+            func.lower(m.state), func.lower(m.district), func.lower(m.mandi_name),
+            func.lower(m.commodity_name), func.lower(func.trim(func.coalesce(m.variety, ""))),
+            func.lower(func.trim(func.coalesce(m.grade, ""))),
+        ),
+        order_by=ordering,
+    )
+    query = db.query(m.id.label("price_id"), rank.label("position")).filter(*market_evidence())
+    if district and district.strip():
+        query = query.filter(func.lower(m.district) == district.strip().lower())
+    if state and state.strip():
+        query = query.filter(func.lower(m.state) == state.strip().lower())
+    if crop and crop.strip():
+        query = query.filter(m.commodity_name.ilike(f"%{crop.strip()}%"))
+
+    ranked = query.subquery()
+    rows = (
+        db.query(m)
+        .join(ranked, m.id == ranked.c.price_id)
+        .filter(ranked.c.position == 1)
+        .order_by(*ordering)
+    )
+    return [_format_price_entry(_db_row_to_dict(row)) for row in rows]
+
+
 @router.get("/prices")
 def get_mandi_prices(
     district: Optional[str] = Query(default=None, description="Filter by district name"),
@@ -235,32 +268,9 @@ def get_mandi_prices(
     Returns latest APMC mandi prices per commodity/mandi filtered by district, state, or crop.
     Excludes REJECTED and demo_seed records, and preserves honest LIVE/HISTORICAL/STALE labels.
     """
-    query = db.query(MarketPriceTrend).filter(
-        *market_evidence(),
-    )
-    if district and district.strip():
-        query = query.filter(func.lower(MarketPriceTrend.district) == district.strip().lower())
-    if state and state.strip():
-        query = query.filter(func.lower(MarketPriceTrend.state) == state.strip().lower())
-    if crop and crop.strip():
-        query = query.filter(MarketPriceTrend.commodity_name.ilike(f"%{crop.strip()}%"))
-
-    db_records = query.order_by(
-        MarketPriceTrend.observation_date.desc(),
-        MarketPriceTrend.fetched_at.desc(),
-    ).all()
-
-    if db_records:
-        # Return latest observation per (commodity, mandi, variety) so historical curves stay in /history
-        latest_entries: List[Dict[str, Any]] = []
-        seen = set()
-        for r in db_records:
-            dedupe = (r.commodity_name.lower(), r.mandi_name.lower(), (r.variety or "").lower())
-            if dedupe in seen:
-                continue
-            seen.add(dedupe)
-            latest_entries.append(_format_price_entry(_db_row_to_dict(r)))
-        return latest_entries
+    entries = _latest_market_entries(db, district=district, state=state, crop=crop)
+    if entries:
+        return entries
 
     # Apply the same checks to uncached API responses. Never substitute static quotes.
     live_items = agmarknet_fetcher.fetch_live_mandi_prices(
@@ -288,30 +298,7 @@ def search_crops(
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
     """Searches latest non-rejected commodities across all active mandis."""
-    q_clean = query.strip().lower()
-
-    db_items = (
-        db.query(MarketPriceTrend)
-        .filter(
-            MarketPriceTrend.commodity_name.ilike(f"%{q_clean}%"),
-            *market_evidence(),
-        )
-        .order_by(MarketPriceTrend.observation_date.desc(), MarketPriceTrend.fetched_at.desc())
-        .all()
-    )
-
-    if db_items:
-        latest: List[Dict[str, Any]] = []
-        seen = set()
-        for r in db_items:
-            dedupe = (r.commodity_name.lower(), r.mandi_name.lower(), (r.variety or "").lower())
-            if dedupe in seen:
-                continue
-            seen.add(dedupe)
-            latest.append(_format_price_entry(_db_row_to_dict(r)))
-        return latest
-
-    return []
+    return _latest_market_entries(db, crop=query) if query.strip() else []
 
 
 @router.get("/history")

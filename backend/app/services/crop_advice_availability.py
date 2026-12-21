@@ -74,3 +74,49 @@ def price_only_crop_options(*, db: Optional[Session], state: str, district: str)
         crop_advice_availability(crop, db=db, state=state, district=district)
         for crop in ("Cotton", "Maize", "Pulses", "Wheat")
     ]
+
+
+def kerala_market_coverage(db: Session, district: str) -> dict:
+    """Count accepted observation dates, never infer a live price or a return."""
+    from sqlalchemy import func
+    from app.intelligence.processing.evidence import today_ist
+
+    district = district.strip()
+    if not district:
+        raise ValueError("A district is required")
+    today = today_ist()
+    m = MarketPriceTrend
+    commodity = func.lower(func.trim(m.commodity_name))
+    profiles = agricultural_data_service.list_supported_crops()
+    names = {
+        p.crop_id: {p.crop_name.strip().lower(), p.canonical_market_name.strip().lower()}
+        for p in profiles
+    }
+    latest = dict(
+        db.query(commodity, func.max(m.observation_date))
+        .filter(
+            *market_evidence(),
+            m.sector == "CROP",
+            func.lower(m.state) == "kerala",
+            func.lower(m.district) == district.lower(),
+            commodity.in_(set().union(*names.values())),
+        )
+        .group_by(commodity)
+        .all()
+    )
+    crops = {}
+    for crop_id, labels in names.items():
+        day = max((latest[label] for label in labels if label in latest), default=None)
+        crops[crop_id] = {
+            "latest_observation": day.isoformat() if day else None,
+            "age_days": (today - day).days if day else None,
+            "status": "NO_MATCH" if day is None else "OBSERVED_TODAY" if day == today else "OLDER_ONLY",
+        }
+    return {
+        "state": "Kerala",
+        "district": district,
+        "checked_on_ist": today.isoformat(),
+        "catalog_crops": len(crops),
+        "observed_today": sum(row["status"] == "OBSERVED_TODAY" for row in crops.values()),
+        "crops": crops,
+    }
