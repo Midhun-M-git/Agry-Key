@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geocoding/geocoding.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../core/app_state.dart';
 import '../core/locale_provider.dart';
 import '../l10n/app_localizations.dart';
 import '../services/location_service.dart';
-import '../services/tts_service.dart';
 import 'role_selection_screen.dart';
 
 class LanguageSelectionScreen extends ConsumerStatefulWidget {
@@ -21,88 +19,19 @@ class LanguageSelectionScreen extends ConsumerStatefulWidget {
 
 class _LanguageSelectionScreenState
     extends ConsumerState<LanguageSelectionScreen> {
-  bool _hasPromptedLocation = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkFirstRunLocationJourney();
-    });
-  }
-
-  Future<void> _checkFirstRunLocationJourney() async {
-    final notifier = ref.read(localeProvider.notifier);
-    if (notifier.hasExplicitSelection) return;
-
-    final prefs = await SharedPreferences.getInstance();
-    final hasPrompted = prefs.getBool('has_prompted_regional_language') ?? false;
-    if (hasPrompted || _hasPromptedLocation || !mounted) return;
-
-    _showLocationRationaleDialog();
-  }
-
-  void _showLocationRationaleDialog() {
-    _hasPromptedLocation = true;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (dialogCtx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Row(
-          children: [
-            Icon(Icons.location_on, color: Colors.green.shade700),
-            const SizedBox(width: 8),
-            const Expanded(
-              child: Text(
-                "Location & Language",
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ],
-        ),
-        content: const SingleChildScrollView(
-          child: Text(
-            "We request your location to suggest regional market prices, local weather advisories, and the most relevant language for your district.\n\nLocation suggests a language; it never overrides your personal choice.",
-            style: TextStyle(fontSize: 14, height: 1.4, color: Colors.black87),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(dialogCtx);
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setBool('has_prompted_regional_language', true);
-            },
-            child: const Text("Choose Manually"),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(dialogCtx);
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setBool('has_prompted_regional_language', true);
-              _detectLocationAndPrompt();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.green.shade700,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text("Allow & Detect"),
-          ),
-        ],
-      ),
-    );
-  }
+  bool _detecting = false;
 
   Future<void> _detectLocationAndPrompt() async {
+    setState(() => _detecting = true);
+    var suggestedLanguage = false;
     try {
       final position = await LocationService.getCurrentLocation();
       if (!mounted || position == null) return;
 
       ref.read(locationProvider.notifier).update(
-        latitude: position.latitude,
-        longitude: position.longitude,
-      );
+            latitude: position.latitude,
+            longitude: position.longitude,
+          );
 
       final placemarks = await placemarkFromCoordinates(
         position.latitude,
@@ -111,26 +40,38 @@ class _LanguageSelectionScreenState
       if (!mounted || placemarks.isEmpty) return;
       final place = placemarks.first;
       final detectedState = place.administrativeArea ?? '';
-      final detectedDistrict = place.subAdministrativeArea ?? place.locality ?? '';
+      final detectedDistrict =
+          place.subAdministrativeArea ?? place.locality ?? '';
       if (detectedState.isEmpty && detectedDistrict.isEmpty) return;
 
-      final suggested = ref.read(localeProvider.notifier).checkLocationLanguageSuggestion(
-        regionState: detectedState,
-        district: detectedDistrict,
-      );
+      final suggested =
+          ref.read(localeProvider.notifier).checkLocationLanguageSuggestion(
+                regionState: detectedState,
+                district: detectedDistrict,
+              );
 
-      if (suggested != null && mounted) {
+      if (suggested != null &&
+          mounted &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        suggestedLanguage = true;
         _showBilingualLanguageSuggestionDialog();
       }
-    } catch (_) {}
+    } catch (_) {
+      // Language selection also works without GPS and network access.
+    } finally {
+      if (mounted) {
+        setState(() => _detecting = false);
+        if (!suggestedLanguage && ModalRoute.of(context)?.isCurrent == true) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(context.l10n.isMalayalam
+                  ? 'പട്ടികയിൽ നിന്ന് ഭാഷ തിരഞ്ഞെടുക്കുക.'
+                  : 'Choose your preferred language from the list.')));
+        }
+      }
+    }
   }
 
   void _showBilingualLanguageSuggestionDialog() {
-    TTSService.speak(
-      "നമസ്കാരം! നിങ്ങൾ കേരളത്തിലാണെന്ന് കാണുന്നു. അഗ്രി കീ മലയാളത്തിൽ ഉപയോഗിക്കാൻ താല്പര്യമുണ്ടോ?",
-      language: "Malayalam",
-    );
-
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -138,34 +79,39 @@ class _LanguageSelectionScreenState
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text(
           "Switch to Malayalam?\nമലയാളത്തിലേക്ക് മാറ്റണോ?",
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, height: 1.3),
+          style:
+              TextStyle(fontSize: 17, fontWeight: FontWeight.bold, height: 1.3),
         ),
         content: const SingleChildScrollView(
           child: Text(
-            "We noticed your farm location is in Kerala. Would you like to use Agry-Key in Malayalam?\n\nനിങ്ങൾ കേരളത്തിലാണെന്ന് കാണുന്നു. അഗ്രി-കീ മലയാളത്തിൽ ഉപയോഗിക്കാൻ താല്പര്യമുണ്ടോ?",
+            "Your device location appears to be in Kerala. Would you like to use Agry-Key in Malayalam?\n\nനിങ്ങൾ കേരളത്തിലാണെന്ന് കാണുന്നു. അഗ്രി-കീ മലയാളത്തിൽ ഉപയോഗിക്കാൻ താല്പര്യമുണ്ടോ?",
             style: TextStyle(fontSize: 14, height: 1.4, color: Colors.black87),
           ),
         ),
         actions: [
           TextButton(
             onPressed: () {
-              TTSService.stop();
               Navigator.pop(ctx);
-              ref.read(localeProvider.notifier).setLocale(const Locale('en'), isExplicit: true);
+              ref
+                  .read(localeProvider.notifier)
+                  .setLocale(const Locale('en'), isExplicit: true);
             },
-            child: const Text("Keep English\nഇംഗ്ലീഷിൽ തുടരുക", textAlign: TextAlign.center),
+            child: const Text("Keep English\nഇംഗ്ലീഷിൽ തുടരുക",
+                textAlign: TextAlign.center),
           ),
           ElevatedButton(
             onPressed: () {
-              TTSService.stop();
               Navigator.pop(ctx);
-              ref.read(localeProvider.notifier).setLocale(const Locale('ml'), isExplicit: true);
+              ref
+                  .read(localeProvider.notifier)
+                  .setLocale(const Locale('ml'), isExplicit: true);
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: Colors.green.shade700,
               foregroundColor: Colors.white,
             ),
-            child: const Text("Switch to Malayalam\nമലയാളം തിരഞ്ഞെടുക്കുക", textAlign: TextAlign.center),
+            child: const Text("Switch to Malayalam\nമലയാളം തിരഞ്ഞെടുക്കുക",
+                textAlign: TextAlign.center),
           ),
         ],
       ),
@@ -183,7 +129,9 @@ class _LanguageSelectionScreenState
       margin: const EdgeInsets.only(bottom: 12),
       child: ElevatedButton(
         onPressed: () {
-          ref.read(localeProvider.notifier).setLocale(Locale(code), isExplicit: true);
+          ref
+              .read(localeProvider.notifier)
+              .setLocale(Locale(code), isExplicit: true);
         },
         style: ElevatedButton.styleFrom(
           elevation: 0,
@@ -193,7 +141,8 @@ class _LanguageSelectionScreenState
             color: isSelected ? Colors.green : Colors.grey.shade300,
             width: isSelected ? 2.0 : 1.0,
           ),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 18),
         ),
         child: Row(
@@ -204,14 +153,17 @@ class _LanguageSelectionScreenState
                 children: [
                   Text(
                     title,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     nativeSubtitle,
                     style: TextStyle(
                       fontSize: 13,
-                      color: isSelected ? Colors.green.shade800 : Colors.grey.shade600,
+                      color: isSelected
+                          ? Colors.green.shade800
+                          : Colors.grey.shade600,
                     ),
                   ),
                 ],
@@ -251,7 +203,8 @@ class _LanguageSelectionScreenState
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(color: Colors.green.shade200),
                         ),
-                        child: Icon(Icons.eco, size: 50, color: Colors.green.shade800),
+                        child: Icon(Icons.eco,
+                            size: 50, color: Colors.green.shade800),
                       ),
                       const SizedBox(height: 12),
                       Text(
@@ -266,30 +219,42 @@ class _LanguageSelectionScreenState
                       Text(
                         l10n.appSubtitle,
                         textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
+                        style: TextStyle(
+                            fontSize: 13, color: Colors.grey.shade600),
                       ),
                       const SizedBox(height: 30),
                       Text(
                         l10n.langPromptTitle,
-                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                        style: const TextStyle(
+                            fontSize: 20, fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 6),
-                      Text(
-                        l10n.langPromptLocationRationale,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600, height: 1.3),
-                      ),
+                      if (!ref
+                          .read(localeProvider.notifier)
+                          .hasExplicitSelection)
+                        TextButton.icon(
+                          icon: const Icon(Icons.location_on_outlined),
+                          label: Text(_detecting
+                              ? (l10n.isMalayalam
+                                  ? 'പരിശോധിക്കുന്നു…'
+                                  : 'Checking…')
+                              : (l10n.isMalayalam
+                                  ? 'സ്ഥലം ഉപയോഗിച്ച് ഭാഷ നിർദ്ദേശിക്കുക'
+                                  : 'Suggest a language using my location')),
+                          onPressed:
+                              _detecting ? null : _detectLocationAndPrompt,
+                        ),
                       const SizedBox(height: 20),
                       _buildLanguageTile(
                         code: 'en',
                         title: 'English',
-                        nativeSubtitle: 'Default application language (Reviewed)',
+                        nativeSubtitle: 'Default language',
                         isSelected: currentLocale.languageCode == 'en',
                       ),
                       _buildLanguageTile(
                         code: 'ml',
                         title: 'മലയാളം',
-                        nativeSubtitle: 'Malayalam (കേരളം) (Reviewed)',
+                        nativeSubtitle: 'Malayalam',
                         isSelected: currentLocale.languageCode == 'ml',
                       ),
                       _buildLanguageTile(
@@ -334,7 +299,8 @@ class _LanguageSelectionScreenState
                           ),
                           child: Text(
                             l10n.actionConfirm,
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            style: const TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.bold),
                           ),
                         ),
                       ),

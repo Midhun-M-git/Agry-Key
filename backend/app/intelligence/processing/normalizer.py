@@ -205,7 +205,7 @@ def compute_market_data_quality(
 
     if fetched_at is not None:
         f_utc = fetched_at if fetched_at.tzinfo is not None else fetched_at.replace(tzinfo=timezone.utc)
-        if (now_utc - f_utc) > timedelta(hours=stale_hours):
+        if f_utc > now_utc or (now_utc - f_utc) > timedelta(hours=stale_hours):
             return DataQuality.STALE
 
     return DataQuality.LIVE

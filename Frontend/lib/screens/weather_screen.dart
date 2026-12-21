@@ -10,6 +10,7 @@ import '../services/weather_service.dart';
 import '../services/tts_service.dart';
 import '../services/voice_navigation_service.dart';
 import '../widgets/voice_text_field.dart';
+import '../widgets/weather_alert_banner.dart';
 import '../widgets/weather_video_banner.dart';
 import 'market_screen.dart';
 import 'profile_screen.dart';
@@ -32,6 +33,7 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
   bool _failed = false;
   bool _searching = false;
   int _request = 0;
+  DateTime? _lastAttempt;
   Timer? _timer;
 
   @override
@@ -45,7 +47,7 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
         return;
       }
-      final time = _data?.updatedAt;
+      final time = _lastAttempt;
       if (!_loading &&
           time != null &&
           DateTime.now().difference(time).inMinutes >= 15) {
@@ -57,6 +59,7 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
   }
 
   Future<void> _load({String? query}) async {
+    _lastAttempt = DateTime.now();
     final request = ++_request;
     setState(() {
       _loading = true;
@@ -128,7 +131,10 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
         titleSpacing: 0,
         title: Text(ml ? 'കാലാവസ്ഥ' : 'Weather',
             maxLines: 1,
-            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 18)),
+            style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+                fontSize: 18)),
         actions: [
           IconButton(
               icon: Icon(_searching ? Icons.close : Icons.search),
@@ -168,7 +174,7 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
                             _load(query: value.trim());
                           }
                         })),
-              if (_failed)
+              if (_failed || (w != null && !w.isRecent(DateTime.now())))
                 ListTile(
                     title: Text(l.weatherUnavailable),
                     subtitle: w == null
@@ -191,10 +197,11 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
                     scene: scene, period: period, child: _hero(w, ml)),
                 const SizedBox(height: 16),
                 _forecast(w, ml),
-                if (w.agriculturalAdvisory?.isNotEmpty == true)
+                if (resolveHighestWeatherAlert(w, ml: ml) case final alert?)
                   ListTile(
-                      leading: const Icon(Icons.agriculture_outlined),
-                      title: Text(w.agriculturalAdvisory!)),
+                      leading: const Icon(Icons.info_outline),
+                      title: Text(alert.spokenText),
+                      subtitle: Text(alert.sourceLabel ?? '')),
                 Padding(
                     padding: const EdgeInsets.all(10),
                     child: Text(l.weatherModelDisclaimer,
@@ -224,8 +231,19 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
               break;
             case 3:
               if (w != null) {
+                final now = DateTime.now();
+                final days = w.upcoming(now);
+                final alert = resolveHighestWeatherAlert(w, ml: ml, now: now);
                 TTSService.speak(
-                    '${weatherCondition(w.condition, ml)}. ${w.temperature} °C. ${l.weatherHumidity} ${w.humidity}%. ${l.weatherWind} ${w.windSpeedKmH} km/h.',
+                    [
+                      if (alert != null) alert.spokenText,
+                      if (!w.isRecent(now))
+                        l.weatherUnavailable
+                      else
+                        '${weatherCondition(w.condition, ml)}. ${w.temperature} °C. ${l.weatherHumidity} ${w.humidity}%. ${l.weatherWind} ${w.windSpeedKmH} km/h.',
+                      for (final day in days.take(2))
+                        '${w.dayLabel(day, ml, now)}. ${day.rainSummary(ml)}',
+                    ].join(' '),
                     language: ml ? 'ml' : 'en');
               }
               break;
@@ -303,6 +321,10 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
                   '${ml ? 'അനുഭവപ്പെടുന്നത്' : 'Feels like'} ${w.feelsLike!.toStringAsFixed(1)}°C'
               ].join(' · '),
               style: const TextStyle(fontSize: 13)),
+          if (w.updatedAt != null)
+            Text(
+                "${ml ? 'വിവരം ലഭിച്ച സമയം' : 'Weather reading'} · ${w.updatedAt!.toLocal().toString().substring(0, 16)}",
+                style: const TextStyle(fontSize: 13)),
           if (w.latitude != null && w.longitude != null)
             Text(
                 '${w.latitude!.toStringAsFixed(4)}, ${w.longitude!.toStringAsFixed(4)}',
@@ -388,62 +410,63 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
         ]));
   }
 
-  Widget _forecast(WeatherData w, bool ml) => Container(
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: const Color(0xffe1e7df))),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(ml ? 'കാലാവസ്ഥാ പ്രവചനം' : 'Forecast',
-            style: const TextStyle(
-                color: Color(0xff172c20),
-                fontSize: 17,
-                fontWeight: FontWeight.bold)),
-        const SizedBox(height: 10),
-        if (w.forecast.isEmpty)
-          Text(ml ? 'പ്രവചനം ലഭ്യമല്ല' : 'Forecast unavailable'),
-        SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-                children: w.forecast
-                    .map((day) => Container(
-                        width: 153,
-                        margin: const EdgeInsets.only(right: 10),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                            color: const Color(0xfff8faf7),
-                            border: Border.all(color: const Color(0xffe3e7e0)),
-                            borderRadius: BorderRadius.circular(16)),
-                        child: DefaultTextStyle(
-                            style: const TextStyle(
-                                color: Color(0xff1a3025), fontSize: 13),
-                            child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(day.date,
-                                      style: const TextStyle(
-                                          fontWeight: FontWeight.bold)),
-                                  const SizedBox(height: 6),
-                                  Text(weatherCondition(day.condition, ml)),
-                                  Text(
-                                      '${day.maxTemp.round()}° / ${day.minTemp.round()}°',
-                                      style: const TextStyle(
-                                          fontSize: 17,
-                                          fontWeight: FontWeight.w800)),
-                                  Text(
-                                      [
-                                        if (day.precipitationMm != null)
-                                          '${day.precipitationMm!.toStringAsFixed(1)} mm',
-                                        '${day.rainfallProbability.round()}%'
-                                      ].join(' · '),
-                                      style: const TextStyle(
-                                          color: Color(0xff176594))),
-                                ]))))
-                    .toList())),
-        const SizedBox(height: 10),
-        Text(
-            '${ml ? 'ഇപ്പോഴത്തെ മഴ' : 'Current precipitation'} · ${w.rainfallMm.toStringAsFixed(1)} mm',
-            style: const TextStyle(color: Color(0xff176594))),
-      ]));
+  Widget _forecast(WeatherData w, bool ml) {
+    final now = DateTime.now();
+    final days = w.upcoming(now);
+    return Container(
+        padding: const EdgeInsets.all(15),
+        decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: const Color(0xffe1e7df))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(ml ? 'കാലാവസ്ഥാ പ്രവചനം' : 'Forecast',
+              style: const TextStyle(
+                  color: Color(0xff172c20),
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold)),
+          const SizedBox(height: 10),
+          if (days.isEmpty)
+            Text(ml ? 'പ്രവചനം ലഭ്യമല്ല' : 'Forecast unavailable'),
+          SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                  children: days
+                      .map((day) => Container(
+                          width: 153,
+                          margin: const EdgeInsets.only(right: 10),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                              color: const Color(0xfff8faf7),
+                              border:
+                                  Border.all(color: const Color(0xffe3e7e0)),
+                              borderRadius: BorderRadius.circular(16)),
+                          child: DefaultTextStyle(
+                              style: const TextStyle(
+                                  color: Color(0xff1a3025), fontSize: 13),
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(w.dayLabel(day, ml, now),
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold)),
+                                    const SizedBox(height: 6),
+                                    Text(weatherCondition(day.condition, ml)),
+                                    Text(
+                                        '${day.maxTemp.round()}° / ${day.minTemp.round()}°',
+                                        style: const TextStyle(
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w800)),
+                                    Text(day.rainSummary(ml),
+                                        style: const TextStyle(
+                                            color: Color(0xff176594))),
+                                  ]))))
+                      .toList())),
+          const SizedBox(height: 10),
+          if (w.isRecent(now))
+            Text(
+                '${ml ? 'ഇപ്പോഴത്തെ മഴ' : 'Rain now'} · ${w.rainfallMm.toStringAsFixed(1)} mm',
+                style: const TextStyle(color: Color(0xff176594))),
+        ]));
+  }
 }

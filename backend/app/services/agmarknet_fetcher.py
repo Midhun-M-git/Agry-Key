@@ -592,7 +592,7 @@ class AgmarknetFetcher:
         now = datetime.now(timezone.utc)
         if fetched_at.tzinfo is None:
             fetched_at = fetched_at.replace(tzinfo=timezone.utc)
-        return (now - fetched_at) < timedelta(hours=max_age_hours)
+        return timedelta(0) <= now - fetched_at <= timedelta(hours=max_age_hours)
 
 
 agmarknet_fetcher = AgmarknetFetcher()

@@ -1,9 +1,23 @@
 import 'package:agrikey/utils/decision_evidence_utils.dart';
+import 'package:agrikey/utils/crop_brief.dart';
 import 'package:agrikey/widgets/crop_options.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Malayalam introduction includes duration and downside loss', () {
+    const brief = CropBrief(
+        name: 'വാഴ',
+        ml: true,
+        leading: false,
+        cost: 400,
+        earnings: 1000,
+        durationDays: 120,
+        downside: -350);
+    expect(brief.intro, contains('120 ദിവസമാണ്'));
+    expect(brief.intro, contains('₹350 നഷ്ടം വരാം'));
+  });
+
   testWidgets('Banana does not hide seasonal candidates', (tester) async {
     await tester.pumpWidget(const MaterialApp(
         home: Scaffold(
@@ -14,6 +28,8 @@ void main() {
           'crop_id': 'banana',
           'crop_name': 'Banana',
           'forecast_verified': true,
+          'crop_duration_days': 120,
+          'conservative_return_inr': -350,
           'total_cultivation_cost_inr': 400,
           'expected_net_profit_inr': 1000
         }
@@ -29,14 +45,16 @@ void main() {
       }
     })))));
     expect(find.text('Banana'), findsOneWidget);
+    expect(find.textContaining('120 days'), findsOneWidget);
+    expect(find.textContaining('could lose ₹350'), findsOneWidget);
     expect(find.text('Estimated net profit'), findsOneWidget);
     expect(find.textContaining('Top choice'), findsNothing);
     expect(find.text('ginger'), findsOneWidget);
     expect(find.text('groundnut'), findsWidgets);
     expect(find.text('ground nut'), findsNothing);
     expect(find.text('paddy'), findsNothing);
-    expect(find.text('Financially supported'), findsOneWidget);
-    expect(find.text('Seasonal possibilities'), findsOneWidget);
+    expect(find.text('Costs and estimated profit'), findsOneWidget);
+    expect(find.text('Crops to consider this season'), findsOneWidget);
   });
 
   testWidgets(
@@ -78,7 +96,7 @@ void main() {
     expect(find.textContaining('Confirm the planting dates'), findsOneWidget);
     expect(find.textContaining('matches this month'), findsNothing);
     expect(find.textContaining('₹'), findsNothing);
-    expect(find.textContaining('Not enough evidence'), findsOneWidget);
+    expect(find.textContaining('We can’t compare profits yet'), findsOneWidget);
     response['seasonal_crop_ideas'] = [];
     await show();
     expect(find.text('ginger'), findsNothing);

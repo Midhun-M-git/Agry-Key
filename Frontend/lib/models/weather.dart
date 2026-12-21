@@ -105,7 +105,7 @@ class ForecastDay {
   final double minTemp;
   final double maxTemp;
   final String condition;
-  final double rainfallProbability;
+  final double? rainfallProbability;
   final String? icon;
 
   ForecastDay({
@@ -114,19 +114,35 @@ class ForecastDay {
     required this.minTemp,
     required this.maxTemp,
     required this.condition,
-    this.rainfallProbability = 0.0,
+    this.rainfallProbability,
     this.icon,
   });
+
+  String rainSummary(bool ml) {
+    final chance = rainfallProbability;
+    final rain = precipitationMm;
+    return [
+      if (chance != null)
+        ml
+            ? 'മഴയ്ക്ക് ${chance.round()}% സാധ്യത'
+            : 'Chance of rain ${chance.round()}%',
+      if (rain != null)
+        ml
+            ? 'മഴ ഏകദേശം ${rain.toStringAsFixed(1)} മി.മീ.'
+            : 'Expected rain ${rain.toStringAsFixed(1)} mm',
+      if (rain == null && chance == null)
+        ml ? 'മഴയുടെ വിവരം ലഭ്യമല്ല' : 'Rain forecast unavailable',
+    ].join('. ');
+  }
 
   factory ForecastDay.fromJson(Map<String, dynamic> json) {
     return ForecastDay(
       precipitationMm: (json['precipitation_mm'] as num?)?.toDouble(),
       date: json['date'] as String? ?? '',
-      minTemp: (json['min_temp'] as num?)?.toDouble() ?? 0.0,
-      maxTemp: (json['max_temp'] as num?)?.toDouble() ?? 0.0,
+      minTemp: (json['min_temp'] as num?)?.toDouble() ?? double.nan,
+      maxTemp: (json['max_temp'] as num?)?.toDouble() ?? double.nan,
       condition: json['condition'] as String? ?? 'Clear',
-      rainfallProbability:
-          (json['rainfall_probability'] as num?)?.toDouble() ?? 0.0,
+      rainfallProbability: (json['rainfall_probability'] as num?)?.toDouble(),
       icon: json['icon'] as String?,
     );
   }
@@ -181,6 +197,72 @@ class WeatherData {
     this.agriculturalAdvisory,
     this.updatedAt,
   });
+
+  bool isRecent(DateTime now) {
+    final time = updatedAt;
+    if (time == null) return false;
+    final age = now.difference(time);
+    return age >= const Duration(minutes: -15) &&
+        age <= const Duration(hours: 3);
+  }
+
+  DateTime _localDay(DateTime now) {
+    final farmTime =
+        now.toUtc().add(Duration(seconds: utcOffsetSeconds ?? 19800));
+    return DateTime.utc(farmTime.year, farmTime.month, farmTime.day);
+  }
+
+  String dayLabel(ForecastDay day, bool ml, DateTime now) {
+    final date = DateTime.parse('${day.date}T00:00:00Z');
+    final days = date.difference(_localDay(now)).inDays;
+    final label = switch (days) {
+      0 => ml ? 'ഇന്ന്' : 'Today',
+      1 => ml ? 'നാളെ' : 'Tomorrow',
+      _ => (ml
+          ? const ['തിങ്കൾ', 'ചൊവ്വ', 'ബുധൻ', 'വ്യാഴം', 'വെള്ളി', 'ശനി', 'ഞായർ']
+          : const [
+              'Mon',
+              'Tue',
+              'Wed',
+              'Thu',
+              'Fri',
+              'Sat',
+              'Sun'
+            ])[date.weekday - 1],
+    };
+    return '$label (${date.day}/${date.month})';
+  }
+
+  List<ForecastDay> upcoming(DateTime now) {
+    if (!isRecent(now)) return const [];
+    final today = _localDay(now);
+    final byDate = <String, ForecastDay>{};
+    for (final day in forecast) {
+      final date = DateTime.tryParse('${day.date}T00:00:00Z');
+      if (date == null ||
+          date.toIso8601String().split('T').first != day.date ||
+          date.isBefore(today) ||
+          date.difference(today).inDays >= 7 ||
+          !day.minTemp.isFinite ||
+          !day.maxTemp.isFinite ||
+          day.minTemp > day.maxTemp) {
+        continue;
+      }
+      final rain = day.precipitationMm;
+      final chance = day.rainfallProbability;
+      byDate[day.date] = ForecastDay(
+          date: day.date,
+          condition: day.condition,
+          minTemp: day.minTemp,
+          maxTemp: day.maxTemp,
+          icon: day.icon,
+          precipitationMm:
+              rain != null && rain.isFinite && rain >= 0 ? rain : null,
+          rainfallProbability:
+              chance != null && chance >= 0 && chance <= 100 ? chance : null);
+    }
+    return byDate.values.toList()..sort((a, b) => a.date.compareTo(b.date));
+  }
 
   factory WeatherData.fromJson(Map<String, dynamic> json) {
     final rawForecast = json['forecast'] as List<dynamic>? ?? [];

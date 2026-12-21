@@ -1,0 +1,55 @@
+﻿# Agry-Key farmer service plan
+
+## Purpose
+
+Help a farmer in Palakkad make the next decision for a particular plot, understand what evidence supports it and know what to check when the answer is uncertain. Start with three tasks. Use English and Malayalam with the same facts in speech and text.
+
+| Farmer question | Service promise | Test for success |
+|---|---|---|
+| What can I plant this season? | Show the confirmed plot, water and soil gaps, regional planting windows and a separate financial comparison. | A farmer can identify the current crop, a possible alternative and whether its return has evidence. No estimates for a blocked crop. |
+| What needs attention today? | Show the dated local condition, what is affected and one locally reviewed action. Offer text and manual location when permissions are declined. | Farmers recognize an expired warning and can find a useful next step without enabling voice. |
+| Is this buyer offer worth taking? | Show dated market observations in comparable units alongside the farmer's own offer. Explain transport, deductions and missing expenses. | Farmers can distinguish mandi prices from a guaranteed selling price and check the arithmetic. |
+
+These are pilot objectives. Complete buyer-offer comparison and reviewed daily actions still need validation and implementation where absent.
+
+## Operator checks
+
+From the backend directory, against an approved migrated test database, run:
+
+    python -m app.cli ingestion-status
+    python -m app.cli market-coverage --district Palakkad
+
+The second command is read-only. It checks the catalog display and canonical market names against eligible Kerala crop observations, scoped to the named district. It does not call providers or read farmer records.
+
+The scheduled worker reports `daily_crop_coverage` inside `freshness_and_drift`. Read `date_ist` before interpreting the counts. A delayed run can finish after midnight. Each priority district gets a count of distinct crop commodity names with eligible live observations for that Indian calendar day. Several markets, varieties or grades of one commodity count once. The district names follow the scheduler configuration and should be unique across the selected states.
+
+A zero means no qualifying quote yet. Check the observation dates, reporting hours and provider errors before investigating an outage. The rolling freshness alert remains separate. A successful run can still have zero same-day coverage. Never use a successful job status as evidence for a farmer's selling price or expected profit.
+
+- OBSERVED_TODAY means an accepted observation dated today in India. It does not imply that a quote is live, representative of every variety, or available at the farm gate.
+- OLDER_ONLY means show the date and age, then check the source calendar, ingestion checkpoint and latest accepted record. Account for holidays and non-trading days.
+- NO_MATCH means check district spelling, commodity mappings, source coverage and rejected records. Never silently borrow from another district.
+- Inspect financial gate results separately. A recent price cannot validate yield, costs or a harvest forecast. Do not optimize for the number of positive recommendations.
+
+## Weather information farmers can check
+
+Use the day at the farm for forecast labels. Show the time of the weather reading and keep rain chance separate from the expected amount. A missing value must never become zero rain. The app accepts readings up to three hours old and allows 15 minutes of clock difference into the future. These limits are engineering choices. They do not tell us how accurate a forecast is.
+
+Keep the issue time, forecast day, lead time, provider and area for each forecast before the outcome is known. Use an approved source of independent local observations to check the forecasts. Match the time period and rainfall definition before scoring. Count missing observations separately.
+
+Compare temperature errors in degrees Celsius and rainfall errors in millimetres by district, season and lead time. For rain probabilities, compare predicted chances with observed frequencies for the same event and period. Track missed heavy rain and false warnings separately. Publish sample counts and compare against a simple local baseline before claiming an accuracy improvement. Never extrapolate a week of weather into a whole crop season.
+
+## How to check a projected profit advantage
+
+For the same plot and planting request, compare the original crop with alternatives that pass the evidence and budget checks. Show a difference only when both have the same known typical cycle length, forecast target date and cost basis. A missing difference means no comparison was made. Zero means the estimates matched to the displayed precision. Keep each supported estimate available even when the difference is missing.
+
+In English and Malayalam, ask a farmer to identify the cultivation investment, time to harvest and what could happen in a weaker season. Include a case with a positive expected return and a possible loss. Check whether the farmer understands that losses could exceed the scenario shown. Record misunderstandings before changing the ranking.
+
+With consent, save the forecast as issued before planting. At harvest, compare it with actual sales less recorded costs on the same plot and basis. Report median absolute error in rupees per acre, the fraction of projected gains that became losses, and the share with missing follow-up. Group by crop, season and district. A single harvest cannot establish what another crop would have earned on that plot.
+
+## Release evidence to collect
+
+1. Choose a small expert-reviewed list of crops and markets before measuring coverage. Record the fraction with eligible dated evidence by district and trading day. Keep the missing cases in the denominator.
+2. Replay identical workloads in isolated PostgreSQL staging before and after changes. Use 1, 10, 50 and 100 simultaneous clients, separating cold starts, warm reads and provider timeouts. Measure p50 and p95 latency, errors, memory, database pool waits and rejected or stale data. Suggested initial targets for warm market reads are p95 below one second and fewer than 1% server errors. These are targets without measured production results.
+3. Test dropped connections, delayed responses, interrupted saves, access denial and account changes. Require zero cross-account disclosures, misleading live labels or duplicate orders in the regression cases.
+4. Use the consent and review process in RESEARCH_PROTOCOL.md. Compare unaided completion, correct interpretation and time to the first useful answer against the previous release. Report language and connectivity differences. Do not infer impact from downloads or test counts.
+5. Fix the most frequent verified failure before expanding coverage. Use aggregate counts without phone numbers, exact coordinates or raw conversations. Keep operational monitoring separate from voluntary research.

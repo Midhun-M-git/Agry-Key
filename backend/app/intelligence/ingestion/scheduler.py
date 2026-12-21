@@ -281,6 +281,30 @@ class DataIngestionScheduler:
         ).distinct()}
         return sorted({d for d in self._priority_districts() if d.lower() not in fresh})
 
+    def daily_crop_coverage(self, db):
+        """Report today's crop coverage separately from the rolling feed alert."""
+        from sqlalchemy import func
+        from app.intelligence.processing.evidence import market_evidence
+
+        now = datetime.now(timezone.utc)
+        today = now.astimezone(IST_TZ).date()
+        cutoff = now - timedelta(hours=settings.MARKET_STALE_HOURS)
+        districts = {d.strip().lower(): d.strip() for d in self._priority_districts() if d.strip()}
+        m = MarketPriceTrend
+        district = func.lower(func.trim(m.district))
+        commodity = func.lower(func.trim(m.commodity_name))
+        counts = dict(db.query(district, func.count(commodity.distinct())).filter(
+            *market_evidence(), district.in_(list(districts)), m.sector == "CROP",
+            commodity != "", m.data_quality == DataQuality.LIVE.value, m.is_live.is_(True),
+            m.observation_date == today, m.fetched_at.between(cutoff, now),
+        ).group_by(district).all())
+        return {
+            "date_ist": today.isoformat(),
+            "live_commodities_by_district": {
+                label: counts.get(key, 0) for key, label in districts.items()
+            },
+        }
+
     def check_freshness_and_drift(self) -> Dict[str, Any]:
         """Logs stale datasets and reconciles matured forecasts for drift detection."""
         from app.services.financial_decision_service import reconcile_and_evaluate_forecasts
@@ -301,6 +325,7 @@ class DataIngestionScheduler:
             return {
                 "stale_market_records": stale_count,
                 "districts_missing_current_prices": self.districts_missing_prices(db),
+                "daily_crop_coverage": self.daily_crop_coverage(db),
                 "reconciliation_status": recon.get("status"),
                 "drift_alert": drift_alert,
             }

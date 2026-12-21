@@ -38,7 +38,7 @@ void main() {
     await ask('Keep it short');
     expect(
         find.text(
-            'Banana could leave you with ₹10,000 left. Estimate for one harvest'),
+            'Banana could leave you with ₹10,000 left. Cycle length unknown. Downside estimate unavailable.'),
         findsOneWidget);
   });
 

@@ -8,8 +8,13 @@ class MarketTripCard extends StatefulWidget {
   final int plotId;
   final Map rates;
   final bool ml;
+  final DateTime Function() now;
   const MarketTripCard(
-      {super.key, required this.plotId, required this.rates, required this.ml});
+      {super.key,
+      required this.plotId,
+      required this.rates,
+      required this.ml,
+      this.now = DateTime.now});
 
   @override
   State<MarketTripCard> createState() => _MarketTripCardState();
@@ -24,7 +29,8 @@ class _MarketTripCardState extends State<MarketTripCard> {
   SharedPreferences? prefs;
   String tr(String en, String ml) => widget.ml ? ml : en;
   String get key => 'trip_v1_${widget.plotId}';
-  String get today => DateTime.now()
+  String get today => widget
+      .now()
       .toUtc()
       .add(const Duration(hours: 5, minutes: 30))
       .toIso8601String()
@@ -100,12 +106,16 @@ class _MarketTripCardState extends State<MarketTripCard> {
   }
 
   Future<void> confirmCosts() async {
+    final openedOn = today;
     final form = GlobalKey<FormState>();
     String? type = fuel;
-    double? kmpl = mileage, driver = fee, localRate = manualPrice;
+    double? kmpl = mileage,
+        driver = fee,
+        localRate = priceDay == openedOn ? manualPrice : null;
     Widget number(String label, double? value, void Function(double) save,
             {bool allowZero = false}) =>
         TextFormField(
+          autovalidateMode: AutovalidateMode.onUserInteraction,
           initialValue: value?.toString(),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: InputDecoration(labelText: label),
@@ -133,6 +143,8 @@ class _MarketTripCardState extends State<MarketTripCard> {
                               children: [
                                 Text(routes[index]['name'].toString()),
                                 DropdownButtonFormField<String>(
+                                  autovalidateMode:
+                                      AutovalidateMode.onUserInteraction,
                                   initialValue: type,
                                   hint: Text(tr('Vehicle fuel', 'ഇന്ധനം')),
                                   items: [
@@ -177,7 +189,9 @@ class _MarketTripCardState extends State<MarketTripCard> {
                         child: Text(tr('Cancel', 'റദ്ദാക്കുക'))),
                     FilledButton(
                         onPressed: () {
-                          if (form.currentState!.validate()) {
+                          if (today != openedOn) {
+                            Navigator.pop(ctx, true);
+                          } else if (form.currentState!.validate()) {
                             form.currentState!.save();
                             Navigator.pop(ctx, true);
                           }
@@ -186,17 +200,28 @@ class _MarketTripCardState extends State<MarketTripCard> {
                   ],
                 )));
     if (!mounted || ok != true) return;
+    if (today != openedOn) {
+      setState(() {
+        manualPrice = null;
+        priceDay = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(tr(
+              'A new day has started. Confirm today’s fuel price and driver fee.',
+              'ദിവസം മാറി. ഇന്നത്തെ ഇന്ധനവിലയും ഡ്രൈവർ കൂലിയും ഉറപ്പാക്കുക.'))));
+      return;
+    }
     final fk = feeKey;
     await prefs!.setString('${key}_fuel', type!);
     await prefs!.setDouble('${key}_kmpl', kmpl!);
     await prefs!.setDouble(fk, driver!);
-    await prefs!.setString('${fk}_date', today);
+    await prefs!.setString('${fk}_date', openedOn);
     if (mounted) {
       setState(() {
         fuel = type;
         mileage = kmpl;
         manualPrice = rate(type) == null ? localRate : null;
-        priceDay = today;
+        priceDay = openedOn;
       });
     }
   }

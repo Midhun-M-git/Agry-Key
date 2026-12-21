@@ -188,35 +188,31 @@ class CropOptionsState extends State<CropOptions> {
                     context, MaterialPageRoute(builder: (_) => screen));
               }
             }),
-      heading(ml ? 'സാമ്പത്തിക തെളിവുള്ള വിളകൾ' : 'Financially supported'),
+      heading(ml ? 'ചെലവും പ്രതീക്ഷിക്കുന്ന ലാഭവും' : 'Costs and estimated profit'),
       if (blocked)
         Text(ml
-            ? 'കൃഷിയിടവും വിസ്തീർണവും സ്ഥിരീകരിക്കുക.'
+            ? 'ഒരു കൃഷിയിടം തിരഞ്ഞെടുത്ത് സ്ഥലവും വിസ്തീർണവും ഉറപ്പാക്കുക.'
             : 'Confirm one plot, its location and area to see alternatives.')
       else if (count == 0)
         Text(ml
-            ? 'മതിയായ തെളിവില്ല. ചെലവും വിലയും പരിശോധിക്കുക.'
-            : 'Not enough evidence for a financial comparison. Check costs and prices.')
+            ? 'ലാഭം താരതമ്യം ചെയ്യാൻ ഇപ്പോൾ കഴിയില്ല. വിളവ്, വിൽപ്പനവില, ആകെ ചെലവ് എന്നിവ പരിശോധിക്കുക.'
+            : 'We can’t compare profits yet. Check the expected harvest, selling price and total costs.')
       else if (count == 1)
         Text(ml
-            ? 'ഒരു വിളയ്ക്ക് മാത്രം മതിയായ സാമ്പത്തിക തെളിവുണ്ട്.'
-            : 'Only one crop passed the financial checks.'),
+            ? 'ഒരു വിളയ്ക്ക് മാത്രമേ ലാഭം കണക്കാക്കാൻ കഴിഞ്ഞുള്ളൂ.'
+            : 'We could estimate profit for only one crop.'),
       if (count > 0 && risk != null)
-        Text('${ml ? 'ലക്ഷ്യം' : 'Ranking goal'} · $risk'),
+        Text('${ml ? 'വിളകൾ തിരഞ്ഞെടുത്തതിലെ മുൻഗണന' : 'How crops are ordered'} · $risk'),
       ...cards.take(count),
-      heading(ml ? 'സീസണിൽ പരിഗണിക്കാവുന്ന വിളകൾ' : 'Seasonal possibilities'),
+      heading(ml ? 'ഈ സീസണിൽ പരിഗണിക്കാവുന്ന വിളകൾ' : 'Crops to consider this season'),
       if (cards.length == count)
         Text(ml
             ? 'മറ്റ് വിളകൾക്ക് വിവരങ്ങൾ പോരാ. സ്ഥലവും സീസണും പരിശോധിക്കുക.'
-            : 'No other crop confirmed for this window. Check your location and season.')
+            : 'No other crop is confirmed for this planting season. Check your location and season.')
       else
         Text(ml
-            ? 'ലാഭം സ്ഥിരീകരിച്ചിട്ടില്ല. കൃഷി ഓഫീസറോട് ചോദിക്കുക.'
-            : 'Profit is unverified. Confirm soil and water needs with a local agricultural officer.'),
-      if (cards.length > count)
-        Text(ml
-            ? 'നടീൽ കലണ്ടർ മാത്രം. പ്രാദേശിക പരിശോധന വേണം.'
-            : 'Planting calendar only. Local expert review required.'),
+            ? 'നടീൽ കലണ്ടർ മാത്രം നോക്കിയുള്ള നിർദേശങ്ങളാണിവ. ലാഭം ഉറപ്പിച്ചിട്ടില്ല. മണ്ണും വെള്ളവും അനുയോജ്യമാണോ എന്ന് കൃഷി ഓഫീസറോട് ചോദിക്കുക.'
+            : 'These crops match the planting calendar only. We can’t confirm profit. Ask your local agricultural officer to check soil and water needs.'),
       ...cards.skip(count),
       if (excluded is Map && excluded.isNotEmpty)
         ExpansionTile(
@@ -241,6 +237,15 @@ class CropOptionsState extends State<CropOptions> {
             leading: false,
             alternatives: const {},
             scenario: null,
+            investment: row['investment_requirement_inr'] is num
+                ? row['investment_requirement_inr']
+                : null,
+            durationDays: row['crop_duration_days'] is int
+                ? row['crop_duration_days']
+                : null,
+            downside: row['conservative_return_inr'] is num
+                ? row['conservative_return_inr']
+                : null,
             cost: row['total_cultivation_cost_inr'],
             earnings: row['expected_net_profit_inr']);
     _cropIds.add(id);

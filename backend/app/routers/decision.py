@@ -129,6 +129,35 @@ def _seasonal_crop_ideas(telemetry: dict) -> list[SeasonalCropIdea]:
     return ideas
 
 
+def _compare_filtered_returns(
+    options: list[AutoAlternativeCropItem], original_id: str | None,
+) -> tuple[float | None, list[AutoAlternativeCropItem]]:
+    """Compare only within one plot request, after eligibility and budget checks."""
+    original = next((row for row in options if row.crop_id == original_id), None)
+    if original is None:
+        return None, options
+
+    baseline = original.expected_net_profit_inr
+    compared = []
+    for row in options:
+        if (
+            row.crop_id != original_id
+            and _finite_positive(original.crop_duration_days)
+            and row.crop_duration_days == original.crop_duration_days
+            and (original.price_target_date or "").strip()
+            and row.price_target_date == original.price_target_date
+            and (original.cost_basis or "").strip()
+            and row.cost_basis == original.cost_basis
+            and _finite_positive(baseline)
+            and _finite_positive(row.expected_net_profit_inr)
+        ):
+            row = row.model_copy(update={
+                "profit_difference_vs_original_inr": round(row.expected_net_profit_inr - baseline, 2),
+            })
+        compared.append(row)
+    return baseline, compared
+
+
 def _finite_number(value) -> bool:
     return (
         isinstance(value, (int, float))
@@ -661,12 +690,6 @@ async def auto_recommend_crops_endpoint(
         eligible_crop_ids=eligible_crop_ids,
         budget_inr=request.budget_inr,
     )
-    orig_net_profit = None
-    for item in ranked_items:
-        if orig_id and item.crop_id == orig_id:
-            orig_net_profit = item.financial_summary.expected_net_return_inr
-            break
-
     mandis = loc_ctx["market"].get("mandis") or []
     market_avail = f"{len(mandis)} mandis ({', '.join(mandis[:2])})" if mandis else "No local mandi records cached"
 
@@ -685,11 +708,6 @@ async def auto_recommend_crops_endpoint(
                 continue
             if inv_req > request.budget_inr:
                 continue
-        diff = (
-            round(net_p - orig_net_profit, 2)
-            if (net_p is not None and orig_net_profit is not None)
-            else None
-        )
         distance = next((score for score in getattr(item, "criterion_scores", ())
                          if score.criterion_id == "market_accessibility" and score.raw_unit == "km"), None)
         alt_obj = AutoAlternativeCropItem(
@@ -710,7 +728,6 @@ async def auto_recommend_crops_endpoint(
             expected_price_inr_per_tonne=item.financial_summary.expected_price_inr_per_tonne,
             total_cultivation_cost_inr=item.financial_summary.total_costs_inr,
             expected_net_profit_inr=net_p,
-            profit_difference_vs_original_inr=diff,
             investment_requirement_inr=inv_req,
             crop_duration_days=KAU_ICAR_SUPPLEMENTAL_METADATA.get(item.crop_id, {}).get("duration_days_typical"),
             forecast_verified=True,
@@ -734,6 +751,7 @@ async def auto_recommend_crops_endpoint(
         )
         alt_items.append(alt_obj)
 
+    orig_net_profit, alt_items = _compare_filtered_returns(alt_items, orig_id)
     if not alt_items:
         if ranked_items and request.budget_inr is not None:
             missing = ["budget_match"]

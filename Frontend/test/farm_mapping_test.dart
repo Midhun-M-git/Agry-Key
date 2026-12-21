@@ -417,6 +417,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Unit displays are visible (acres, cents, ha, sq m, perimeter)
+      expect(find.byKey(const Key('plot_area_preview_notice')), findsOneWidget);
       expect(find.byKey(const Key('area_acres_value')), findsOneWidget);
       expect(find.byKey(const Key('area_cents_value')), findsOneWidget);
       expect(find.byKey(const Key('area_ha_value')), findsOneWidget);

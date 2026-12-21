@@ -80,7 +80,7 @@ void main() {
     expect(find.textContaining('6.1'), findsOneWidget);
     expect(
         find.textContaining('Confirm the local temperature'), findsOneWidget);
-    expect(find.textContaining('Profit is unverified'), findsOneWidget);
+    expect(find.textContaining('We can’t confirm profit'), findsOneWidget);
     expect(find.textContaining('₹'), findsNothing);
   });
 
@@ -119,6 +119,9 @@ void main() {
         },
         ml: true);
     expect(find.text('വാഴ'), findsOneWidget);
+    expect(find.text('ചെലവും പ്രതീക്ഷിക്കുന്ന ലാഭവും'), findsOneWidget);
+    expect(find.textContaining('ലാഭം ഉറപ്പിച്ചിട്ടില്ല'), findsOneWidget);
+    expect(find.textContaining('മണ്ണും വെള്ളവും'), findsOneWidget);
     await show(tester, const {
       'telemetry': {
         'seasonal_candidates': ['paddy']

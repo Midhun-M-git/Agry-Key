@@ -4,6 +4,7 @@ import 'package:agrikey/models/weather.dart';
 import 'package:agrikey/widgets/weather_alert_banner.dart';
 
 void main() {
+  final forecastTime = DateTime.parse('2026-12-15T15:00:00+05:30');
   WeatherData sampleWeather({
     double temperature = 32,
     double? feelsLike,
@@ -11,6 +12,7 @@ void main() {
     List<WeatherAlert> officialAlerts = const [],
   }) {
     return WeatherData(
+      updatedAt: forecastTime,
       district: 'Palakkad',
       state: 'Kerala',
       temperature: temperature,
@@ -23,7 +25,9 @@ void main() {
     );
   }
 
-  test('priority selects RED > HEAT_STROKE > ORANGE > YELLOW and drops expired CAP alerts', () {
+  test(
+      'priority selects RED > HEAT_STROKE > ORANGE > YELLOW and drops expired CAP alerts',
+      () {
     final now = DateTime.parse('2026-12-15T15:00:00+05:30');
     final expiredRed = WeatherAlert(
       level: WeatherAlertLevel.red,
@@ -80,6 +84,7 @@ void main() {
         ),
       ]),
       ml: false,
+      now: forecastTime,
     );
     expect(red?.level, WeatherAlertLevel.red);
 
@@ -94,18 +99,52 @@ void main() {
         ),
       ]),
       ml: false,
+      now: forecastTime,
     );
     expect(orange?.level, WeatherAlertLevel.orange);
   });
 
-  test('scaffoldTintForAlert changes canvas tint for severe alerts', () {
-    expect(scaffoldTintForAlert(WeatherAlertLevel.red), const Color(0xFFFEF2F2));
-    expect(scaffoldTintForAlert(WeatherAlertLevel.orange), const Color(0xFFFFF7ED));
-    expect(scaffoldTintForAlert(WeatherAlertLevel.heatStroke), const Color(0xFFFFF5EB));
-    expect(scaffoldTintForAlert(WeatherAlertLevel.none), const Color(0xFFF5FAF5));
+  test('forecast and voice name the farm day and ignore old or invalid data',
+      () {
+    ForecastDay day(String date, double mm) => ForecastDay(
+        date: date,
+        minTemp: 20,
+        maxTemp: 28,
+        precipitationMm: mm,
+        condition: 'Rain');
+    final data = sampleWeather(forecast: [
+      day('2026-12-14', 220),
+      day('2026-12-16', 60),
+      day('2026-12-22', 230),
+      day('invalid', 240),
+    ]);
+    for (final ml in [true, false]) {
+      final result =
+          resolveHighestWeatherAlert(data, ml: ml, now: forecastTime)!;
+      expect(result.spokenText, contains(ml ? 'നാളെ' : 'Tomorrow'));
+      expect(result.spokenText, contains('16/12'));
+      expect(result.level, WeatherAlertLevel.yellow);
+    }
+    expect(
+        resolveHighestWeatherAlert(data,
+            ml: false, now: forecastTime.add(const Duration(hours: 4))),
+        isNull);
   });
 
-  testWidgets('WeatherAlertBanner renders RED, HEAT_STROKE, and Malayalam labels', (tester) async {
+  test('scaffoldTintForAlert changes canvas tint for severe alerts', () {
+    expect(
+        scaffoldTintForAlert(WeatherAlertLevel.red), const Color(0xFFFEF2F2));
+    expect(scaffoldTintForAlert(WeatherAlertLevel.orange),
+        const Color(0xFFFFF7ED));
+    expect(scaffoldTintForAlert(WeatherAlertLevel.heatStroke),
+        const Color(0xFFFFF5EB));
+    expect(
+        scaffoldTintForAlert(WeatherAlertLevel.none), const Color(0xFFF5FAF5));
+  });
+
+  testWidgets(
+      'WeatherAlertBanner renders RED, HEAT_STROKE, and Malayalam labels',
+      (tester) async {
     var tappedListen = false;
     final alert = resolveHighestWeatherAlert(
       sampleWeather(

@@ -127,84 +127,30 @@ class DecisionEvidence extends StatelessWidget {
           warning: true);
     }
 
-    String gateStatusLabel(Object? value) {
-      switch (value) {
-        case 'BLOCKED':
-          return label('financial checks not met', 'സാമ്പത്തിക പരിശോധനകൾ പൂർത്തിയായിട്ടില്ല');
-        case 'BUDGET_CONSTRAINED':
-          return label('does not fit the entered budget', 'നൽകിയ ബജറ്റിൽ പൊരുത്തപ്പെടുന്നില്ല');
-        case 'NOT_EVALUATED':
-          return label('profit not evaluated', 'ലാഭം വിലയിരുത്തിയിട്ടില്ല');
-        default:
-          return readable(value);
-      }
-    }
+    String gateStatusLabel(Object? value) => switch (value) {
+          'BLOCKED' => label('We can’t confirm profit yet.', 'ലാഭം ഇപ്പോൾ ഉറപ്പാക്കാനാവില്ല.'),
+          'BUDGET_CONSTRAINED' => label('We can’t confirm this fits your budget.', 'ഈ ബജറ്റിൽ കൃഷി ചെയ്യാനാകുമോ എന്ന് ഉറപ്പില്ല.'),
+          'NOT_EVALUATED' => label('Profit has not been estimated.', 'ലാഭം കണക്കാക്കിയിട്ടില്ല.'),
+          _ => readable(value),
+        };
 
-    String gateEvidenceLabel(Object? value) {
-      final key = value.toString();
-      if (malayalam) {
-        switch (key) {
-          case 'agronomic_evidence':
-            return 'കൃഷി വിവരങ്ങൾ';
-          case 'crop_feasibility':
-            return 'വിളയുടെ കൃഷിയോഗ്യത';
-          case 'evidence_coverage':
-            return 'ആവശ്യമായ തെളിവുകൾ';
-          case 'cost_coverage':
-            return 'പൂർണ്ണ കൃഷിച്ചെലവ് വിവരങ്ങൾ';
-          case 'financial_data':
-            return 'സമ്പൂർണ്ണ സാമ്പത്തിക വിവരങ്ങൾ';
-          case 'price_forecast':
-            return 'അംഗീകരിച്ച വില പ്രവചനം';
-          case 'yield_forecast':
-            return 'പരിശോധിച്ച വിളവ് മാതൃക';
-          case 'positive_net_return':
-            return 'പോസിറ്റീവ് അറ്റാദായം';
-          case 'downside_scenario':
-            return 'പ്രതികൂല സാഹചര്യത്തിലെ കണക്ക്';
-          case 'investment_requirement':
-            return 'ആവശ്യമായ നിക്ഷേപ തുക';
-          case 'budget_match':
-            return 'ബജറ്റിനുള്ളിലെ കണക്ക്';
-          case 'financial_evaluation_unavailable':
-            return 'സാമ്പത്തിക വിലയിരുത്തൽ ലഭ്യമല്ല';
-          case 'primary_ranking':
-            return 'പ്രധാന റാങ്കിംഗ് പരിശോധന';
-          default:
-            return readable(value);
-        }
-      }
-      switch (key) {
-        case 'agronomic_evidence':
-          return 'agronomic evidence';
-        case 'crop_feasibility':
-          return 'crop feasibility';
-        case 'evidence_coverage':
-          return 'sufficient evidence coverage';
-        case 'cost_coverage':
-          return 'complete cultivation costs';
-        case 'financial_data':
-          return 'complete financial data';
-        case 'price_forecast':
-          return 'promoted, validated price forecast';
-        case 'yield_forecast':
-          return 'ML-validated yield model';
-        case 'positive_net_return':
-          return 'positive net return';
-        case 'downside_scenario':
-          return 'conservative downside scenario';
-        case 'investment_requirement':
-          return 'known investment requirement';
-        case 'budget_match':
-          return 'a budget-compatible scenario';
-        case 'financial_evaluation_unavailable':
-          return 'financial evaluation unavailable';
-        case 'primary_ranking':
-          return 'primary ranking requirements';
-        default:
-          return readable(value);
-      }
-    }
+    String gateEvidenceLabel(Object? value) => switch (value) {
+          'agronomic_evidence' => label('Check local growing conditions', 'പ്രദേശത്തെ കൃഷിസാഹചര്യം പരിശോധിക്കുക'),
+          'crop_feasibility' => label('Check if this crop suits your plot', 'വിള ഈ കൃഷിയിടത്തിന് യോജിക്കുമോ എന്ന് നോക്കുക'),
+          'evidence_coverage' => label('More reliable information needed', 'വിശ്വസനീയമായ വിവരങ്ങൾ കൂടി വേണം'),
+          'cost_coverage' => label('Check all growing costs', 'കൃഷിച്ചെലവുകൾ എല്ലാം പരിശോധിക്കുക'),
+          'financial_data' => label('Check costs and expected sales', 'ചെലവും പ്രതീക്ഷിക്കുന്ന വിൽപ്പനത്തുകയും പരിശോധിക്കുക'),
+          'price_forecast' => label('No verified price forecast ready to use', 'പരിശോധിച്ച് ഉപയോഗിക്കാൻ അംഗീകരിച്ച വില പ്രവചനം ലഭ്യമല്ല'),
+          'yield_forecast' => label('No verified harvest estimate', 'പരിശോധിച്ച വിളവിന്റെ കണക്ക് ലഭ്യമല്ല'),
+          'positive_net_return' => label('We can’t confirm a profit after costs', 'ചെലവ് കഴിഞ്ഞ് ലാഭം ഉണ്ടാകുമെന്ന് ഉറപ്പില്ല'),
+          'downside_scenario' => label('No estimate for a weaker season', 'പ്രതികൂല സാഹചര്യത്തിലെ കണക്ക് ലഭ്യമല്ല'),
+          'investment_requirement' => label('Check how much money you need to grow this crop', 'കൃഷിക്ക് എത്ര പണം വേണമെന്ന് പരിശോധിക്കുക'),
+          'budget_match' => label('Check the cost against your budget', 'ചെലവ് ബജറ്റിൽ ഒതുങ്ങുമോ എന്ന് നോക്കുക'),
+          'financial_evaluation_unavailable' => label('Profit estimate unavailable', 'ലാഭക്കണക്ക് ലഭ്യമല്ല'),
+          'primary_ranking' => label('We couldn’t rank this crop', 'ഈ വിളയെ മറ്റു വിളകളുമായി താരതമ്യം ചെയ്യാനായില്ല'),
+          'soil_ph' => label('Check soil pH', 'മണ്ണിന്റെ pH പരിശോധിക്കുക'),
+          _ => readable(value),
+        };
 
     final rawGateResults = status['crop_financial_gate_results'];
     if (rawGateResults is List) {
@@ -236,8 +182,8 @@ class DecisionEvidence extends StatelessWidget {
       if (unverifiedGates.length > 4) {
         line(
           label('More crops', 'മറ്റു വിളകൾ'),
-          label('${unverifiedGates.length - 4} more not financially verified',
-              '${unverifiedGates.length - 4} വിളകൾക്ക് സാമ്പത്തിക സ്ഥിരീകരണം ലഭിച്ചിട്ടില്ല'),
+          label('${unverifiedGates.length - 4} more without confirmed profit estimates',
+              '${unverifiedGates.length - 4} വിളകൾക്ക് ലാഭക്കണക്ക് ഉറപ്പിച്ചിട്ടില്ല'),
           warning: true,
         );
       }
@@ -256,7 +202,7 @@ class DecisionEvidence extends StatelessWidget {
       void gapLine(String key, String en, String ml) {
         final items = status[key];
         if (items is List && items.isNotEmpty) {
-          line(label(en, ml), items.map(readable).join(' · '), warning: true);
+          line(label(en, ml), items.map(gateEvidenceLabel).join(' · '), warning: true);
         }
       }
 
@@ -264,14 +210,14 @@ class DecisionEvidence extends StatelessWidget {
         line(label('Farm details needed', 'കൃഷിയിട വിവരം ആവശ്യമാണ്'),
             contextOnly.map(readable).join(' · '), warning: true);
       }
-      gapLine('agronomic_missing_evidence', 'Agronomy checks', 'കൃഷി പരിശോധനകൾ');
+      gapLine('agronomic_missing_evidence', 'Growing conditions', 'കൃഷിസാഹചര്യം');
       gapLine('financial_missing_evidence', 'Profit checks', 'ലാഭ കണക്കിനുള്ള പരിശോധനകൾ');
       gapLine('non_blocking_evidence', 'Market or fuel context unavailable', 'വിപണി / ഇന്ധന വിവരം ലഭ്യമല്ല');
     } else {
       final items = status['missing_evidence'];
       if (items is List && items.isNotEmpty) {
         line(label('Missing data', 'ലഭ്യമല്ലാത്ത വിവരം'),
-            items.map(readable).join(' · '), warning: true);
+            items.map(gateEvidenceLabel).join(' · '), warning: true);
       }
     }
     final staleWarnings = status['stale_warnings'];

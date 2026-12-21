@@ -112,10 +112,10 @@ class _CropReasonState extends State<CropReason> {
       lines.add(
           '${t('Forecast (₹/tonne)', 'വില പ്രവചനം (₹/ടൺ)')} ${item['expected_price_inr_per_tonne'] ?? unknown} · ${item['price_source'] ?? unknown} · ${item['price_market'] ?? unknown} · ${item['price_commodity'] ?? name} / ${item['price_variety'] ?? unknown}');
       lines.add(
-          '${t('Observed', 'നിരീക്ഷണം')} ${item['price_observation_date'] ?? unknown} · ${t('Target', 'ലക്ഷ്യം')} ${item['price_target_date'] ?? unknown} · ${item['forecast_model'] ?? unknown}');
+          '${t('Price recorded on', 'വില രേഖപ്പെടുത്തിയ തീയതി')} ${item['price_observation_date'] ?? unknown} · ${t('Price forecast for', 'വില കണക്കാക്കിയ ദിവസം')} ${item['price_target_date'] ?? unknown} · ${item['forecast_model'] ?? unknown}');
       lines.add(t(
-          'Net return subtracts recorded cultivation and selling costs only. Unrecorded expenses are excluded.',
-          'രേഖപ്പെടുത്തിയ കൃഷി, വിൽപ്പന ചെലവുകൾ മാത്രം കുറച്ച തുകയാണിത്.'));
+          'We subtracted only the recorded growing and selling costs. Check for any missing expenses.',
+          'രേഖപ്പെടുത്തിയ കൃഷിച്ചെലവും വിൽപ്പനച്ചെലവും മാത്രമാണ് കുറച്ചത്. വിട്ടുപോയ ചെലവുകൾ ഉണ്ടോ എന്ന് നോക്കുക.'));
       final costsByType = item['cost_items_inr'];
       if (costsByType is Map && costsByType.isNotEmpty) {
         final sources = item['cost_sources'];
@@ -155,8 +155,8 @@ class _CropReasonState extends State<CropReason> {
           low <= net &&
           net <= high) {
         lines.add(t(
-            'Possible outcomes range from ${outcome(low).toLowerCase()} ${money(low.abs())} to ${outcome(high).toLowerCase()} ${money(high.abs())}.',
-            'സാധ്യതകൾ ${outcome(low)} ${money(low.abs())} മുതൽ ${outcome(high)} ${money(high.abs())} വരെ.'));
+            'In a weaker season, ${outcome(low).toLowerCase()} ${money(low.abs())}. In a better season, ${outcome(high).toLowerCase()} ${money(high.abs())}. The actual result could be lower or higher.',
+            'പ്രതികൂല സാഹചര്യത്തിൽ ${outcome(low)} ${money(low.abs())}. അനുകൂല സാഹചര്യത്തിൽ ${outcome(high)} ${money(high.abs())}. യഥാർഥ തുക ഇതിലും കുറയുകയോ കൂടുകയോ ചെയ്യാം.'));
       }
       if (why.isNotEmpty) lines.add(why);
       if (investment is num) {
@@ -173,8 +173,8 @@ class _CropReasonState extends State<CropReason> {
       }
     } else {
       lines.add(t(
-          '$name is a seasonal option. Cultivation costs remain unverified.',
-          '$name ഈ സീസണിൽ പരിഗണിക്കാം. കൃഷിച്ചെലവ് സ്ഥിരീകരിച്ചിട്ടില്ല.'));
+          'You can consider $name this season. We haven’t verified growing costs. Check them before deciding.',
+          '$name ഈ സീസണിൽ പരിഗണിക്കാം. കൃഷിച്ചെലവ് ഉറപ്പിച്ചിട്ടില്ല. തീരുമാനിക്കുന്നതിന് മുമ്പ് പരിശോധിക്കുക.'));
     }
     if (distance is num) {
       lines.add(t('The market reference distance is $distance km',

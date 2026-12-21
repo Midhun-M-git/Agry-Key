@@ -4,7 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/farm.dart';
 import 'api_service.dart';
 
-const _keralaDistricts = {
+const keralaDistricts = {
   'Palakkad',
   'Thrissur',
   'Ernakulam',
@@ -61,7 +61,7 @@ Future<SavedFarmProfile> resolveFarmProfile(
         if (state == 'Keralam') state = 'Kerala';
         if (district.isEmpty && state == 'Kerala') {
           final locality = place.locality?.trim().toLowerCase();
-          district = _keralaDistricts
+          district = keralaDistricts
                   .where((d) => d.toLowerCase() == locality)
                   .firstOrNull ??
               '';

@@ -322,13 +322,13 @@ void main() {
 
       expect(service.storedCropSowed, isTrue);
       expect(service.storedCurrentCrop, 'Paddy');
-      expect(find.text('Seasonal possibilities'), findsOneWidget);
+      expect(find.text('Crops to consider this season'), findsOneWidget);
       await tester.ensureVisible(find.text('Details'));
       await tester.tap(find.text('Details'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Kerala ALL SEASON'), findsOneWidget);
       expect(find.textContaining('Kerala PUNCHA'), findsNothing);
-      expect(find.textContaining('Profit is unverified'), findsOneWidget);
+      expect(find.textContaining('We can’t confirm profit'), findsOneWidget);
       expect(find.byKey(const Key('plot_crop_status_prompt_card')), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });

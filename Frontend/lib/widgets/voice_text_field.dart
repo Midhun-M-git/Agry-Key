@@ -16,13 +16,10 @@ class VoiceTextField extends StatefulWidget {
   });
 
   @override
-  State<VoiceTextField> createState() =>
-      _VoiceTextFieldState();
+  State<VoiceTextField> createState() => _VoiceTextFieldState();
 }
 
-class _VoiceTextFieldState
-    extends State<VoiceTextField> {
-
+class _VoiceTextFieldState extends State<VoiceTextField> {
   late stt.SpeechToText speech;
   bool isListening = false;
 
@@ -32,32 +29,74 @@ class _VoiceTextFieldState
     speech = stt.SpeechToText();
   }
 
+  bool _starting = false;
+
+  void _reset() {
+    if (mounted && isListening) setState(() => isListening = false);
+  }
+
+  void _unavailable() {
+    if (!mounted) return;
+    _reset();
+    final ml = Localizations.localeOf(context).languageCode == 'ml';
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+        content: Text(ml
+            ? 'ശബ്ദം ലഭ്യമല്ല. ടൈപ്പ് ചെയ്ത് തുടരുക.'
+            : 'Voice input unavailable. Type to continue.')));
+  }
+
   Future<void> startListening() async {
-    bool available =
-        await speech.initialize();
-
-    if (available) {
-      setState(() {
-        isListening = true;
-      });
-
-      speech.listen(
+    if (_starting) return;
+    _starting = true;
+    try {
+      final available = await speech.initialize(
+        onStatus: (s) {
+          if (s == 'done' || s == 'notListening') _reset();
+        },
+        onError: (_) => _unavailable(),
+      );
+      if (!mounted) return;
+      if (!available) {
+        _unavailable();
+        return;
+      }
+      setState(() => isListening = true);
+      await speech.listen(
+        listenOptions: stt.SpeechListenOptions(
+            localeId: Localizations.localeOf(context).languageCode == 'ml'
+                ? 'ml_IN'
+                : 'en_IN'),
         onResult: (result) {
-          setState(() {
-            widget.controller.text =
-                result.recognizedWords;
-          });
+          if (!mounted) return;
+          final text = result.recognizedWords;
+          widget.controller.value = TextEditingValue(
+              text: text,
+              selection: TextSelection.collapsed(offset: text.length));
+          widget.onChanged?.call(text);
+          if (result.finalResult) _reset();
         },
       );
+    } catch (_) {
+      _unavailable();
+    } finally {
+      _starting = false;
     }
   }
 
   Future<void> stopListening() async {
-    await speech.stop();
+    try {
+      await speech.stop();
+    } catch (_) {
+      _unavailable();
+    } finally {
+      _reset();
+    }
+  }
 
-    setState(() {
-      isListening = false;
-    });
+  @override
+  void dispose() {
+    if (isListening) speech.cancel().catchError((Object _) {});
+    super.dispose();
   }
 
   @override
@@ -67,26 +106,22 @@ class _VoiceTextFieldState
       onSubmitted: widget.onSubmitted,
       onChanged: widget.onChanged,
       style: const TextStyle(color: Color(0xFF15291E), fontSize: 14.5),
-
       decoration: InputDecoration(
         hintText: widget.hintText,
         hintStyle: const TextStyle(color: Color(0xFF52665A), fontSize: 13.5),
         filled: true,
         fillColor: Colors.white,
-
         border: OutlineInputBorder(
-          borderRadius:
-              BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(12),
         ),
-
         suffixIcon: IconButton(
+          tooltip: Localizations.localeOf(context).languageCode == 'ml'
+              ? (isListening ? 'നിർത്തുക' : 'പറയുക')
+              : (isListening ? 'Stop listening' : 'Speak'),
           icon: Icon(
-            isListening
-                ? Icons.mic_off
-                : Icons.mic,
+            isListening ? Icons.mic_off : Icons.mic,
             color: Colors.green,
           ),
-
           onPressed: () async {
             if (isListening) {
               await stopListening();

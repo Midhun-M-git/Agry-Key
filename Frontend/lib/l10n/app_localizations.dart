@@ -140,8 +140,8 @@ class AppLocalizations {
   String get weatherTitle =>
       isMalayalam ? 'കാലാവസ്ഥ പ്രവചനം' : 'Weather Forecast';
   String get weatherModelDisclaimer => isMalayalam
-      ? 'ഓപ്പൺ-മെറ്റിയോ (Open-Meteo) കാലാവസ്ഥ മോഡൽ പ്രവചനം. നേരിട്ടുള്ള ഫീൽഡ് സെൻസർ നിരീക്ഷണമല്ല.'
-      : 'Open-Meteo gridded forecast model. Not a direct on-field ground observation.';
+      ? 'നിങ്ങളുടെ പ്രദേശത്തെ കാലാവസ്ഥയെക്കുറിച്ചുള്ള Open-Meteo പ്രവചനമാണിത്. കൃഷിയിടത്തിൽ വ്യത്യാസം വരാം.'
+      : 'Open-Meteo estimates the weather near your farm. Conditions in your field may differ.';
   String get weatherTemp => isMalayalam ? 'താപനില' : 'Temperature';
   String get weatherHumidity => isMalayalam ? 'ഈർപ്പം' : 'Humidity';
   String get weatherWind => isMalayalam ? 'കാറ്റിന്റെ വേഗത' : 'Wind Speed';
