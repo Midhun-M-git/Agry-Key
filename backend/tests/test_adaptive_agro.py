@@ -148,6 +148,15 @@ def test_sowing_and_extremes_are_hard_gates():
     args["weather"]["temperature_c"] = 28
     args["fuel"]["effective_date"] = str(args["day"])
     dec_res = build_energy_coupled_knowledge_base(**args)
+    from app.services.agricultural_data_service import agricultural_data_service
+    catalog = {crop.crop_id for crop in agricultural_data_service.list_supported_crops()}
+    candidates = set(dec_res["seasonal_candidates"])
+    excluded = dec_res["excluded"]
+    assert candidates.isdisjoint(excluded)
+    assert candidates | set(excluded) == catalog
+    assert set(excluded.values()) <= {"region", "sowing_window", "soil_ph", "temperature"}
+    for state, reason in [("", "location"), ("Unknown", "region")]:
+        assert build_energy_coupled_knowledge_base(**{**args, "state": state})["excluded"]["paddy"] == reason
     assert dec_res["season"] == "RABI"
     assert "paddy" in dec_res["seasonal_candidates"]
     assert "banana" in dec_res["seasonal_candidates"]

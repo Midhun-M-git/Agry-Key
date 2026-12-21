@@ -71,6 +71,28 @@ def test_production_unit_conversions_and_incompatible_units():
     assert convert_tonnes_to_price_unit(Decimal("2.5"), "bunch") is None
 
 
+def test_forecast_cannot_borrow_freshness_from_another_mandi(monkeypatch):
+    from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
+    from app.services.financial_decision_service import price_forecaster_service, today_ist
+
+    today = today_ist()
+    target = today + timedelta(days=KAU_ICAR_SUPPLEMENTAL_METADATA["banana"]["duration_days_typical"])
+    district = f"Fixture-{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(price_forecaster_service, "forecast_harvest_price", lambda **kwargs: {
+        "status": "available", "expected_price": 3000, "price_unit": "quintal",
+        "harvest_date": target.isoformat(), "market": "Fixture A",
+    })
+    with SessionLocal() as db:
+        for market, expected_stale in [("Fixture B", None), ("Fixture A", False)]:
+            _seed_market_rows(db, commodity="Banana", district=district, mandi=market,
+                              prices=[(today, 3000.0)])
+            price = financial_decision_service._resolve_market_price(
+                db=db, crop_name="Banana", canonical_market_name="Banana",
+                state="Kerala", district=district,
+            )
+            assert price["is_stale"] is expected_stale
+
+
 def test_revenue_cost_no_double_counting_profit_roi_breakeven():
     """2, 3, 4, 5, 6. Tests exact Decimal revenue, no transport double-counting, profit, ROI, break-even."""
     db = SessionLocal()
@@ -112,6 +134,8 @@ def test_revenue_cost_no_double_counting_profit_roi_breakeven():
         )
         assert res_a["status"] == "complete"
         assert res_a["transport_included_in_cultivation"] is True
+        assert res_a["cost_sources"]["transportation"] == "FARMER_PROVIDED"
+        assert res_a["cost_items_inr"]["transportation"] == res_a["included_transport_inr"]
         for marker in ({"not_applicable": True}, {"applicable": False}):
             exempt = financial_decision_service.evaluate_crop_financials(
                 crop_name="Banana", district=dist, area_ha=1.0, soil_type="ALLUVIAL",

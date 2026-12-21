@@ -116,7 +116,7 @@ def _seasonal_crop_ideas(telemetry: dict) -> list[SeasonalCropIdea]:
     if candidate_ids is None:
         # Older test adapters and rolling deployments may expose only eligible.
         candidate_ids = telemetry.get("eligible") or []
-    for crop_id in candidate_ids or []:
+    for crop_id in dict.fromkeys(candidate_ids or []):
         profile = profiles.get(str(crop_id))
         if profile is None:
             continue
@@ -151,12 +151,24 @@ def _financial_gate_blockers(item, *, agronomically_eligible: bool) -> list[str]
         blockers.append("crop_feasibility")
     if not item.meets_evidence_threshold or item.evidence_quality not in {"HIGH", "MEDIUM"}:
         blockers.append("evidence_coverage")
-    if fin.cost_coverage_status != "COMPLETE_COSTS" or not _finite_positive(fin.total_costs_inr):
+    costs = getattr(fin, "cost_items_inr", None)
+    if (
+        fin.cost_coverage_status != "COMPLETE_COSTS"
+        or not _finite_positive(fin.total_costs_inr)
+        or not costs
+        or any(not _finite_number(amount) or amount < 0 for amount in costs.values())
+    ):
         blockers.append("cost_coverage")
     if fin.financial_status != "complete":
         blockers.append("financial_data")
     if (
-        fin.forecast_status != "VALIDATED_FORECAST"
+        getattr(fin, "price_is_stale", None) is not False
+        or not getattr(fin, "price_market", None)
+        or not getattr(fin, "price_commodity", None)
+        or not getattr(fin, "price_observation_date", None)
+        or not getattr(fin, "price_target_date", None)
+        or not getattr(fin, "price_source", None)
+        or fin.forecast_status != "VALIDATED_FORECAST"
         or not fin.forecast_model_version
         or not _finite_positive(fin.expected_price_inr_per_tonne)
     ):
@@ -417,10 +429,7 @@ async def auto_recommend_crops_endpoint(
     if eff_area and eff_unit.lower() in {"acre", "acres", "ha", "hectare", "hectares"}:
         telemetry["area_acres"] = float(eff_area) * (1 if eff_unit.lower().startswith("acre") else 2.47105381)
     if resolved_loc.get("nearest_reference_district_km") is None and len(plots) <= 1:
-        if selected:
-            from app.services.adaptive_agro_engine import plot_yield_evidence
-            telemetry["plot_yields"] = plot_yield_evidence(
-                db, profile.id, selected.id, telemetry.get("seasonal_candidates") or [])
+        # The comparison does not require private harvest histories.
         telemetry["crop_outlook"] = crop_outlook(
             db, eff_state, eff_district, profile.id,
             telemetry.get("seasonal_candidates") or telemetry.get("eligible"),
@@ -684,6 +693,13 @@ async def auto_recommend_crops_endpoint(
         distance = next((score for score in getattr(item, "criterion_scores", ())
                          if score.criterion_id == "market_accessibility" and score.raw_unit == "km"), None)
         alt_obj = AutoAlternativeCropItem(
+            price_market=getattr(item.financial_summary, "price_market", None),
+            price_commodity=getattr(item.financial_summary, "price_commodity", None),
+            price_variety=getattr(item.financial_summary, "price_variety", None),
+            cost_basis=getattr(item.financial_summary, "cost_basis", None),
+            cost_sources=getattr(item.financial_summary, "cost_sources", {}),
+            cost_items_inr=getattr(item.financial_summary, "cost_items_inr", {}),
+            additional_selling_expenses_inr=getattr(item.financial_summary, "additional_selling_expenses_inr", None),
             included_transport_inr=getattr(item.financial_summary, "included_transport_inr", None),
             market_distance_km=distance.raw_value if distance else None,
             market_distance_source=distance.source_provenance if distance else None,
@@ -750,6 +766,7 @@ async def auto_recommend_crops_endpoint(
         geo_resolution_status=geo_status,
         geo_candidates=geo_candidates,
         recommendation_status=recommendation_status,
+        comparison_risk_preference=request.risk_preference,
         seasonal_crop_ideas=seasonal_ideas,
         crop_financial_gate_results=crop_financial_gate_results,
         data_collection_status={

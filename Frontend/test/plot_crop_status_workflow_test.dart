@@ -322,7 +322,7 @@ void main() {
 
       expect(service.storedCropSowed, isTrue);
       expect(service.storedCurrentCrop, 'Paddy');
-      expect(find.text('Alternative crops'), findsOneWidget);
+      expect(find.text('Seasonal possibilities'), findsOneWidget);
       await tester.ensureVisible(find.text('Details'));
       await tester.tap(find.text('Details'));
       await tester.pumpAndSettle();

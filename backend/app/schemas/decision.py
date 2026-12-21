@@ -696,6 +696,13 @@ class AutoAlternativeCropItem(BaseModel):
     total_cultivation_cost_inr: Optional[float] = None
     expected_net_profit_inr: Optional[float] = None
     included_transport_inr: Optional[float] = None
+    price_market: Optional[str] = None
+    price_commodity: Optional[str] = None
+    price_variety: Optional[str] = None
+    cost_basis: Optional[str] = None
+    cost_sources: dict[str, str] = Field(default_factory=dict)
+    cost_items_inr: dict[str, Optional[float]] = Field(default_factory=dict)
+    additional_selling_expenses_inr: Optional[float] = None
     market_distance_km: Optional[float] = None
     market_distance_source: Optional[str] = None
     profit_difference_vs_original_inr: Optional[float] = None
@@ -754,6 +761,7 @@ class AutoDecisionResponse(BaseModel):
         "LOCATION_REQUIRED",
         "INSUFFICIENT_AGRONOMIC_EVIDENCE",
     ] = "INSUFFICIENT_AGRONOMIC_EVIDENCE"
+    comparison_risk_preference: Optional[RiskPreferenceLevel] = None
     seasonal_crop_ideas: List[SeasonalCropIdea] = Field(default_factory=list)
     crop_financial_gate_results: List[CropFinancialGateResult] = Field(default_factory=list)
     original_crop_id: Optional[str] = None

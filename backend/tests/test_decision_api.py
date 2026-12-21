@@ -252,6 +252,13 @@ def test_financial_gate_blockers_are_auditable_and_reject_nonfinite_money():
     def make_item(**financial_overrides):
         financial = {
             "cost_coverage_status": "COMPLETE_COSTS",
+            "cost_items_inr": {"labour": 500.0},
+            "price_market": "Fixture market",
+            "price_commodity": "Paddy",
+            "price_is_stale": False,
+            "price_observation_date": "2026-12-01",
+            "price_target_date": "2027-03-01",
+            "price_source": "Fixture model",
             "total_costs_inr": 1000.0,
             "cultivation_investment_inr": 500.0,
             "financial_status": "complete",
@@ -277,6 +284,17 @@ def test_financial_gate_blockers_are_auditable_and_reject_nonfinite_money():
     assert decision_router._financial_gate_blockers(
         make_item(), agronomically_eligible=True
     ) == []
+
+    for overrides, blocker in [
+        ({"price_is_stale": True}, "price_forecast"),
+        ({"price_is_stale": None}, "price_forecast"),
+        ({"price_market": None}, "price_forecast"),
+        ({"cost_items_inr": {"labour": None}}, "cost_coverage"),
+        ({"cost_coverage_status": "PARTIAL"}, "cost_coverage"),
+    ]:
+        assert blocker in decision_router._financial_gate_blockers(
+            make_item(**overrides), agronomically_eligible=True
+        )
 
     mid_only_yield = make_item()
     mid_only_yield.risk_assessment.yield_range_t_ha = {"expected": None, "mid": 2.0}
