@@ -173,6 +173,12 @@ class FinancialSummarySnapshot(BaseModel):
     expected_revenue_inr: Optional[float] = None
     cultivation_investment_inr: Optional[float] = None
     included_transport_inr: Optional[float] = None
+    price_market: Optional[str] = None
+    price_commodity: Optional[str] = None
+    price_variety: Optional[str] = None
+    cost_sources: dict[str, str] = Field(default_factory=dict)
+    cost_items_inr: dict[str, Optional[float]] = Field(default_factory=dict)
+    additional_selling_expenses_inr: Optional[float] = None
     total_costs_inr: Optional[float] = None
     cost_per_ha_inr: Optional[float] = None
     expected_net_return_inr: Optional[float] = None

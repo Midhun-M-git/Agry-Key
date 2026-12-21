@@ -174,7 +174,11 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
             None,
         )
         if window is None:
-            excluded[crop.crop_id] = "sowing_window"
+            excluded[crop.crop_id] = (
+                "location" if not state_name else
+                "region" if not any(state_name in w.region.casefold() for w in windows)
+                else "sowing_window"
+            )
         elif checks["soil_ph"] and not crop.ph_tolerable[0] <= soil["ph_level"] <= crop.ph_tolerable[1]:
             excluded[crop.crop_id] = "soil_ph"
         elif checks["temperature"] and not crop.temp_tolerable_c[0] <= weather["temperature_c"] <= crop.temp_tolerable_c[1]:
@@ -190,6 +194,11 @@ def build_energy_coupled_knowledge_base(*, soil, weather, nasa, fuel, market, st
                 "source": window.source,
                 "notes": window.notes,
                 "as_of": day.isoformat(),
+                "source_type": "regional_calendar",
+                "verification_status": "LOCAL_REVIEW_REQUIRED",
+                "planting_months": list(window.planting_months or ()),
+                "temperature_unit": "C",
+                "ph_unit": "pH",
                 "ph_range": list(crop.ph_tolerable) if checks["soil_ph"] else None,
                 "temperature_range_c": list(crop.temp_tolerable_c)
                 if checks["temperature"]

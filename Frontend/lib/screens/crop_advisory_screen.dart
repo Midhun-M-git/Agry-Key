@@ -1,6 +1,4 @@
-import '../widgets/crop_reason.dart';
 import '../widgets/crop_options.dart';
-import '../services/planting_cycle.dart';
 import '../widgets/decision_evidence.dart';
 import '../utils/date_time_utils.dart';
 import '../utils/decision_evidence_utils.dart';
@@ -605,7 +603,9 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       if (!mounted) return;
       setState(() {
         _isAutoRecommending = false;
-        _autoRecommendError = 'Auto-recommendation failed: $e';
+        _autoRecommendError = Localizations.localeOf(context).languageCode == 'ml'
+            ? 'വിള നിർദേശം ലഭ്യമല്ല. ഇന്റർനെറ്റ് പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക.'
+            : 'Crop advice unavailable. Check your connection and retry.';
       });
     }
   }
@@ -725,49 +725,6 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     );
   }
 
-  Widget _buildMetricTile({
-    required IconData icon,
-    required String label,
-    required String value,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE1ECE4)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 15, color: const Color(0xFF2E7D32)),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  style: TextStyle(fontSize: 10.5, color: Colors.grey.shade600),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF12251D),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   static String _missingEvidenceLabel(String key) {
     switch (key) {
       case 'price_forecast':
@@ -862,9 +819,9 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
     final locText = [farm.district, farm.state].whereType<String>().join(', ');
     final current = _autoRecommendResult?['original_crop_id']?.toString() ??
         (farm.primaryPlot?.cropSowed == false ? null : farm.primaryPlot?.currentCrop);
-    final alts = ((_autoRecommendResult?['recommended_alternatives'] as List?) ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .where((item) => !sameCrop(current, '${item['crop_id']}', '${item['crop_name']}'));
+    final comparison = _autoRecommendResult == null
+        ? <String,dynamic>{}
+        : comparisonStatus(_autoRecommendResult!);
     final staleWarnings = (_autoRecommendResult?['stale_warnings'] as List<dynamic>?) ?? const [];
     final dataStatus = _autoRecommendResult?['data_collection_status'] as Map<String, dynamic>?;
     final history = dataStatus?['district_yield_history'];
@@ -1116,266 +1073,37 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 ),
               ),
             ],
-            for (final raw in alts.take(3))
-              Builder(builder: (_) {
-                final item = raw;
-                final verified = isVerifiedFinancialScenario(item);
-                final diff = verified ? item['profit_difference_vs_original_inr'] : null;
-                final risks = (item['main_risks'] as List<dynamic>?) ?? const [];
-                final suitability = '${item['suitability_status'] ?? 'UNKNOWN'}';
-                final isSuitable = const {'SUITABLE', 'FEASIBLE'}.contains(suitability.toUpperCase());
-                return Container(
-                  margin: const EdgeInsets.only(top: 12),
-                  padding: const EdgeInsets.all(14),
+            if (_autoRecommendResult != null) ...[
+              CropOptions(
+                status: {...comparison, 'plot_id': farm.primaryPlot?.id},
+                current: current,
+                ml: Localizations.localeOf(context).languageCode == 'ml',
+              ),
+              const SizedBox(height: 10),
+              if (geoStatus != 'AMBIGUOUS' &&
+                  Localizations.localeOf(context).languageCode != 'ml' &&
+                  (comparison['byCrop'] as Map?)?.isNotEmpty != true)
+                Container(
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF5FAF6),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFFCFE4D5)),
+                    color: const Color(0xFFF6F8F6),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE0E6E1)),
                   ),
-                  child: Column(
+                  child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '${item['crop_name']}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 15.5,
-                                color: Color(0xFF12251D),
-                              ),
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: isSuitable ? const Color(0xFFE0F2E4) : const Color(0xFFFFF3E0),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              suitability,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w800,
-                                color: isSuitable ? const Color(0xFF1B5E20) : const Color(0xFFB26A00),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (verified)
-                        DecisionEvidence(
-                          price: item,
-                          malayalam: Localizations.localeOf(context).languageCode == 'ml',
-                        ),
-                      const SizedBox(height: 10),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        decoration: BoxDecoration(
-                          gradient: const LinearGradient(
-                            colors: [Color(0xFF142B20), Color(0xFF1D4633)],
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                          ),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Est. Net Profit',
-                                    style: TextStyle(fontSize: 11, color: Color(0xFFBCE6D1)),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    verified
-                                        ? '₹${item['expected_net_profit_inr']}'
-                                        : 'N/A',
-                                    style: const TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w800,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.14),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    'Confidence: ${item['confidence_level']}',
-                                    style: const TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Color(0xFFFFE082),
-                                    ),
-                                  ),
-                                ),
-                                if (diff != null) ...[
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    'vs current: ₹$diff',
-                                    style: const TextStyle(fontSize: 11, color: Color(0xFFD8EFE4)),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ],
+                      Icon(Icons.info_outline_rounded, size: 17, color: Colors.grey.shade700),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          emptyRecommendationMessage,
+                          style: const TextStyle(fontSize: 12.5, color: Colors.black87, height: 1.35),
                         ),
                       ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _buildMetricTile(
-                              icon: Icons.payments_outlined,
-                              label: 'Cost',
-                              value: item['total_cultivation_cost_inr'] != null
-                                  ? '₹${item['total_cultivation_cost_inr']}'
-                                  : 'N/A',
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: _buildMetricTile(
-                              icon: Icons.account_balance_wallet_outlined,
-                              label: 'Investment',
-                              value: item['investment_requirement_inr'] != null
-                                  ? '₹${item['investment_requirement_inr']}'
-                                  : 'N/A',
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _buildMetricTile(
-                              icon: Icons.grass_rounded,
-                              label: 'Expected Yield',
-                              value: '${item['expected_yield_t_ha'] ?? 'N/A'} t/ha',
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: _buildMetricTile(
-                              icon: Icons.storefront_rounded,
-                              label: 'Market Price',
-                              value: item['expected_price_inr_per_tonne'] != null
-                                  ? '₹${item['expected_price_inr_per_tonne']}/t'
-                                  : 'N/A',
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (item['crop_duration_days'] != null) ...[
-                        const SizedBox(height: 8),
-                        _buildEvidenceChip(
-                          icon: Icons.schedule_rounded,
-                          label: 'Duration',
-                          value: '${item['crop_duration_days']} days',
-                          available: true,
-                        ),
-                      ],
-                      if (risks.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(9),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFFF4ED),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: const Color(0xFFFFD8BF)),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Icon(Icons.shield_outlined, size: 15, color: Color(0xFFC84B00)),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  'Risks: ${risks.join("; ")}',
-                                  style: const TextStyle(fontSize: 11.5, color: Color(0xFF9A3800)),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                      if (verified)
-                        CropReason(
-                          key: ObjectKey(item),
-                          name: item['crop_name'].toString(),
-                          id: item['crop_id'].toString(),
-                          item: item,
-                          status: dataStatus ?? const {},
-                          best: identical(item, alts.first),
-                          ml: Localizations.localeOf(context).languageCode == 'ml',
-                        )
-                      else if (item['explanation'] != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          '${item['explanation']}',
-                          style: TextStyle(fontSize: 12, color: Colors.grey.shade800, height: 1.35),
-                        ),
-                      ],
                     ],
                   ),
-                );
-              }),
-            if (_autoRecommendResult != null && geoStatus != 'AMBIGUOUS' && alts.isEmpty) ...[
-              if (dataStatus != null)
-                CropOptions(status: {
-                        ...dataStatus,
-                        'plot_district': farm.district,
-                        'plot_state': farm.state,
-                        'plot_id': farm.primaryPlot?.id,
-                        'plot_soil': farm.primaryPlot?.soilType,
-                        'irrigation': _irrigationAvailable,
-                        'recommendation_status':
-                            _autoRecommendResult?['recommendation_status'],
-                        'crop_financial_gate_results': _autoRecommendResult?[
-                            'crop_financial_gate_results'],
-                        if (_autoBudgetEnabled)
-                          'budget': double.tryParse(_autoBudgetController.text)
-                      },
-                      current: current,
-                    ml: Localizations.localeOf(context).languageCode == 'ml'),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF6F8F6),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFFE0E6E1)),
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.info_outline_rounded, size: 17, color: Colors.grey.shade700),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        emptyRecommendationMessage,
-                        style: const TextStyle(fontSize: 12.5, color: Colors.black87, height: 1.35),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ],
             if (_autoRecommendResult != null) ...[
               DecisionEvidence(

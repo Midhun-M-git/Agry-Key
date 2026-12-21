@@ -415,8 +415,7 @@ class FinancialDecisionService:
                 if (r.price_unit or "").strip().lower() == fc_unit
                 and (fc_market == "ALL" or (r.mandi_name or "").strip().lower() == fc_market.strip().lower())
             ]
-            if not fc_rows and fc_market != "ALL":
-                fc_rows = [r for r in all_rows if (r.price_unit or "").strip().lower() == fc_unit]
+            # A different mandi cannot establish freshness for this forecast.
             fc_dates = sorted({r.observation_date for r in fc_rows if r.observation_date is not None})
             return {
                 "price_status": "forecast",
@@ -431,7 +430,10 @@ class FinancialDecisionService:
                 "observation_date": forecast_res.get("origin_date"),
                 "observation_window_start": fc_dates[0].isoformat() if fc_dates else None,
                 "observation_window_end": fc_dates[-1].isoformat() if fc_dates else None,
-                "is_stale": bool(fc_rows and all((getattr(r, "data_quality", None) or "").upper() == "STALE" for r in fc_rows)),
+                "is_stale": any(
+                    (getattr(r, "data_quality", None) or "").upper() == "STALE"
+                    for r in fc_rows if r.observation_date == fc_dates[-1]
+                ) if fc_dates else None,
                 "forecast_generation_date": datetime.now(timezone.utc).date().isoformat(),
                 "target_date": forecast_res.get("harvest_date"),
                 "model_version": forecast_res.get("model_version"),
@@ -1087,6 +1089,12 @@ class FinancialDecisionService:
                 float(roi_on_cultivation_inr) if roi_on_cultivation_inr is not None else None
             ),
             "cost_coverage_status": cost_coverage_status,
+            "cost_sources": {row["category"]: row["status"] for row in cost_res["expense_breakdown"]},
+            "cost_items_inr": {
+                row["category"]: row.get("total_cost_inr")
+                for row in cost_res["expense_breakdown"]
+                if row["status"] != "NOT_APPLICABLE"
+            },
             "cost_coverage": cost_coverage_detail,
             "cost_basis": cost_res.get("cost_basis", "A2"),
             "completeness_status": completeness_status,

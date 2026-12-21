@@ -189,6 +189,7 @@ def test_auto_recommend_withholds_validated_forecast_without_promoted_model(db_s
 
     financial_summary = SimpleNamespace(
         cost_coverage_status="COMPLETE_COSTS",
+        cost_items_inr={"labour": 18750.0, "transportation": 1250.0},
         financial_status="complete",
         forecast_status="UNAVAILABLE_NO_PROMOTED_MODEL",
         forecast_model_version=None,
@@ -263,7 +264,7 @@ def test_learning_prediction_matches_migration_float():
 
     assert type(LearningObservation.__table__.c.prediction_before.type) is Float
 
-def test_crop_outlook_counts_only_other_recent_plots_and_contiguous_forecasts(db_session):
+def test_crop_outlook_withholds_peer_counts_and_checks_contiguous_forecasts(db_session):
     from datetime import datetime, timedelta, timezone
     from app.intelligence.processing.evidence import today_ist
     from app.models.climate import WeatherObservation
@@ -285,12 +286,12 @@ def test_crop_outlook_counts_only_other_recent_plots_and_contiguous_forecasts(db
         ))
     db.flush()
     result = crop_outlook(db, "Kerala", district, profile.id, ["paddy", "banana"])
-    assert result["paddy"]["matching_plot_reports"] == 0
-    assert result["paddy"]["other_plot_reports"] == result["banana"]["matching_plot_reports"] == 1
+    for facts in result.values():
+        assert "matching_plot_reports" not in facts and "other_plot_reports" not in facts
     assert result["paddy"]["forecast_days"] == 2
     assert result["paddy"]["temperature_days_in_range"] == 1
     live = crop_outlook(db, "Kerala", district, profile.id, ["paddy"], {today_ist().isoformat(): [20, 30]})
     assert live["paddy"]["forecast_days"] == live["paddy"]["temperature_days_in_range"] == 1
     other.sowed_at = now - timedelta(days=91)
     db.flush()
-    assert crop_outlook(db, "Kerala", district, profile.id, ["banana"])["banana"]["other_plot_reports"] == 0
+    assert "other_plot_reports" not in crop_outlook(db, "Kerala", district, profile.id, ["banana"])["banana"]

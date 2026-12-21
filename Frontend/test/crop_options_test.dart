@@ -1,3 +1,4 @@
+import 'package:agrikey/widgets/crop_reason.dart';
 import 'package:agrikey/utils/crop_planning.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:agrikey/widgets/crop_options.dart';
@@ -12,8 +13,7 @@ void main() {
                   child:
                       CropOptions(status: status, current: 'Paddy', ml: ml)))));
 
-  testWidgets(
-      'a priced option opens before calendar-only crops and checks a buyer offer',
+  testWidgets('a cached mandi quote cannot promote a seasonal crop',
       (tester) async {
     final day = DateTime.now()
         .toUtc()
@@ -49,24 +49,9 @@ void main() {
       }
     });
     await tester.pumpAndSettle();
-    expect(find.text('Planning estimate only'), findsOneWidget);
-    expect(find.text('Top choice for this plot'), findsNothing);
-    expect(find.textContaining('Before planting Banana'), findsOneWidget);
-    final offer = find.text('Check a buyer’s offer');
-    await tester.ensureVisible(offer);
-    await tester.tap(offer);
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).first, '20');
-    await tester.enterText(find.byType(TextField).last, '5000');
-    await tester.pump();
-    expect(find.textContaining('Possible loss'), findsOneWidget);
-    expect(find.textContaining('₹21.42/kg'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).first, '30');
-    await tester.pump();
-    expect(find.textContaining('Amount left'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).last, '-10');
-    await tester.pump();
-    expect(find.textContaining('non-negative'), findsOneWidget);
+    expect(find.text('Banana'), findsOneWidget);
+    expect(find.textContaining('₹'), findsNothing);
+    expect(find.textContaining('buyer’s offer'), findsNothing);
   });
 
   testWidgets('seasonal reasons exclude planted crop and withhold profit',
@@ -182,14 +167,13 @@ void main() {
     expect(find.text('Talk about Banana'), findsOneWidget);
     await tester.tap(find.text('Details'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('The best crop to grow is Banana because'),
-        findsOneWidget);
+    expect(find.textContaining('The best crop'), findsNothing);
     expect(find.textContaining('Net profit  ₹12000.00'), findsOneWidget);
     expect(find.textContaining('Sales ₹20000.00 − total costs ₹8000.00'),
         findsOneWidget);
-    expect(find.textContaining('net loss ₹2000.00'), findsOneWidget);
+    expect(find.textContaining('net loss ₹2000.00'), findsNothing);
     expect(find.textContaining('includes ₹600.00'), findsOneWidget);
-    expect(find.textContaining('0 reported Banana'), findsOneWidget);
+    expect(find.textContaining('reported Banana'), findsNothing);
     expect(find.textContaining('5 of 6 days'), findsOneWidget);
     await tester.ensureVisible(find.text('Estimate transport and fertilizer'));
     await tester.tap(find.text('Estimate transport and fertilizer'));
@@ -210,13 +194,11 @@ void main() {
   testWidgets(
       'farmer figures show a separate estimate including loss and break-even',
       (tester) async {
-    await show(tester, const {
-      'telemetry': {
-        'seasonal_candidates': ['banana']
-      }
-    });
-    await tester.tap(find.text('Details'));
-    await tester.pumpAndSettle();
+    await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+            body: SingleChildScrollView(
+                child: CropReason(
+                    id: 'banana', name: 'Banana', item: {}, status: {})))));
     await tester.tap(find.text('Calculate possible profit'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextFormField).first, '5000');
@@ -260,8 +242,7 @@ void main() {
         74874);
   });
 
-  testWidgets(
-      'modern ideas without telemetry show plot comparison and profit from kg',
+  testWidgets('modern ideas without telemetry withhold projections',
       (tester) async {
     await show(
         tester,
@@ -270,51 +251,29 @@ void main() {
             {'crop_id': 'banana', 'crop_name': 'Banana'}
           ]
         }, state: 'Kerala', acres: 0.88, month: 12));
-    expect(find.textContaining('Margin over Cost A'), findsOneWidget);
     await tester.tap(find.text('Details'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Calculate possible profit'));
-    await tester.tap(find.text('Calculate possible profit'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Use harvest and selling price'));
-    await tester.tap(find.text('Use harvest and selling price'));
-    await tester.pumpAndSettle();
-    for (final entry
-        in {'harvest': '800', 'perKg': '30', 'expenses': '15000'}.entries) {
-      await tester.enterText(
-          find.byKey(PageStorageKey<String>(entry.key)), entry.value);
-      await tester.pump();
-    }
-    expect(find.textContaining('Net profit  ₹9000.00'), findsOneWidget);
-    expect(find.textContaining('The best crop'), findsNothing);
+    expect(find.textContaining('₹'), findsNothing);
+    expect(find.text('Calculate possible profit'), findsNothing);
   });
 
   testWidgets(
-      'Malayalam users can compare crops without losing their own figures',
+      'Malayalam offline calendar with large text needs no voice or prices',
       (tester) async {
-    await show(
-        tester, planningStatus({}, state: 'Kerala', acres: 0.88, month: 12),
-        ml: true);
-    expect(find.textContaining('2.5.6'), findsOneWidget);
-    await tester.tap(find.text('വിശദാംശങ്ങൾ'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('ലാഭം കണക്കാക്കുക'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-        find.byKey(const PageStorageKey<String>('sales')), '30000');
-    await tester.enterText(
-        find.byKey(const PageStorageKey<String>('expenses')), '12000');
-    await tester.pump();
-    expect(find.textContaining('₹18000.00'), findsOneWidget);
-    FocusManager.instance.primaryFocus?.unfocus();
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.widgetWithText(ChoiceChip, 'നിലക്കടല'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ChoiceChip, 'നിലക്കടല'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('₹18000.00'), findsNothing);
-    await tester.tap(find.widgetWithText(ChoiceChip, 'വാഴ'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('₹18000.00'), findsOneWidget);
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+                child: SingleChildScrollView(
+                    child: CropOptions(
+                        ml: true,
+                        current: 'Rice',
+                        status: planningStatus({},
+                            state: 'Kerala', acres: 0.88, month: 12)))))));
+    expect(find.text('വാഴ'), findsOneWidget);
+    expect(find.text('നിലക്കടല'), findsOneWidget);
+    expect(find.text('നെല്ല്'), findsNothing);
+    expect(find.textContaining('₹'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

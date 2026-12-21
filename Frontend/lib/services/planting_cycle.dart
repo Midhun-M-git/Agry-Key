@@ -12,17 +12,37 @@ String? plantedCrop(SharedPreferences prefs, String key, String? reported) {
 }
 
 // Only for planting identity. Milled rice and paddy prices stay separate.
-String _plantingName(String value) {
-  final key = value.trim().toLowerCase();
-  return const {'rice', 'paddy (dhan) common', 'നെല്ല്'}.contains(key)
-      ? 'paddy'
-      : key;
+String canonicalCrop(String value) {
+  final key = value.trim().toLowerCase().replaceAll(RegExp(r'[\s_()-]+'), '');
+  return const {
+        'rice': 'paddy',
+        'paddycommon': 'paddy',
+        'banananendran': 'banana',
+        'nendran': 'banana',
+        'cassava/tapioca': 'tapioca',
+        'gingergreen': 'ginger',
+        'vegetable': 'vegetables',
+        'paddydhancommon': 'paddy',
+        'paddyrice': 'paddy',
+        'നെല്ല്': 'paddy',
+        'plantain': 'banana',
+        'bananas': 'banana',
+        'വാഴ': 'banana',
+        'cassava': 'tapioca',
+        'കപ്പ': 'tapioca',
+        'peanut': 'groundnut',
+        'നിലക്കടല': 'groundnut',
+        'ഇഞ്ചി': 'ginger',
+        'തെങ്ങ്': 'coconut',
+        'പച്ചക്കറികൾ': 'vegetables',
+      }[key] ??
+      key;
 }
 
 bool sameCrop(String? planted, String id, String name) {
   if (planted == null || planted.trim().isEmpty) return false;
-  final crop = _plantingName(planted);
-  return _plantingName(id) == crop || _plantingName(name) == crop;
+  final crop = canonicalCrop(planted);
+  return canonicalCrop(id) == crop || canonicalCrop(name) == crop;
 }
 
 String? declaredPlanting(String text) {

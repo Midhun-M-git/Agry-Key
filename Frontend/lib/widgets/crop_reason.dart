@@ -9,13 +9,12 @@ class CropReason extends StatefulWidget {
       required this.id,
       required this.status,
       this.item = const {},
-      this.best = false,
       this.ml = false,
       this.planningMargin,
       this.acres});
   final String name, id;
   final Map status, item;
-  final bool best, ml;
+  final bool ml;
   final num? acres, planningMargin;
   @override
   State<CropReason> createState() => _CropReasonState();
@@ -82,8 +81,6 @@ class _CropReasonState extends State<CropReason> {
         driver = values['driver'],
         trips = values['trips'];
     final dose = values['dose'];
-    final total = facts['other_plot_reports'],
-        matching = facts['matching_plot_reports'];
     final days = facts['forecast_days'],
         ok = facts['temperature_days_in_range'];
     final district = facts['district'];
@@ -108,17 +105,50 @@ class _CropReasonState extends State<CropReason> {
             : t('Net profit', 'അറ്റലാഭം');
     if (verified && net is num) {
       final why = item['explanation']?.toString().trim() ?? '';
-      if (widget.best && net > 0) {
-        lines.add(t(
-            'The best crop to grow is $name because it ranks first among the verified options for this plot.',
-            'പരിശോധിച്ച വിളകളിൽ ഈ കൃഷിയിടത്തിന് ഏറ്റവും അനുയോജ്യം $name ആണ്.'));
+      final unknown = t('unknown', 'ലഭ്യമല്ല');
+      lines.add(t(
+          'Whole plot ${area ?? unknown} acres · ${telemetry['season'] ?? unknown} · one cycle (${item['crop_duration_days'] ?? unknown} days).',
+          'ആകെ ${area ?? unknown} ഏക്കർ · ${telemetry['season'] ?? unknown} · ഒരു വിളക്കാലം (${item['crop_duration_days'] ?? unknown} ദിവസം).'));
+      lines.add(
+          '${t('Forecast (₹/tonne)', 'വില പ്രവചനം (₹/ടൺ)')} ${item['expected_price_inr_per_tonne'] ?? unknown} · ${item['price_source'] ?? unknown} · ${item['price_market'] ?? unknown} · ${item['price_commodity'] ?? name} / ${item['price_variety'] ?? unknown}');
+      lines.add(
+          '${t('Observed', 'നിരീക്ഷണം')} ${item['price_observation_date'] ?? unknown} · ${t('Target', 'ലക്ഷ്യം')} ${item['price_target_date'] ?? unknown} · ${item['forecast_model'] ?? unknown}');
+      lines.add(t(
+          'Net return subtracts recorded cultivation and selling costs only. Unrecorded expenses are excluded.',
+          'രേഖപ്പെടുത്തിയ കൃഷി, വിൽപ്പന ചെലവുകൾ മാത്രം കുറച്ച തുകയാണിത്.'));
+      final costsByType = item['cost_items_inr'];
+      if (costsByType is Map && costsByType.isNotEmpty) {
+        final sources = item['cost_sources'];
+        lines.add(
+            '${t("Cost basis", "ചെലവിന്റെ അടിസ്ഥാനം")} ${item['cost_basis'] ?? unknown}');
+        for (final entry in costsByType.entries) {
+          final source = sources is Map ? sources[entry.key] : null;
+          final label = entry.key.toString().replaceAll('_', ' ');
+          final amount = entry.value is num ? money(entry.value) : unknown;
+          lines.add(
+              '$label $amount · ${source?.toString().replaceAll('_', ' ') ?? unknown}');
+        }
+        if (sources is Map) {
+          for (final entry in sources.entries) {
+            if (entry.value == 'NOT_APPLICABLE') {
+              lines.add(
+                  "${entry.key.toString().replaceAll('_', ' ')} · ${t('not applicable', 'ബാധകമല്ല')}");
+            }
+          }
+        }
+        final selling = item['additional_selling_expenses_inr'];
+        lines.add(
+            '${t('Additional selling costs', 'അധിക വിൽപ്പന ചെലവ്')} ${selling is num ? money(selling) : unknown}');
       } else {
-        lines.add(t('This estimate covers the whole plot of $name.',
-            '$name കൃഷിയുടെ ആകെ കണക്കാണിത്.'));
+        lines.add(t(
+            'Cost breakdown unavailable. Check expenses before planting.',
+            'ചെലവുകളുടെ വിശദാംശങ്ങൾ ലഭ്യമല്ല.'));
       }
       final low = item['conservative_return_inr'];
       final high = item['optimistic_return_inr'];
-      if (low is num &&
+      if (item['forecast_model'] != null &&
+          item['yield_model_version'] != null &&
+          low is num &&
           high is num &&
           low.isFinite &&
           high.isFinite &&
@@ -197,14 +227,6 @@ class _CropReasonState extends State<CropReason> {
     }
     final tripLines = lines.sublist(tripStart);
     if (!verified) lines.removeRange(tripStart, lines.length);
-    if (total is int && total > 0 && matching is int) {
-      lines.add(t(
-          'Of $total other confirmed plots reporting a recognized crop in $district in the past 90 days, $matching reported $name.',
-          '$district ജില്ലയിൽ കഴിഞ്ഞ 90 ദിവസങ്ങളിൽ വിള രേഖപ്പെടുത്തിയ മറ്റ് $total കൃഷിയിടങ്ങളിൽ $matching എണ്ണത്തിൽ $name രേഖപ്പെടുത്തി.'));
-    } else {
-      lines.add(t('Local planting activity is unknown.',
-          'പ്രദേശത്തെ നടീൽ വിവരങ്ങൾ ലഭ്യമല്ല.'));
-    }
     if (days is int && days > 0 && ok is int) {
       lines.add(t(
           'From ${facts['as_of']}, forecast temperatures in $district stay within the crop range on $ok of $days days.',
