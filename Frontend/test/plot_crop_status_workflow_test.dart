@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/material.dart';
@@ -254,6 +255,35 @@ void main() {
         const Duration(milliseconds: 500);
   });
 
+  testWidgets('soil help speaks once and rechecks without any typing', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    const channel = MethodChannel('flutter_tts');
+    final spoken = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'speak') spoken.add(call.arguments.toString());
+      return 1;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final service = _FakeWorkflowDecisionService()..missingClay = true;
+    await tester.pumpWidget(_wrapApp(const DashboardScreen(), service));
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(spoken.where((s) => s.contains('No typing needed')), hasLength(1), reason: spoken.toString());
+    final retry = find.byKey(const Key('check-soil-again'));
+    await tester.ensureVisible(retry);
+    await tester.pumpAndSettle();
+    final before = service.adviceCalls;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(service.adviceCalls, before + 1);
+    expect(spoken.where((s) => s.contains('No typing needed')), hasLength(1), reason: spoken.toString());
+    expect(spoken.last, contains('don’t need to type'));
+    expect(find.byType(SoilHealthScreen), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('missing clay opens the right plot and returning checks advice again', (tester) async {
     await _withExpectedMockFallbackLogsSuppressed(() async {
       final service = _FakeWorkflowDecisionService()..missingClay = true;
@@ -261,7 +291,9 @@ void main() {
       for (var i = 0; i < 8; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      final action = find.byKey(const Key('add-plot-soil-report'));
+      expect(find.text('Add a soil test for this plot'), findsNothing);
+      expect(find.byKey(const Key('hear-soil-help')), findsOneWidget);
+      final action = find.byKey(const Key('soil-help-details'));
       await tester.ensureVisible(action);
       await tester.pumpAndSettle();
       await tester.tap(action);

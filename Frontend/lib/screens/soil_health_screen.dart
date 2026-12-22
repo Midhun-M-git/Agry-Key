@@ -4,6 +4,7 @@ import '../core/app_state.dart';
 import '../services/decision_service.dart';
 import '../services/soil_service.dart';
 import '../services/token_service.dart';
+import '../services/tts_service.dart';
 import '../utils/localization.dart';
 import 'soil_report_form.dart';
 
@@ -39,6 +40,40 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
     "Thanjavur",
     "Tirunelveli",
   ];
+
+  bool _reading = false;
+
+  Future<void> _listen() async {
+    if (_reading) {
+      await TTSService.stop();
+      if (mounted) setState(() => _reading = false);
+      return;
+    }
+    final soil = _resolved;
+    final ml = L10n.get('en', 'ml') == 'ml';
+    final message = soil?['status'] != 'AVAILABLE'
+        ? L10n.get(
+            'I couldn’t find the soil details for this field. You can ask the local farm office for help. No typing needed.',
+            'ഈ സ്ഥലത്തെ മണ്ണിന്റെ വിവരം കിട്ടിയില്ല. കൃഷി ഭവനിൽ സഹായം ചോദിക്കാം. ഒന്നും ടൈപ്പ് ചെയ്യേണ്ട.')
+        : switch (soil?['source_classification']) {
+            'FARMER_LABORATORY' => L10n.get(
+                'There is a soil test on file. Check the field and date with a helper.',
+                'മണ്ണ് പരിശോധനാ ഫലം ഉണ്ട്. സഹായിയോടൊപ്പം സ്ഥലവും തീയതിയും ഉറപ്പാക്കുക.'),
+            _ => L10n.get(
+                'I found a soil estimate for the area. Your field may be different.',
+                'ഈ പ്രദേശത്തെ മണ്ണിന്റെ ഏകദേശ വിവരം കിട്ടി. നിങ്ങളുടെ സ്ഥലത്ത് വ്യത്യാസം വരാം.'),
+          };
+    setState(() => _reading = true);
+    if (TTSService.isMuted) TTSService.setMuted(false);
+    await TTSService.speak(message, language: ml ? 'ml' : 'en');
+    if (mounted) setState(() => _reading = false);
+  }
+
+  @override
+  void dispose() {
+    if (_reading) TTSService.stop();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -210,42 +245,55 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                   ),
                   const SizedBox(height: 12),
 
+                  if (ownDistrict)
+                    FilledButton.icon(
+                      onPressed: _isLoading ? null : _listen,
+                      icon: Icon(_reading ? Icons.stop_circle : Icons.volume_up,
+                          size: 32),
+                      label: Text(_reading
+                          ? L10n.get('Stop', 'നിർത്തുക')
+                          : L10n.get('Hear about my soil',
+                              'മണ്ണിനെക്കുറിച്ച് കേൾക്കാം')),
+                    ),
                   if (ownDistrict &&
                       profile != null &&
                       profile.farmerProfileId > 0 &&
                       plots.isNotEmpty)
-                    FilledButton.icon(
-                      icon: const Icon(Icons.add),
-                      label: Text(L10n.get(
-                          'Add lab report', 'ലാബ് റിപ്പോർട്ട് ചേർക്കുക')),
-                      onPressed: () async {
-                        final result = await Navigator.of(context)
-                            .push<SoilReportItem>(MaterialPageRoute(
-                                builder: (_) => SoilReportForm(
-                                      profileId: profile.farmerProfileId,
-                                      plots: {
-                                        for (final p in plots)
-                                          p.id!: '${p.plotName} (#${p.id})'
-                                      },
-                                      initialPlotId: _plotId ??
-                                          (plots.length == 1
-                                              ? plots.first.id
-                                              : null),
-                                      ml: L10n.get('en', 'ml') == 'ml',
-                                    )));
-                        if (!context.mounted || result == null) return;
-                        _lastSaved = result;
-                        _plotId = result.plotId;
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                            content: Text(L10n.get('Soil report saved.',
-                                'മണ്ണ് പരിശോധനാ റിപ്പോർട്ട് സേവ് ചെയ്തു.'))));
-                        await _fetchSoilData();
-                      },
-                    )
-                  else if (ownDistrict)
-                    Text(L10n.get(
-                        'Sign in and save a plot to add a lab report.',
-                        'ലാബ് റിപ്പോർട്ട് ചേർക്കാൻ പ്രവേശിച്ച് കൃഷിയിടം സേവ് ചെയ്യുക.')),
+                    ExpansionTile(
+                        leading: const Icon(Icons.support_agent),
+                        title: Text(L10n.get('Optional help with a lab report',
+                            'സഹായിയോടൊപ്പം റിപ്പോർട്ട് ചേർക്കാം')),
+                        children: [
+                          FilledButton.icon(
+                            icon: const Icon(Icons.add),
+                            label: Text(L10n.get(
+                                'Add lab report', 'ലാബ് റിപ്പോർട്ട് ചേർക്കുക')),
+                            onPressed: () async {
+                              final result = await Navigator.of(context)
+                                  .push<SoilReportItem>(MaterialPageRoute(
+                                      builder: (_) => SoilReportForm(
+                                            profileId: profile.farmerProfileId,
+                                            plots: {
+                                              for (final p in plots)
+                                                p.id!:
+                                                    '${p.plotName} (#${p.id})'
+                                            },
+                                            initialPlotId: _plotId ??
+                                                (plots.length == 1
+                                                    ? plots.first.id
+                                                    : null),
+                                            ml: L10n.get('en', 'ml') == 'ml',
+                                          )));
+                              if (!context.mounted || result == null) return;
+                              _lastSaved = result;
+                              _plotId = result.plotId;
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                                  content: Text(L10n.get('Soil report saved.',
+                                      'മണ്ണ് പരിശോധനാ റിപ്പോർട്ട് സേവ് ചെയ്തു.'))));
+                              await _fetchSoilData();
+                            },
+                          )
+                        ]),
                   if (reports.isNotEmpty) ...[
                     Text(
                       L10n.get(
@@ -371,8 +419,8 @@ class _SoilHealthScreenState extends ConsumerState<SoilHealthScreen> {
                             if (_resolved?['status'] != 'AVAILABLE')
                               Text(_soilIssue ??
                                   L10n.get(
-                                      'No matching soil data. Confirm the plot boundary or add a soil test.',
-                                      'മണ്ണിന്റെ വിവരങ്ങൾ ലഭ്യമല്ല. കൃഷിയിടത്തിന്റെ അതിർത്തി ഉറപ്പാക്കുക അല്ലെങ്കിൽ പരിശോധനാ റിപ്പോർട്ട് ചേർക്കുക.'))
+                                      'No soil details found here. Ask the local farm office for help.',
+                                      'മണ്ണിന്റെ വിവരം കിട്ടിയില്ല. കൃഷി ഭവനിൽ സഹായം ചോദിക്കാം.'))
                             else ...[
                               Text(_resolved?['source_classification'] ==
                                       'SOILGRIDS_SPATIAL_ESTIMATE'

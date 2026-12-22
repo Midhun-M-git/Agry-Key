@@ -26,6 +26,19 @@ class CropOptionsState extends State<CropOptions> {
   final _items = <CropGuideItem>[];
   final _cropIds = <String>[];
   String? _selectedId;
+  String get seasonalSummary {
+    if (status['cache_expired'] == true) return '';
+    final names = _items
+        .where((item) => item.brief == null)
+        .take(3)
+        .map((item) => item.name)
+        .join(', ');
+    if (names.isEmpty) return '';
+    return ml
+        ? 'ഈ സീസണിൽ പരിഗണിക്കാവുന്ന വിളകൾ $names. ഇവയ്ക്ക് ലാഭം ഉറപ്പിക്കാനാവില്ല.'
+        : 'For this season, you could consider $names. I can’t confirm profit for these crops.';
+  }
+
   Widget? voiceGuide(String question) {
     if (_items.isEmpty || !mounted) return null;
     final index = _cropIds.indexWhere((id) => id == _selectedId);
@@ -188,7 +201,8 @@ class CropOptionsState extends State<CropOptions> {
                     context, MaterialPageRoute(builder: (_) => screen));
               }
             }),
-      heading(ml ? 'ചെലവും പ്രതീക്ഷിക്കുന്ന ലാഭവും' : 'Costs and estimated profit'),
+      heading(
+          ml ? 'ചെലവും പ്രതീക്ഷിക്കുന്ന ലാഭവും' : 'Costs and estimated profit'),
       if (blocked)
         Text(ml
             ? 'ഒരു കൃഷിയിടം തിരഞ്ഞെടുത്ത് സ്ഥലവും വിസ്തീർണവും ഉറപ്പാക്കുക.'
@@ -202,9 +216,12 @@ class CropOptionsState extends State<CropOptions> {
             ? 'ഒരു വിളയ്ക്ക് മാത്രമേ ലാഭം കണക്കാക്കാൻ കഴിഞ്ഞുള്ളൂ.'
             : 'We could estimate profit for only one crop.'),
       if (count > 0 && risk != null)
-        Text('${ml ? 'വിളകൾ തിരഞ്ഞെടുത്തതിലെ മുൻഗണന' : 'How crops are ordered'} · $risk'),
+        Text(
+            '${ml ? 'വിളകൾ തിരഞ്ഞെടുത്തതിലെ മുൻഗണന' : 'How crops are ordered'} · $risk'),
       ...cards.take(count),
-      heading(ml ? 'ഈ സീസണിൽ പരിഗണിക്കാവുന്ന വിളകൾ' : 'Crops to consider this season'),
+      heading(ml
+          ? 'ഈ സീസണിൽ പരിഗണിക്കാവുന്ന വിളകൾ'
+          : 'Crops to consider this season'),
       if (cards.length == count)
         Text(ml
             ? 'മറ്റ് വിളകൾക്ക് വിവരങ്ങൾ പോരാ. സ്ഥലവും സീസണും പരിശോധിക്കുക.'
