@@ -2,6 +2,8 @@
 
 ## Purpose
 
+Design for farmers who cannot read, write or type. Start with the saved field and available data. Speak the result in the farmer’s language, offer a large replay button, and explain the next action aloud. Keep a tap option when the microphone is unavailable. Respect mute. A farmer should be able to hear the crop choices and check the soil without completing a form. Test each journey with farmers who rely on speech, including people using a shared phone.
+
 Help a farmer in Palakkad make the next decision for a particular plot, understand what evidence supports it and know what to check when the answer is uncertain. Start with three tasks. Use English and Malayalam with the same facts in speech and text.
 
 | Farmer question | Service promise | Test for success |
@@ -32,7 +34,9 @@ A zero means no qualifying quote yet. Check the observation dates, reporting hou
 
 ## When soil data is missing
 
-For a saved plot, open **Add a soil test for this plot** under the crop suggestions. Check the plot name, then copy the laboratory name, issue date and pH from the report. Enter organic carbon and clay only when the report gives them as percentages. Leave missing values blank. A soil texture name is not a clay percentage. Return to the dashboard to check the updated advice.
+For a saved plot, the dashboard checks available soil data automatically. If information is missing, the voice companion explains the gap. Tap the speaker to hear it again. Tap the microphone and say “check my soil” or “മണ്ണ് പരിശോധിക്കൂ”, or tap the circular arrow to check again. Farmers can continue listening to seasonal crop ideas without entering measurements.
+
+If the farmer wants a helper to record an existing lab report, open soil details and expand the optional report section. Confirm the plot with the farmer. Copy the lab name, date and pH from the report. Enter organic carbon and clay only when the report gives percentages. Leave missing measurements blank. Return to the dashboard to refresh advice.
 
 The comparison uses a plot-specific lab report dated within the past 365 days. The lab values are farmer-entered and kept separate from spatial estimates. A report for another plot must never replace the selected plot’s measurements. If the soil map has no value for this location, do not substitute a neighbouring pixel.
 

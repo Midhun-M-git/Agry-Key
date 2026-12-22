@@ -1,5 +1,6 @@
 import 'mic_turn.dart';
 import '../utils/crop_guide.dart';
+import '../utils/soil_voice.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -349,6 +350,7 @@ class VoiceNavigationService {
 
   /// Begins listening for an allowlisted voice command or friendly AI talk.
   static Future<void> startListening({
+    Future<String?> Function()? checkSoil,
     Widget? Function(String)? guide,
     required BuildContext context,
     WidgetRef? ref,
@@ -385,6 +387,24 @@ class VoiceNavigationService {
         return;
       }
       lastTranscriptNotifier.value = transcript;
+      if (currentScreenName == 'dashboard' &&
+          checkSoil != null &&
+          SoilVoice.requested(transcript)) {
+        await stopListening();
+        if (!context.mounted) return;
+        stateNotifier.value = VoiceInteractionState.processing;
+        final reply = await checkSoil();
+        if (reply != null &&
+            context.mounted &&
+            stateNotifier.value == VoiceInteractionState.processing) {
+          await _speakResponse(reply);
+        }
+        if (stateNotifier.value == VoiceInteractionState.processing ||
+            stateNotifier.value == VoiceInteractionState.speaking) {
+          stateNotifier.value = VoiceInteractionState.idle;
+        }
+        return;
+      }
       await _handleCompletedTranscript(
           guide: guide,
           context: context,
@@ -426,7 +446,11 @@ class VoiceNavigationService {
                 .where((a) => a.recognizedWords.trim().isNotEmpty)
                 .toList();
             final match = alternatives
-                .where((a) => parseCommand(a.recognizedWords) != null)
+                .where((a) =>
+                    parseCommand(a.recognizedWords) != null ||
+                    (currentScreenName == 'dashboard' &&
+                        checkSoil != null &&
+                        SoilVoice.requested(a.recognizedWords)))
                 .firstOrNull;
             final best = match ?? alternatives.firstOrNull;
             final score = best?.confidence ?? -1;

@@ -27,24 +27,44 @@ class TTSService {
   static String getLocaleForLanguage(String? language) {
     final lang = language ?? AppState.selectedLanguage;
     switch (lang) {
+      case 'ml':
+      case 'ml-IN':
       case 'Malayalam':
         return 'ml-IN';
+      case 'ta':
+      case 'ta-IN':
       case 'Tamil':
         return 'ta-IN';
+      case 'hi':
+      case 'hi-IN':
       case 'Hindi':
         return 'hi-IN';
+      case 'kn':
+      case 'kn-IN':
       case 'Kannada':
         return 'kn-IN';
+      case 'te':
+      case 'te-IN':
       case 'Telugu':
         return 'te-IN';
+      case 'mr':
+      case 'mr-IN':
       case 'Marathi':
         return 'mr-IN';
+      case 'gu':
+      case 'gu-IN':
       case 'Gujarati':
         return 'gu-IN';
+      case 'bn':
+      case 'bn-IN':
       case 'Bengali':
         return 'bn-IN';
+      case 'pa':
+      case 'pa-IN':
       case 'Punjabi':
         return 'pa-IN';
+      case 'or':
+      case 'or-IN':
       case 'Odia':
         return 'or-IN';
       default:
@@ -56,41 +76,7 @@ class TTSService {
   static Future<void> setLanguage(String languageCode) async {
     await _init();
     try {
-      String bcp47;
-      switch (languageCode) {
-        case 'ml':
-          bcp47 = 'ml-IN';
-          break;
-        case 'ta':
-          bcp47 = 'ta-IN';
-          break;
-        case 'hi':
-          bcp47 = 'hi-IN';
-          break;
-        case 'kn':
-          bcp47 = 'kn-IN';
-          break;
-        case 'te':
-          bcp47 = 'te-IN';
-          break;
-        case 'mr':
-          bcp47 = 'mr-IN';
-          break;
-        case 'gu':
-          bcp47 = 'gu-IN';
-          break;
-        case 'bn':
-          bcp47 = 'bn-IN';
-          break;
-        case 'pa':
-          bcp47 = 'pa-IN';
-          break;
-        case 'or':
-          bcp47 = 'or-IN';
-          break;
-        default:
-          bcp47 = 'en-IN';
-      }
+      final bcp47 = getLocaleForLanguage(languageCode);
       _activeLocale = bcp47;
       await _tts.setLanguage(bcp47);
     } catch (_) {}

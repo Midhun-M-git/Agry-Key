@@ -7,6 +7,7 @@ import '../utils/decision_evidence_utils.dart';
 import '../services/planting_cycle.dart';
 import '../widgets/planting_picker.dart';
 import 'ai_assistant_screen.dart';
+import '../utils/soil_voice.dart';
 import 'soil_health_screen.dart';
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -58,6 +59,62 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   final _optionsKey = GlobalKey<CropOptionsState>();
   Widget? _guide(String question) =>
       _optionsKey.currentState?.voiceGuide(question);
+  String? _announcedSoilPlot;
+  int _adviceVersion = 0;
+
+  String get _soilMessage => [
+        SoilVoice.message(_homeDataStatus, context.l10n.isMalayalam,
+            failed: _networkFailed),
+        if (!_networkFailed) _optionsKey.currentState?.seasonalSummary ?? '',
+      ].join(' ').trim();
+
+  Future<String?> _checkSoil() async {
+    final ml = context.l10n.isMalayalam;
+    final key = _homePrefsKey;
+    if (_refreshing) {
+      return ml
+          ? 'മണ്ണിന്റെ വിവരം പരിശോധിക്കുകയാണ്.'
+          : 'I’m still checking your field.';
+    }
+    final version = _adviceVersion;
+    await _loadHomeCropEstimate();
+    if (!mounted || _market || (key != null && key != _homePrefsKey)) {
+      return null;
+    }
+    if (_homePlotId == null) {
+      return ml ? 'ആദ്യം കൃഷിയിടം തിരഞ്ഞെടുക്കാം.' : 'Choose your field first.';
+    }
+    return SoilVoice.message(_homeDataStatus, ml,
+        failed: _networkFailed || _adviceVersion == version);
+  }
+
+  void _announceSoilGap(String key) {
+    if (_announcedSoilPlot == key || !SoilVoice.missing(_homeDataStatus)) {
+      return;
+    }
+    _announcedSoilPlot = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !context.mounted ||
+          _market ||
+          _homePrefsKey != key ||
+          _reading != null ||
+          TTSService.isMuted ||
+          _networkFailed ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          VoiceNavigationService.currentState != VoiceInteractionState.idle ||
+          !SoilVoice.missing(_homeDataStatus)) {
+        return;
+      }
+      final ml = context.l10n.isMalayalam;
+      final crops = _optionsKey.currentState?.seasonalSummary ?? '';
+      _read(ml
+          ? '$crops മണ്ണിന്റെ ചില വിവരങ്ങൾ കിട്ടിയില്ല. ഒന്നും ടൈപ്പ് ചെയ്യേണ്ട. മൈക്ക് അമർത്തി മണ്ണ് പരിശോധിക്കൂ എന്ന് പറയാം.'
+          : '$crops Some soil details are missing. No typing needed. Tap the microphone and say check my soil.');
+    });
+  }
+
   bool _market = false;
   String? _reading;
   final _prices = GlobalKey<MarketScreenState>();
@@ -70,7 +127,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
     if (TTSService.isMuted) TTSService.setMuted(false);
     setState(() => _reading = message);
-    await TTSService.speak(message);
+    await TTSService.speak(message,
+        language: context.l10n.isMalayalam ? 'ml' : null);
     if (mounted && _reading == message) setState(() => _reading = null);
   }
 
@@ -577,6 +635,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _homeMeasuredPlot = measuredPlot;
         _restorePlanting(profileKey, reported, plot?.cropSowed);
         _homeDataStatus = dataStatus;
+        _adviceVersion++;
         _homeCropMessage = knowledgeBase == null
             ? (ml
                 ? 'വരുമാനം കണക്കാക്കാൻ വിവരങ്ങൾ പോരാ.'
@@ -584,6 +643,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             : null;
         _isHomeCropLoading = false;
       });
+      if (pid != null && profileKey != null) _announceSoilGap(profileKey);
     } catch (e) {
       if (!mounted) return;
       if (e is ApiException &&
@@ -658,7 +718,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         expectedNetIncomeInr: net,
         rationaleLocal: [
           if (item['explanation'] is String) item['explanation'],
-          if (item['forecast_model'] != null && item['yield_model_version'] != null && item['conservative_return_inr'] is num)
+          if (item['forecast_model'] != null &&
+              item['yield_model_version'] != null &&
+              item['conservative_return_inr'] is num)
             'Downside scenario ₹${item["conservative_return_inr"]}',
           if (item['main_risks'] is List)
             ...(item['main_risks'] as List).take(2),
@@ -775,7 +837,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final loc = _weatherLocation ??
         "${AppState.activeFarm.district}, ${AppState.activeFarm.state}";
     if (!weather.isRecent(DateTime.now())) {
-      _read(l10n.weatherUnavailable);
+      _read([
+        l10n.weatherUnavailable,
+        if (SoilVoice.missing(_homeDataStatus)) _soilMessage
+      ].join(' '));
       return;
     }
     final temp = "${weather.temperature.toStringAsFixed(1)}°C";
@@ -789,6 +854,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       l10n.dashboardVoiceGreeting(loc, temp),
       weatherCondition(weather.condition, l10n.isMalayalam),
       if (weatherAlert != null) weatherAlert.spokenText,
+      if (SoilVoice.missing(_homeDataStatus)) _soilMessage,
       if (next != null)
         '${weather.dayLabel(next, l10n.isMalayalam, now)}. ${next.rainSummary(l10n.isMalayalam)}',
       if (_activeHomeCrop != null) _activeHomeCrop!.cropNameLocal
@@ -824,6 +890,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) => _SiriVoiceSheet(
         guide: _guide,
+        checkSoil: _checkSoil,
         ml: context.l10n.isMalayalam,
         screenName: screenName,
         plantedCrop: _planted,
@@ -837,6 +904,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     VoiceNavigationService.startListening(
       guide: _guide,
+      checkSoil: _checkSoil,
       context: context,
       ref: ref,
       currentScreenName: screenName,
@@ -1409,7 +1477,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       if (weather != null) {
                         _speakDashboardGreeting(weather);
                       } else {
-                        TTSService.speak(context.l10n.appTitle);
+                        _read(SoilVoice.missing(_homeDataStatus)
+                            ? _soilMessage
+                            : l10n.weatherUnavailable);
                       }
                     }
                     if (index == 4) {
@@ -1728,11 +1798,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ? contextGaps
                 : evidenceKeys('missing_evidence');
     final reasonText = reasonKeys.map(evidenceLabel).join(', ');
-    final needsSoilReport = _homePlotId != null &&
-        !_networkFailed &&
-        !contextGaps.any(const {'location', 'plot_selection'}.contains) &&
-        [...agronomicGaps, ...contextGaps, ...reasonKeys]
-            .any(const {'soil_ph', 'clay', 'organic_carbon'}.contains);
+    final needsSoilHelp =
+        _homePlotId != null && SoilVoice.missing(_homeDataStatus);
 
     final statusText = _isHomeCropLoading
         ? (ml
@@ -1867,22 +1934,65 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: options(),
               ),
-            if (needsSoilReport)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: FilledButton.tonalIcon(
-                  key: const Key('add-plot-soil-report'),
-                  icon: const Icon(Icons.science_outlined),
-                  label: Text(ml
-                      ? 'ഈ സ്ഥലത്തെ മണ്ണ് പരിശോധനാ ഫലം ചേർക്കുക'
-                      : 'Add a soil test for this plot'),
-                  onPressed: _isHomeCropLoading ? null : () async {
-                    await Navigator.of(context).push(MaterialPageRoute(
-                        builder: (_) => SoilHealthScreen(initialPlotId: _homePlotId)));
-                    if (mounted) await _loadHomeCropEstimate();
-                  },
+            if (needsSoilHelp) ...[
+              const SizedBox(height: 12),
+              Text(
+                  SoilVoice.message(_homeDataStatus, ml,
+                      failed: _networkFailed),
+                  style: const TextStyle(color: Colors.white, fontSize: 16)),
+              const SizedBox(height: 8),
+              Wrap(spacing: 12, runSpacing: 8, children: [
+                FilledButton.tonalIcon(
+                  key: const Key('hear-soil-help'),
+                  style:
+                      FilledButton.styleFrom(minimumSize: const Size(110, 60)),
+                  icon: Icon(
+                      _reading == null ? Icons.volume_up : Icons.stop_circle,
+                      size: 32),
+                  label: Text(_reading == null
+                      ? (ml ? 'കേൾക്കാം' : 'Listen')
+                      : (ml ? 'നിർത്തുക' : 'Stop')),
+                  onPressed: () => _read(_soilMessage),
                 ),
+                FilledButton.tonalIcon(
+                  key: const Key('check-soil-again'),
+                  style:
+                      FilledButton.styleFrom(minimumSize: const Size(110, 60)),
+                  icon: const Icon(Icons.refresh, size: 32),
+                  label: Text(ml ? 'വീണ്ടും നോക്കാം' : 'Check again'),
+                  onPressed: _isHomeCropLoading
+                      ? null
+                      : () async {
+                          if (_reading != null) await _read('');
+                          if (!mounted) return;
+                          final message = await _checkSoil();
+                          if (mounted &&
+                              context.mounted &&
+                              message != null &&
+                              ModalRoute.of(context)?.isCurrent == true &&
+                              !TTSService.isMuted) {
+                            await _read(message);
+                          }
+                        },
+                ),
+              ]),
+              TextButton.icon(
+                key: const Key('soil-help-details'),
+                style: TextButton.styleFrom(foregroundColor: Colors.white),
+                icon: const Icon(Icons.support_agent),
+                label: Text(ml
+                    ? 'സഹായിയോടൊപ്പം മണ്ണ് വിവരം നോക്കാം'
+                    : 'Review soil details with a helper'),
+                onPressed: () async {
+                  if (_reading != null) await _read('');
+                  if (!mounted || !context.mounted) return;
+                  await Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) =>
+                          SoilHealthScreen(initialPlotId: _homePlotId)));
+                  if (mounted) await _loadHomeCropEstimate();
+                },
               ),
+            ],
             if (!hasOptions || _networkFailed || reasonText.isNotEmpty)
               Container(
                 width: double.infinity,
@@ -2064,8 +2174,10 @@ class _SiriVoiceSheet extends StatelessWidget {
   final WidgetRef ref;
 
   final Widget? Function(String) guide;
+  final Future<String?> Function() checkSoil;
   const _SiriVoiceSheet({
     required this.guide,
+    required this.checkSoil,
     required this.ml,
     required this.screenName,
     required this.plantedCrop,
@@ -2155,6 +2267,7 @@ class _SiriVoiceSheet extends StatelessWidget {
                                   } else if (!isProcessing) {
                                     VoiceNavigationService.startListening(
                                       guide: guide,
+                                      checkSoil: checkSoil,
                                       context: context,
                                       ref: ref,
                                       currentScreenName: screenName,
@@ -2361,6 +2474,8 @@ class _SiriVoiceSheet extends StatelessWidget {
                                                 VoiceNavigationService
                                                     .startListening(
                                                   context: context,
+                                                  guide: guide,
+                                                  checkSoil: checkSoil,
                                                   ref: ref,
                                                   currentScreenName: screenName,
                                                   stayInOverlay: true,
