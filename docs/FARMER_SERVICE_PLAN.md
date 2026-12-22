@@ -30,6 +30,16 @@ A zero means no qualifying quote yet. Check the observation dates, reporting hou
 - NO_MATCH means check district spelling, commodity mappings, source coverage and rejected records. Never silently borrow from another district.
 - Inspect financial gate results separately. A recent price cannot validate yield, costs or a harvest forecast. Do not optimize for the number of positive recommendations.
 
+## When soil data is missing
+
+For a saved plot, open **Add a soil test for this plot** under the crop suggestions. Check the plot name, then copy the laboratory name, issue date and pH from the report. Enter organic carbon and clay only when the report gives them as percentages. Leave missing values blank. A soil texture name is not a clay percentage. Return to the dashboard to check the updated advice.
+
+The comparison uses a plot-specific lab report dated within the past 365 days. The lab values are farmer-entered and kept separate from spatial estimates. A report for another plot must never replace the selected plot’s measurements. If the soil map has no value for this location, do not substitute a neighbouring pixel.
+
+Two public reference points in the Palakkad area illustrated this difference in a local provider check. One lacked pH, clay and organic carbon. The other supplied all seven agronomic inputs and admitted three crops to screening. These checks used no farmer records and do not establish crop profitability. A test with a synthetic lab report filled only the three soil gaps. Weather, price, yield and costs still require their own evidence.
+
+The API stores optional clay percentage in migration `c9b0d1e2f3a4`. Upgrade the backend schema before serving requests with the new code. Existing reports retain a null clay value.
+
 ## Weather information farmers can check
 
 Use the day at the farm for forecast labels. Show the time of the weather reading and keep rain chance separate from the expected amount. A missing value must never become zero rain. The app accepts readings up to three hours old and allows 15 minutes of clock difference into the future. These limits are engineering choices. They do not tell us how accurate a forecast is.

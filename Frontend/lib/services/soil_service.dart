@@ -1,6 +1,6 @@
 import 'package:http/http.dart' as http;
 import '../core/api_config.dart';
-import 'token_service.dart';
+import 'api_service.dart';
 import '../utils/http_json.dart';
 
 const soilGridsCredit =
@@ -9,6 +9,8 @@ const soilGridsCredit =
 class SoilReportItem {
   final int id;
   final int farmerProfileId;
+  final int? plotId;
+  final double? clayPercent;
   final String? plotName;
   final String? shcNumber;
   final double? phLevel;
@@ -22,6 +24,8 @@ class SoilReportItem {
   SoilReportItem({
     required this.id,
     required this.farmerProfileId,
+    this.plotId,
+    this.clayPercent,
     this.plotName,
     this.shcNumber,
     required this.phLevel,
@@ -44,6 +48,8 @@ class SoilReportItem {
     return SoilReportItem(
       id: json['id'] as int? ?? 0,
       farmerProfileId: json['farmer_profile_id'] as int? ?? 0,
+      plotId: json['plot_id'] as int?,
+      clayPercent: (json['clay_percent'] as num?)?.toDouble(),
       plotName: json['plot_name'] as String?,
       shcNumber: json['shc_number'] as String?,
       phLevel: (json['ph_level'] as num?)?.toDouble(),
@@ -93,6 +99,46 @@ class SoilHealthData {
 }
 
 class SoilService {
+  static Future<SoilReportItem> submitReport({
+    required int profileId,
+    required int plotId,
+    required String lab,
+    required String issueDate,
+    required double ph,
+    double? organicCarbon,
+    double? clay,
+    String? number,
+    String? nitrogen,
+    String? phosphorus,
+    String? potassium,
+  }) async {
+    final response = await ApiService.requestJson(
+      method: 'POST',
+      endpoint: '/api/v1/soil/report',
+      body: {
+        'farmer_profile_id': profileId,
+        'plot_id': plotId,
+        'testing_lab_name': lab,
+        'issue_date': issueDate,
+        'ph_level': ph,
+        if (organicCarbon != null) 'organic_carbon_percent': organicCarbon,
+        if (clay != null) 'clay_percent': clay,
+        if (number != null && number.isNotEmpty) 'shc_number': number,
+        if (nitrogen != null) 'nitrogen_status': nitrogen,
+        if (phosphorus != null) 'phosphorus_status': phosphorus,
+        if (potassium != null) 'potassium_status': potassium,
+      },
+    );
+    final saved = SoilReportItem.fromJson(response);
+    if (saved.id <= 0 ||
+        saved.plotId != plotId ||
+        saved.farmerProfileId != profileId ||
+        (clay != null && saved.clayPercent != clay)) {
+      throw const FormatException('Could not confirm the saved report');
+    }
+    return saved;
+  }
+
   static Future<SoilHealthData> getSoilHealth({
     required String district,
     required String soilType,
@@ -129,21 +175,13 @@ class SoilService {
     // 2. Fetch authenticated user reports if profileId exists
     if (farmerProfileId != null && farmerProfileId > 0) {
       try {
-        final token = await TokenService.getAccessToken();
-        if (token != null && token.isNotEmpty) {
-          final repUri = Uri.parse(
-              '${ApiConfig.baseUrl}/api/v1/soil/report?farmer_profile_id=$farmerProfileId');
-          final repRes = await http.get(repUri, headers: {
-            'Authorization': 'Bearer $token'
-          }).timeout(const Duration(seconds: 10));
-          if (repRes.statusCode == 200) {
-            final decoded = decodeJsonUtf8(repRes) as Map<String, dynamic>;
-            final rawReports = decoded['reports'] as List<dynamic>? ?? [];
-            userReports = rawReports
-                .map((r) => SoilReportItem.fromJson(r as Map<String, dynamic>))
-                .toList();
-          }
-        }
+        final decoded = await ApiService.requestJson(
+            method: 'GET',
+            endpoint: '/api/v1/soil/report?farmer_profile_id=$farmerProfileId');
+        final rawReports = decoded['reports'] as List<dynamic>? ?? [];
+        userReports = rawReports
+            .map((r) => SoilReportItem.fromJson(r as Map<String, dynamic>))
+            .toList();
       } catch (_) {}
     }
 

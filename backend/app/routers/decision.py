@@ -19,6 +19,7 @@ from app.models.user import FarmerProfile
 from app.models.economics import DistrictCropProduction
 from app.intelligence.processing.evidence import today_ist
 from app.routers.onboarding import get_authorized_farmer_profile
+from app.schemas.soil import is_current_lab_date
 from app.schemas.decision import (
     AutoAlternativeCropItem,
     AutoDecisionRequest,
@@ -553,7 +554,14 @@ async def auto_recommend_crops_endpoint(
         soil_type=telemetry["soilgrids"].get("soil_texture"), source="ISRIC SoilGrids 0â€“5 cm",
         data_quality=DataQuality.ESTIMATED,
     )
-    if soil_ctx.get("status") == "AVAILABLE" and soil_ctx.get("source_classification") == "FARMER_LABORATORY":
+    if (
+        selected is not None
+        and soil_ctx.get("status") == "AVAILABLE"
+        and soil_ctx.get("source_classification") == "FARMER_LABORATORY"
+        and soil_ctx.get("is_plot_specific")
+        and (soil_ctx.get("geographic_coverage") or {}).get("plot_id") == selected.id
+        and is_current_lab_date(soil_ctx.get("observation_date"))
+    ):
         raw_dq = soil_ctx.get("data_quality")
         try:
             soil_dq = DataQuality(str(raw_dq)) if raw_dq else DataQuality.ESTIMATED
@@ -635,6 +643,7 @@ async def auto_recommend_crops_endpoint(
     try:
         effective_req, profile_notes, persisted_provenance = apply_authoritative_farm_profile(
             plan_req,
+            soil_already_resolved=True,
             profile=SimpleNamespace(
                 id=profile.id, plots=plots, state=eff_state, district=eff_district,
                 sub_district=resolved_loc.get("sub_district"),
