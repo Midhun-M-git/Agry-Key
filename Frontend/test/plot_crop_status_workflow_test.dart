@@ -19,12 +19,15 @@ import 'package:agrikey/screens/plot_auto_analysis_screen.dart';
 import 'package:agrikey/services/api_service.dart';
 import 'package:agrikey/services/decision_service.dart';
 import 'package:agrikey/widgets/front_page_income_card.dart';
+import 'package:agrikey/screens/soil_health_screen.dart';
 
 class _FakeWorkflowDecisionService extends DecisionService {
   Completer<void>? pausedAdvice;
   bool? storedCropSowed;
   String? storedCurrentCrop;
   int cropStatusUpdateCalls = 0;
+  bool missingClay = false;
+  int adviceCalls = 0;
 
   _FakeWorkflowDecisionService({
     this.storedCropSowed,
@@ -111,6 +114,7 @@ class _FakeWorkflowDecisionService extends DecisionService {
     String riskPreference = 'BALANCED',
     Map<String, List<FarmerCostItemInput>>? farmerCostsByCrop,
   }) async {
+    adviceCalls++;
     if (pausedAdvice != null) {
       expect(backgroundRefresh, isTrue);
       await pausedAdvice!.future;
@@ -120,6 +124,7 @@ class _FakeWorkflowDecisionService extends DecisionService {
       'location_context': {'state': 'Kerala', 'district': 'Thrissur'},
       'geo_resolution_status': 'RESOLVED',
       'data_collection_status': {
+        if (missingClay) 'agronomic_missing_evidence': ['clay'],
         'weather': {'status': 'AVAILABLE', 'data_quality': 'HISTORICAL'},
         'soil': {'status': 'AVAILABLE', 'provenance': 'FARMER_LABORATORY'},
         'market': {'status': 'AVAILABLE', 'data_quality': 'HISTORICAL'},
@@ -247,6 +252,31 @@ void main() {
     ApiService.clientOverride = null;
     VisibilityDetectorController.instance.updateInterval =
         const Duration(milliseconds: 500);
+  });
+
+  testWidgets('missing clay opens the right plot and returning checks advice again', (tester) async {
+    await _withExpectedMockFallbackLogsSuppressed(() async {
+      final service = _FakeWorkflowDecisionService()..missingClay = true;
+      await tester.pumpWidget(_wrapApp(const DashboardScreen(), service));
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      final action = find.byKey(const Key('add-plot-soil-report'));
+      await tester.ensureVisible(action);
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final screen = find.byType(SoilHealthScreen);
+      expect(tester.widget<SoilHealthScreen>(screen).initialPlotId, 11);
+      final calls = service.adviceCalls;
+      service.missingClay = false;
+      Navigator.of(tester.element(screen)).pop();
+      await tester.pumpAndSettle();
+      expect(service.adviceCalls, greaterThan(calls));
+      expect(action, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   });
 
   testWidgets('Slow advice cannot block or undo a planting update', (tester) async {

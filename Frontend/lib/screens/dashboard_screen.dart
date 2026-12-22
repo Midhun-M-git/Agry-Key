@@ -7,6 +7,7 @@ import '../utils/decision_evidence_utils.dart';
 import '../services/planting_cycle.dart';
 import '../widgets/planting_picker.dart';
 import 'ai_assistant_screen.dart';
+import 'soil_health_screen.dart';
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../services/farm_store.dart';
@@ -1647,6 +1648,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             return 'താപനില വിവരം';
           case 'moisture':
             return 'മണ്ണിലെ ഈർപ്പം';
+          case 'et0':
+            return 'കാലാവസ്ഥ അനുസരിച്ചുള്ള ജലനഷ്ടം';
           case 'rainfall':
             return 'മഴവിവരം';
           case 'area':
@@ -1663,7 +1666,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         case 'price_forecast':
           return 'validated price forecast';
         case 'yield_forecast':
-          return 'ML-validated yield model';
+          return 'a checked estimate of harvest quantity';
         case 'cost_coverage':
           return 'complete cultivation costs';
         case 'evidence_coverage':
@@ -1676,6 +1679,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           return 'conservative return estimate';
         case 'soil_ph':
           return 'soil pH';
+        case 'clay':
+          return 'clay percentage';
         case 'organic_carbon':
           return 'soil organic carbon';
         case 'temperature':
@@ -1683,7 +1688,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         case 'moisture':
           return 'soil moisture';
         case 'et0':
-          return 'evapotranspiration';
+          return 'estimated water loss from weather';
         case 'rainfall':
           return 'rainfall';
         case 'budget_match':
@@ -1723,6 +1728,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ? contextGaps
                 : evidenceKeys('missing_evidence');
     final reasonText = reasonKeys.map(evidenceLabel).join(', ');
+    final needsSoilReport = _homePlotId != null &&
+        !_networkFailed &&
+        !contextGaps.any(const {'location', 'plot_selection'}.contains) &&
+        [...agronomicGaps, ...contextGaps, ...reasonKeys]
+            .any(const {'soil_ph', 'clay', 'organic_carbon'}.contains);
 
     final statusText = _isHomeCropLoading
         ? (ml
@@ -1739,8 +1749,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     : 'Add your farm location and plot size to unlock profit estimates.')
                 : recommendationStatus == 'CROP_IDEAS_ONLY'
                     ? (ml
-                        ? 'സീസണിലെ സാധ്യതകൾ മാത്രം — ഇത് ലാഭ പ്രവചനമല്ല. ${reasonText.isEmpty ? 'ലാഭം കണക്കാക്കാൻ ആവശ്യമായ തെളിവുകൾ ഇതുവരെ ലഭ്യമല്ല.' : 'ഇനിയും പരിശോധിക്കേണ്ടത്: $reasonText.'}'
-                        : 'Seasonal possibilities only—not a profit forecast. ${reasonText.isEmpty ? 'Evidence required for a profit estimate is still unavailable.' : 'Still to verify: $reasonText.'}')
+                        ? 'ഈ സീസണിൽ നടാവുന്ന വിളകളാണിവ. ലാഭം ഇപ്പോൾ കണക്കാക്കാനാവില്ല. ${reasonText.isEmpty ? '' : 'ഇനി വേണ്ട വിവരങ്ങൾ ഇവയാണ്. $reasonText.'}'
+                        : 'These crops fit the season. We can’t estimate profit yet. ${reasonText.isEmpty ? '' : 'We still need $reasonText.'}')
                     : recommendationStatus == 'BUDGET_CONSTRAINED'
                         ? (ml
                             ? 'പരിശോധിച്ച കണക്ക് നൽകിയ ബജറ്റിനുള്ളിൽ പൊരുത്തപ്പെടുന്നില്ല അല്ലെങ്കിൽ നിക്ഷേപ തുക ലഭ്യമല്ല.'
@@ -1856,6 +1866,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     borderRadius: BorderRadius.circular(16)),
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: options(),
+              ),
+            if (needsSoilReport)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: FilledButton.tonalIcon(
+                  key: const Key('add-plot-soil-report'),
+                  icon: const Icon(Icons.science_outlined),
+                  label: Text(ml
+                      ? 'ഈ സ്ഥലത്തെ മണ്ണ് പരിശോധനാ ഫലം ചേർക്കുക'
+                      : 'Add a soil test for this plot'),
+                  onPressed: _isHomeCropLoading ? null : () async {
+                    await Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => SoilHealthScreen(initialPlotId: _homePlotId)));
+                    if (mounted) await _loadHomeCropEstimate();
+                  },
+                ),
               ),
             if (!hasOptions || _networkFailed || reasonText.isNotEmpty)
               Container(

@@ -7,6 +7,7 @@ from time import monotonic
 import httpx
 
 from app.core.config import settings
+from app.schemas.soil import is_current_lab_date
 from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
 
 from app.intelligence.ingestion.soil_ingestor import soil_ingestor
@@ -241,6 +242,8 @@ def screening_soil(grid, resolved):
     if not resolved or resolved.get("status") != "AVAILABLE" or not resolved.get("is_plot_specific"):
         return values, sources
     kind = resolved.get("source_classification")
+    if kind == "FARMER_LABORATORY" and not is_current_lab_date(resolved.get("observation_date")):
+        return values, sources
     if kind not in {"FARMER_LABORATORY", "SOILGRIDS_SPATIAL_ESTIMATE"}:
         return values, sources
     for key, maximum in (("ph_level", 14), ("organic_carbon_percent", 100), ("clay_percent", 100)):
@@ -258,19 +261,20 @@ async def collect_telemetry(latitude, longitude, state, district, official_fuel=
                             resolved_soil=None):
     day = today_ist()
     if latitude is None or longitude is None or not state or not district or settings.ENVIRONMENT in ("test", "testing"):
-        return build_energy_coupled_knowledge_base(soil=None, weather=None, nasa=None, fuel=official_fuel,
-                                                   market=list(current_market), state=state or "", day=day, requested_season=season)
-    point = (round(latitude, 4), round(longitude, 4))
-    region = (state, district, day)
-    results = await asyncio.gather(
-        cached(("soil", point), 86400, lambda: _soil(*point)),
-        cached(("weather", day, point), 900, lambda: _weather(*point)),
-        cached(("rain", point), 86400, lambda: _rain(*point)),
-        cached(("fuel", region), 900, lambda: regional_rates(district, state)),
-        cached(("market", region), 900, lambda: asyncio.to_thread(_prices, state, district)),
-        return_exceptions=True,
-    )
-    soil, weather, nasa, fuel, market = [None if isinstance(v, BaseException) else v for v in results]
+        soil = weather = nasa = fuel = market = None
+        state = state or ""
+    else:
+        point = (round(latitude, 4), round(longitude, 4))
+        region = (state, district, day)
+        results = await asyncio.gather(
+            cached(("soil", point), 86400, lambda: _soil(*point)),
+            cached(("weather", day, point), 900, lambda: _weather(*point)),
+            cached(("rain", point), 86400, lambda: _rain(*point)),
+            cached(("fuel", region), 900, lambda: regional_rates(district, state)),
+            cached(("market", region), 900, lambda: asyncio.to_thread(_prices, state, district)),
+            return_exceptions=True,
+        )
+        soil, weather, nasa, fuel, market = [None if isinstance(v, BaseException) else v for v in results]
     effective, sources = screening_soil(soil, resolved_soil)
     result = build_energy_coupled_knowledge_base(soil=effective, weather=weather, nasa=nasa,
                                                fuel=official_fuel or fuel, market=sorted(set(market or ()) | set(current_market)),

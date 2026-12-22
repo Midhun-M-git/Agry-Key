@@ -23,9 +23,10 @@ from app.routers.decision import _seasonal_crop_ideas
 
 def test_soil_screening_respects_plot_and_source():
     from app.services.farm_telemetry import screening_soil
+    from app.intelligence.processing.evidence import today_ist
     grid = {"ph_level": 7, "clay_percent": 20}
     sample = dict(status="AVAILABLE", is_plot_specific=True, source_classification="FARMER_LABORATORY",
-                  ph_level=5.8, organic_carbon_percent=1.4)
+                  observation_date=today_ist().isoformat(), ph_level=5.8, organic_carbon_percent=1.4)
     values, sources = screening_soil(grid, sample)
     assert values == dict(ph_level=5.8, clay_percent=20, organic_carbon_percent=1.4)
     assert sources["ph_level"] == "FARMER_LABORATORY" and grid["ph_level"] == 7

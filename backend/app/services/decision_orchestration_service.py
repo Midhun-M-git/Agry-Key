@@ -1014,6 +1014,7 @@ def apply_authoritative_farm_profile(
     *,
     profile: Any,
     db: Session,
+    soil_already_resolved: bool = False,
 ) -> tuple[DecisionPlanRequest, List[str], Dict[str, ProvenanceObservation[Any]]]:
     """Overlay persisted FarmerProfile, plot, and Soil Health Card authority onto a request.
 
@@ -1027,7 +1028,9 @@ def apply_authoritative_farm_profile(
     plot_summary = summarize_saved_plots(plots)
     notes.extend(plot_summary["warnings"])
 
-    latest_shc = get_latest_soil_health_card(db, profile.id)
+    # Auto-recommendation already resolved soil for this particular plot.
+    # A newer card for another plot must never replace those observations.
+    latest_shc = None if soil_already_resolved else get_latest_soil_health_card(db, profile.id)
 
     payload = request.model_dump()
     req_fields = set(request.model_fields_set)

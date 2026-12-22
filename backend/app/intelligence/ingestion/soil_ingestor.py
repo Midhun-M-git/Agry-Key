@@ -18,6 +18,7 @@ from app.intelligence.ingestion.base_ingestor import (
 )
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.models.farm import AgriculturalPlot
+from app.schemas.soil import lab_issue_day
 from app.models.soil import DistrictSoilSurvey, FarmerSoilHealthCard, SoilSpatialEstimate
 from app.services.geographic_master_service import geographic_master_service, normalize_geo_name
 
@@ -772,7 +773,7 @@ class SoilIngestor:
                 )
 
             if shc is not None:
-                obs_date = shc.issue_date.date().isoformat() if shc.issue_date else None
+                obs_date = lab_issue_day(shc.issue_date).isoformat() if shc.issue_date else None
                 shc_limitations = [
                     "SHC N/P/K ratings are qualitative laboratory categories (LOW/MEDIUM/HIGH).",
                 ]
@@ -806,6 +807,7 @@ class SoilIngestor:
                     "limitations": shc_limitations,
                     "ph_level": shc.ph_level,
                     "organic_carbon_percent": shc.organic_carbon_percent,
+                    "clay_percent": shc.clay_percent,
                     "nitrogen_status": shc.nitrogen_status,
                     "phosphorus_status": shc.phosphorus_status,
                     "potassium_status": shc.potassium_status,

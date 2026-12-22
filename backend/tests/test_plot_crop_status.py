@@ -126,6 +126,75 @@ def test_patch_plot_crop_status_validation_ownership_and_persistence(db_session)
         app.dependency_overrides.pop(get_db)
 
 
+def test_recent_plot_report_fills_only_soil_gaps_in_crop_advice(db_session, monkeypatch):
+    from app.intelligence.processing.evidence import today_ist
+    from app.models.soil import FarmerSoilHealthCard
+    from app.services import farm_telemetry
+    from app.routers import decision
+
+    user, profile, plot = _create_farmer_with_plot(db_session, "+919876591001")
+    headers = {"Authorization": f"Bearer {create_access_token(subject=str(user.id))}"}
+    client = TestClient(app)
+
+    def recommend():
+        response = client.post("/api/v1/decision/auto-recommend", headers=headers, json={"plot_id": plot.id})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    soil_keys = {"soil_ph", "clay", "organic_carbon"}
+    before = recommend()["data_collection_status"]
+    assert soil_keys.issubset(before["agronomic_missing_evidence"])
+    try:
+        saved = client.post("/api/v1/soil/report", headers=headers, json={
+            "farmer_profile_id": profile.id, "plot_id": plot.id, "testing_lab_name": "Fixture Lab",
+            "issue_date": today_ist().isoformat(), "ph_level": 6.5,
+            "organic_carbon_percent": 1.2, "clay_percent": 28,
+        })
+        assert saved.status_code == 201, saved.text
+        after = recommend()
+        evidence = after["data_collection_status"]
+        assert set(evidence["agronomic_missing_evidence"]) == set(before["agronomic_missing_evidence"]) - soil_keys
+        assert evidence["telemetry"]["screening_soil"]["clay_percent"] == 28
+        assert evidence["telemetry"]["screening_soil_sources"]["clay_percent"] == "FARMER_LABORATORY"
+        assert not after["recommended_alternatives"]
+
+        # A newer test on another field must not overwrite this plot's report.
+        other = AgriculturalPlot(farmer_profile_id=profile.id, plot_name="Other", acreage=1,
+                                 soil_type="LATERITE", water_source="Open Well")
+        db_session.add(other)
+        db_session.commit()
+        db_session.add(FarmerSoilHealthCard(
+            plot_id=other.id, farmer_profile_id=profile.id, ph_level=4.2,
+            issue_date=db_session.get(FarmerSoilHealthCard, saved.json()["id"]).issue_date,
+            testing_lab_name="Other lab",
+        ))
+        db_session.commit()
+        build = farm_telemetry.build_energy_coupled_knowledge_base
+
+        def with_weather(**inputs):
+            inputs.update(weather={"temperature_c": 27, "topsoil_m3_m3": 0.3, "et0_mm": 3},
+                          nasa={"annual_rainfall_mm": 2500})
+            return build(**inputs)
+
+        monkeypatch.setattr(farm_telemetry, "build_energy_coupled_knowledge_base", with_weather)
+        planned = []
+        original_plan = decision.decision_orchestration_service.plan_farm_decisions
+
+        def capture_plan(request, **kwargs):
+            planned.append(request.soil_info.soil_ph)
+            return original_plan(request, **kwargs)
+
+        monkeypatch.setattr(decision.decision_orchestration_service, "plan_farm_decisions", capture_plan)
+        screened = recommend()
+        assert screened["data_collection_status"]["agronomic_missing_evidence"] == []
+        assert planned == [6.5]
+        assert not screened["recommended_alternatives"]
+    finally:
+        db_session.rollback()
+        db_session.query(FarmerSoilHealthCard).filter_by(farmer_profile_id=profile.id).delete()
+        db_session.commit()
+
+
 def test_selected_plot_does_not_bypass_missing_evidence(db_session, monkeypatch):
     user, _, plot = _create_farmer_with_plot(db_session, "+919876591001")
     plot.crop_sowed = True
@@ -178,7 +247,8 @@ def test_auto_recommend_withholds_validated_forecast_without_promoted_model(db_s
 
     captured: dict = {}
 
-    def fake_apply_authoritative_farm_profile(plan_req, *, profile, db):
+    def fake_apply_authoritative_farm_profile(plan_req, *, profile, db, soil_already_resolved):
+        assert soil_already_resolved
         captured["allow_validated_forecast"] = plan_req.preferences.allow_validated_forecast
         return plan_req, [], {}
 

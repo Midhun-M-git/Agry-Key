@@ -55,6 +55,7 @@ def _report_response(report: FarmerSoilHealthCard, db: Session) -> SoilReportRes
         plot_name=plot.plot_name if plot else None,
         shc_number=report.shc_number,
         ph_level=report.ph_level,
+        clay_percent=report.clay_percent,
         organic_carbon_percent=report.organic_carbon_percent,
         nitrogen_status=report.nitrogen_status,
         phosphorus_status=report.phosphorus_status,
