@@ -197,7 +197,7 @@ class Settings(BaseSettings):
     # Hugging Face API keys, Microservice URLs, and GPU LLM Endpoints
     HUGGINGFACE_API_KEY: str = Field(default="sample_hf_key")
     DL_FORECAST_SERVICE_URL: str = Field(default="https://agry-key-dl-space.hf.space/api/predict")
-    DL_FORECAST_SERVICE_TOKEN: str = Field(default="secret-service-token-123")
+    DL_FORECAST_SERVICE_TOKEN: str = Field(default="", repr=False)
     
     # LLM Configuration (supports Hugging Face Serverless/GPU, Gemini, or local Ollama)
     LLM_PROVIDER: str = Field(default="huggingface")
@@ -233,6 +233,8 @@ class Settings(BaseSettings):
             origins = self.CORS_ORIGINS if isinstance(self.CORS_ORIGINS, list) else [self.CORS_ORIGINS]
             if "*" in origins:
                 raise ValueError("Wildcard CORS ('*') is strictly forbidden in deployed environments (staging/production). Set explicit allowed origins.")
+            if self.DL_FORECAST_SERVICE_TOKEN == "secret-service-token-123":
+                raise ValueError("Default placeholder DL_FORECAST_SERVICE_TOKEN is forbidden in deployed environments.")
         return self
 
     @field_validator("DATABASE_URL", mode="before")

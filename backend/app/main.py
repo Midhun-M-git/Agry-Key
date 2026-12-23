@@ -157,9 +157,9 @@ app = FastAPI(
     title=settings.PROJECT_NAME,
     version="1.0.0",
     lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url=f"{settings.API_V1_STR}/openapi.json",
+    docs_url=None if settings.is_deployed else "/docs",
+    redoc_url=None if settings.is_deployed else "/redoc",
+    openapi_url=None if settings.is_deployed else f"{settings.API_V1_STR}/openapi.json",
 )
 
 origins = (
@@ -179,7 +179,9 @@ app.add_middleware(
 app.add_middleware(RateLimitMiddleware, max_requests=120, window_seconds=60)
 
 # Include Routers
-from app.routers import learning, voice
+from app.routers import learning, voice, knowledge_pack
+
+app.include_router(knowledge_pack.router, prefix=settings.API_V1_STR)
 
 app.include_router(voice.router, prefix=settings.API_V1_STR)
 app.include_router(learning.router, prefix=settings.API_V1_STR)
@@ -229,6 +231,9 @@ def root():
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request, exc):
+    logging.getLogger(__name__).exception(
+        "Unhandled exception on %s %s", request.method, request.url.path
+    )
     return JSONResponse(
         status_code=500,
         content={"detail": "Internal server error"},

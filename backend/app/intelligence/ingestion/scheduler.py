@@ -200,27 +200,35 @@ class DataIngestionScheduler:
         cutoff = started - timedelta(hours=stale_hours)
         updated_stale = 0
         try:
-            live_rows = (
-                db.query(MarketPriceTrend)
+            live_count = (
+                db.query(func.count(MarketPriceTrend.id))
                 .filter(MarketPriceTrend.data_quality == DataQuality.LIVE.value)
-                .all()
+                .scalar()
+                or 0
             )
-            for row in live_rows:
-                f_at = row.fetched_at
-                if f_at is not None:
-                    f_utc = f_at if f_at.tzinfo is not None else f_at.replace(tzinfo=timezone.utc)
-                    if f_utc < cutoff:
-                        row.data_quality = DataQuality.STALE.value
-                        row.is_live = False
-                        updated_stale += 1
+            updated_stale = (
+                db.query(MarketPriceTrend)
+                .filter(
+                    MarketPriceTrend.data_quality == DataQuality.LIVE.value,
+                    MarketPriceTrend.fetched_at.isnot(None),
+                    MarketPriceTrend.fetched_at < cutoff,
+                )
+                .update(
+                    {
+                        MarketPriceTrend.data_quality: DataQuality.STALE.value,
+                        MarketPriceTrend.is_live: False,
+                    },
+                    synchronize_session=False,
+                )
+            )
 
             run = IngestionRun(
                 job_name="data_processing",
                 status="SUCCESS",
                 started_at=started,
                 completed_at=datetime.now(timezone.utc),
-                records_fetched=len(live_rows),
-                records_inserted=updated_stale,
+                records_fetched=int(live_count),
+                records_inserted=int(updated_stale),
             )
             db.add(run)
             db.commit()

@@ -1287,7 +1287,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                 const SizedBox(width: 10),
                 const Expanded(
                   child: Text(
-                    'Authoritative Farm Context',
+                    'Your Farm Details',
                     style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: Color(0xFF12251D)),
                   ),
                 ),
@@ -1331,9 +1331,10 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
               ),
               child: Text(
                 farm.farmAreaComplete
-                    ? 'Total Area: ${farm.totalAcreage?.toStringAsFixed(2) ?? "-"} acres '
-                      '(${farm.totalAreaHa?.toStringAsFixed(4) ?? "-"} ha) • ${farm.plots.length} plot(s)'
-                    : 'Farm Area Incomplete (${farm.plots.length} plot(s)) — explicit area input required below.',
+                    ? 'All ${farm.plots.length} ${farm.plots.length == 1 ? 'plot' : 'plots'}: '
+                      '${farm.totalAcreage?.toStringAsFixed(2) ?? "-"} acres '
+                      '(${farm.totalAreaHa?.toStringAsFixed(2) ?? "-"} ha)'
+                    : 'Farm area missing (${farm.plots.length} ${farm.plots.length == 1 ? 'plot' : 'plots'}) — enter area below.',
                 style: TextStyle(
                   fontSize: 12.5,
                   color: farm.farmAreaComplete ? const Color(0xFF1A3A2A) : Colors.orange.shade900,

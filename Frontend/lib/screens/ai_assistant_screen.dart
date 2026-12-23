@@ -1169,23 +1169,48 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   else if (widget.guide == null) ...[
                     _quickChip(
                       L10n.get('Weather', 'കാലാവസ്ഥ', 'मौसम', 'வானிலை'),
-                      'Will it rain tomorrow in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my region'}?',
+                      L10n.get(
+                        'Will it rain tomorrow in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my region'}?',
+                        '${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'എന്റെ പ്രദേശത്ത്'} നാളെ മഴ ഉണ്ടാകുമോ?',
+                        '${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'मेरे क्षेत्र'} में कल बारिश होगी क्या?',
+                        '${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'என் பகுதியில்'} நாளை மழை பெய்யுமா?',
+                      ),
                     ),
                     _quickChip(
                       L10n.get('Market', 'വിപണി', 'बाज़ार', 'சந்தை'),
-                      'What is the current mandi price for paddy in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my farm area'}?',
+                      L10n.get(
+                        'What is the current mandi price for paddy in ${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'my farm area'}?',
+                        '${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'എന്റെ പ്രദേശത്ത്'} ഇന്നത്തെ നെല്ലിന്റെ വിപണി വില എത്രയാണ്?',
+                        '${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'मेरे क्षेत्र'} में आज धान का मंडी भाव क्या है?',
+                        '${AppState.activeFarm.district.isNotEmpty ? AppState.activeFarm.district : 'என் பகுதியில்'} இன்றைய நெல் சந்தை விலை என்ன?',
+                      ),
                     ),
                     _quickChip(
                       L10n.get('Crop', 'വിള', 'फसल', 'பயிர்'),
-                      'What is the best crop to grow now in ${AppState.activeFarm.state.isNotEmpty ? AppState.activeFarm.state : 'my farm area'}?',
+                      L10n.get(
+                        'What is the best crop to grow now in ${AppState.activeFarm.state.isNotEmpty ? AppState.activeFarm.state : 'my farm area'}?',
+                        '${AppState.activeFarm.state.isNotEmpty ? AppState.activeFarm.state : 'എന്റെ പ്രദേശത്ത്'} ഇപ്പോൾ കൃഷി ചെയ്യാൻ പറ്റിയ വിള ഏതാണ്?',
+                        '${AppState.activeFarm.state.isNotEmpty ? AppState.activeFarm.state : 'मेरे क्षेत्र'} में अभी उगाने के लिए सबसे अच्छी फसल कौन सी है?',
+                        '${AppState.activeFarm.state.isNotEmpty ? AppState.activeFarm.state : 'என் பகுதியில்'} இப்போது பயிரிட சிறந்த பயிர் எது?',
+                      ),
                     ),
                     _quickChip(
                       L10n.get('Soil', 'മണ്ണ്', 'मिट्टी', 'மண்'),
-                      'How do I improve soil health and reduce fertilizer costs?',
+                      L10n.get(
+                        'How do I improve soil health and reduce fertilizer costs?',
+                        'മണ്ണിന്റെ ആരോഗ്യം എങ്ങനെ മെച്ചപ്പെടുത്താം, വളച്ചെലവ് കുറയ്ക്കാം?',
+                        'मिट्टी की सेहत कैसे सुधारें और खाद का खर्च कैसे कम करें?',
+                        'மண் வளத்தை மேம்படுத்தி உரச் செலவை குறைப்பது எப்படி?',
+                      ),
                     ),
                     _quickChip(
                       L10n.get('Schemes', 'പദ്ധതി', 'योजना', 'திட்டம்'),
-                      'What government schemes am I eligible for as a farmer?',
+                      L10n.get(
+                        'What government schemes am I eligible for as a farmer?',
+                        'കർഷകന് ലഭിക്കാവുന്ന സർക്കാർ പദ്ധതികൾ ഏതൊക്കെയാണ്?',
+                        'एक किसान के रूप में मैं किन सरकारी योजनाओं के लिए पात्र हूँ?',
+                        'விவசாயியாக நான் தகுதியுள்ள அரசு திட்டங்கள் என்ன?',
+                      ),
                     ),
                   ],
                 ],

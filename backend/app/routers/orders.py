@@ -1,5 +1,6 @@
 """Order placement, fulfillment, cancellation, and tracking routes."""
 
+import logging
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -17,6 +18,7 @@ from app.services.alert_service import alert_service
 from app.services.invoice_generator import InvoiceGenerator
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
+logger = logging.getLogger(__name__)
 
 
 _STATUS_SEQUENCE = [
@@ -159,8 +161,8 @@ def create_order(
     db.refresh(order)
     try:
         alert_service.dispatch_order_alert(db, order, event="created")
-    except Exception as exc:
-        pass
+    except Exception:
+        logger.exception("Failed to dispatch order created alert for order_id=%s", order.id)
     return _to_response(order, db)
 
 
@@ -209,6 +211,25 @@ def update_order_status(
     if req.status not in _STATUS_SEQUENCE or _STATUS_SEQUENCE.index(req.status) != _STATUS_SEQUENCE.index(order.status) + 1:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Invalid order status transition")
 
+    if order.status == OrderStatus.PENDING:
+        authorized_payment = (
+            db.query(Payment)
+            .filter(
+                Payment.order_id == order.id,
+                (Payment.status == PaymentStatus.SUCCESS)
+                | (
+                    (Payment.status == PaymentStatus.PENDING)
+                    & (Payment.razorpay_payment_id == "pay_cod_pending_collection")
+                ),
+            )
+            .first()
+        )
+        if not authorized_payment:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Order cannot be confirmed until payment is verified or COD is selected.",
+            )
+
     now = datetime.now(timezone.utc)
     order.status = req.status
     if req.status == OrderStatus.CONFIRMED:
@@ -234,8 +255,8 @@ def update_order_status(
     db.refresh(order)
     try:
         alert_service.dispatch_order_alert(db, order, event=f"status_{req.status.value.lower()}")
-    except Exception as exc:
-        pass
+    except Exception:
+        logger.exception("Failed to dispatch order status alert for order_id=%s status=%s", order.id, req.status.value)
     return _to_response(order, db)
 
 
@@ -245,14 +266,12 @@ def cancel_order(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Cancel a pending buyer order and return its quantity to the listing."""
-    _require_role(current_user, UserRole.BUYER)
+    """Cancel a pending order (owning buyer or seller) and return its quantity to the listing."""
     order = _get_order_for_user(order_id, current_user, db)
-    # Require that the user is the actual buyer who placed this order
-    if current_user.role != UserRole.ADMIN and order.buyer_id != current_user.id:
+    if current_user.role != UserRole.ADMIN and current_user.id not in (order.buyer_id, order.farmer_id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the buyer who placed this order can cancel it.",
+            detail="Only the buyer or seller of this order can cancel it.",
         )
 
     if order.status != OrderStatus.PENDING:
@@ -269,8 +288,8 @@ def cancel_order(
     db.refresh(order)
     try:
         alert_service.dispatch_order_alert(db, order, event="cancelled")
-    except Exception as exc:
-        pass
+    except Exception:
+        logger.exception("Failed to dispatch order cancelled alert for order_id=%s", order.id)
     return _to_response(order, db)
 
 

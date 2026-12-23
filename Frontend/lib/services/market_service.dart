@@ -41,11 +41,27 @@ class MarketPrice {
 
   bool get isUp => (changePercent ?? 0) >= 0;
 
-  String description({required bool ml}) => [
-        crop,
-        if (variety?.isNotEmpty == true) variety,
-        if (grade?.isNotEmpty == true) ml ? 'ഗ്രേഡ് $grade' : 'Grade $grade',
-      ].join(', ');
+  String description({required bool ml}) {
+    final cleanCrop = crop.trim();
+    final cleanVariety = variety?.trim() ?? '';
+    final cleanGrade = grade?.trim() ?? '';
+    final parts = <String>[cleanCrop];
+    if (cleanVariety.isNotEmpty &&
+        cleanVariety.toLowerCase() != cleanCrop.toLowerCase() &&
+        cleanVariety.toLowerCase() != 'other') {
+      parts.add(cleanVariety);
+    }
+    if (cleanGrade.isNotEmpty) {
+      final normalizedGrade =
+          cleanGrade.replaceFirst(RegExp(r'^grade\s+', caseSensitive: false), '').trim();
+      if (normalizedGrade.toUpperCase() == 'FAQ') {
+        parts.add(ml ? 'സാധാരണ ഗുണമേന്മ' : 'Standard');
+      } else {
+        parts.add(ml ? 'ഗ്രേഡ് $normalizedGrade' : 'Grade $normalizedGrade');
+      }
+    }
+    return parts.join(' · ');
+  }
 
   factory MarketPrice.fromJson(Map<String, dynamic> json) {
     final rawPrice = json['price'] ??

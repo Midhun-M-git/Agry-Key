@@ -226,7 +226,7 @@ def _db_row_to_dict(r: MarketPriceTrend) -> Dict[str, Any]:
 
 def _latest_market_entries(
     db: Session, *, district: Optional[str] = None, state: Optional[str] = None,
-    crop: Optional[str] = None,
+    crop: Optional[str] = None, limit: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Rank valid observations in SQL so the API only loads the latest rows."""
     m = MarketPriceTrend
@@ -254,6 +254,8 @@ def _latest_market_entries(
         .filter(ranked.c.position == 1)
         .order_by(*ordering)
     )
+    if limit is not None:
+        rows = rows.limit(limit)
     return [_format_price_entry(_db_row_to_dict(row)) for row in rows]
 
 
@@ -262,13 +264,14 @@ def get_mandi_prices(
     district: Optional[str] = Query(default=None, description="Filter by district name"),
     crop: Optional[str] = Query(default=None, description="Filter by crop/commodity name"),
     state: Optional[str] = Query(default=None, description="Filter by state name"),
+    limit: Optional[int] = Query(default=None, ge=1, le=1000, description="Maximum number of rows to return"),
     db: Session = Depends(get_db),
 ) -> List[Dict[str, Any]]:
     """
     Returns latest APMC mandi prices per commodity/mandi filtered by district, state, or crop.
     Excludes REJECTED and demo_seed records, and preserves honest LIVE/HISTORICAL/STALE labels.
     """
-    entries = _latest_market_entries(db, district=district, state=state, crop=crop)
+    entries = _latest_market_entries(db, district=district, state=state, crop=crop, limit=limit)
     if entries:
         return entries
 
@@ -289,6 +292,8 @@ def get_mandi_prices(
         if crop and crop.strip().lower() not in row["commodity_name"].lower():
             continue
         results.append(_format_price_entry(row))
+        if limit is not None and len(results) >= limit:
+            break
     return results
 
 

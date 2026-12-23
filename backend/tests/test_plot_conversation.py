@@ -90,6 +90,36 @@ def test_model_currency_is_not_a_plot_calculation():
     assert "100000" not in response.answer
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("I have 50 cents in Palakkad", "0.5"),
+    ("I have 1 cent of land", "0.01"),
+    ("We farm 2 hectares of paddy", "4.9421"),
+    ("My plot is 1.5 acres", "1.5"),
+])
+def test_extract_acreage_converts_cents_and_hectares(text, expected):
+    parsed = json.loads(advisory._extract_farm_details_from_text(text))
+    assert parsed["acreage"] == expected
+
+
+def test_default_dl_forecast_token_rejected_in_deployed_env():
+    from app.core.config import Settings
+    with pytest.raises(ValidationError):
+        Settings(
+            ENVIRONMENT="production",
+            CORS_ORIGINS=["https://agry-key.onrender.com"],
+            DL_FORECAST_SERVICE_TOKEN="secret-service-token-123",
+        )
+
+
+def test_market_prices_limit_parameter_accepted():
+    from app.routers import market
+    import inspect
+    sig = inspect.signature(market.get_mandi_prices)
+    assert "limit" in sig.parameters
+    sig_entries = inspect.signature(market._latest_market_entries)
+    assert "limit" in sig_entries.parameters
+
+
 @pytest.mark.parametrize("style,phrase", [("brief", "one short sentence"), ("detail", "step by step")])
 def test_voice_style_preserves_recent_context(monkeypatch, style, phrase):
     import json

@@ -27,6 +27,7 @@ import '../models/farm.dart';
 import '../models/farm_models.dart';
 import '../services/decision_service.dart';
 import '../services/api_service.dart';
+import '../services/edge_knowledge_service.dart';
 import '../services/weather_service.dart';
 import '../models/weather.dart';
 import 'location_setup_screen.dart';
@@ -339,8 +340,27 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       _checkLocationAndLoad();
       if (mounted) {
         UpdateService.checkForUpdate(context);
+        _syncEdgeKnowledgePack();
       }
     });
+  }
+
+  Future<void> _syncEdgeKnowledgePack() async {
+    try {
+      final results = await Connectivity().checkConnectivity();
+      final isFast = results.contains(ConnectivityResult.wifi) ||
+          results.contains(ConnectivityResult.ethernet);
+      if (!isFast) return;
+      final state = AppState.activeFarm.state.trim().isNotEmpty
+          ? AppState.activeFarm.state.trim()
+          : 'Kerala';
+      await EdgeKnowledgeService().syncIfAllowed(
+        state,
+        fastNetworkAllowed: true,
+      );
+    } catch (_) {
+      // Non-critical background refresh; offline pack stays intact on failure.
+    }
   }
 
   void _showVoiceError() {
@@ -1097,17 +1117,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       ),
       bottomSheet: _reading == null
           ? null
-          : Material(
-              elevation: 12,
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(24),
-              child: ListTile(
+          : Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 38),
+              child: Material(
+                elevation: 12,
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                child: ListTile(
                   title: Text(ml ? 'വായിക്കുന്നു…' : 'Reading…'),
                   subtitle: Text(_reading!,
                       maxLines: 4, overflow: TextOverflow.ellipsis),
                   trailing: IconButton(
                       icon: const Icon(Icons.close),
-                      onPressed: () => _read('')))),
+                      onPressed: () => _read('')),
+                ),
+              ),
+            ),
       body: _market
           ? MarketScreen(
               key: _prices,
@@ -1120,7 +1145,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               child: SingleChildScrollView(
                 key: const PageStorageKey('farm-home'),
                 physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 22),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 96),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1276,7 +1301,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                               '${ml ? "അനുഭവപ്പെടുന്നത്" : "Feels like"} ${_weatherData!.feelsLike!.round()}°C',
                                             if (_weatherData!.updatedAt != null)
                                               '${_weatherCached ? (ml ? "സൂക്ഷിച്ച വിവരം" : "Saved") : (ml ? "പുതുക്കിയത്" : "Updated")} ${_formatSavedTimestamp(_weatherData!.updatedAt!)}',
-                                            'Open-Meteo',
+                                            'Open\u2011Meteo',
                                           ].join(" · "),
                                           maxLines: 2,
                                           overflow: TextOverflow.ellipsis,
@@ -1337,33 +1362,51 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         _cropSowed == null &&
                         !_homeIsSowed &&
                         !_networkFailed)
-                      Card(
-                        key: const Key('plot_crop_status_prompt_card'),
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(children: [
-                            Text(ml
-                                ? 'ഈ സ്ഥലത്ത് വിള നട്ടിട്ടുണ്ടോ?'
-                                : 'Have you planted this plot?'),
-                            Wrap(spacing: 8, children: [
-                              OutlinedButton(
-                                  key: const Key('plot_not_grown_btn'),
-                                  onPressed: _savingPlanting ||
-                                          (_refreshing && !_fetchingAdvice)
-                                      ? null
-                                      : () =>
-                                          _savePlanting(_homePrefsKey!, null),
-                                  child: Text(ml ? 'ഇല്ല' : 'Not yet')),
-                              FilledButton(
-                                  key: const Key('plot_already_grown_btn'),
-                                  onPressed: _savingPlanting ||
-                                          (_refreshing && !_fetchingAdvice)
-                                      ? null
-                                      : _choosePlanting,
-                                  child:
-                                      Text(ml ? 'നട്ടു' : 'Yes, select crop')),
-                            ]),
-                          ]),
+                      SizedBox(
+                        width: double.infinity,
+                        child: Card(
+                          key: const Key('plot_crop_status_prompt_card'),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  ml
+                                      ? 'ഈ സ്ഥലത്ത് വിള നട്ടിട്ടുണ്ടോ?'
+                                      : 'Have you planted this plot?',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w700, fontSize: 15),
+                                ),
+                                const SizedBox(height: 10),
+                                Row(children: [
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                        key: const Key('plot_not_grown_btn'),
+                                        onPressed: _savingPlanting ||
+                                                (_refreshing && !_fetchingAdvice)
+                                            ? null
+                                            : () =>
+                                                _savePlanting(_homePrefsKey!, null),
+                                        icon: const Icon(Icons.close_rounded, size: 18),
+                                        label: Text(ml ? 'ഇല്ല' : 'Not yet')),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: FilledButton.icon(
+                                        key: const Key('plot_already_grown_btn'),
+                                        onPressed: _savingPlanting ||
+                                                (_refreshing && !_fetchingAdvice)
+                                            ? null
+                                            : _choosePlanting,
+                                        icon: const Icon(Icons.spa_rounded, size: 18),
+                                        label: Text(
+                                            ml ? 'നട്ടു' : 'Yes, select crop')),
+                                  ),
+                                ]),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     if (_homePlotId != null)
@@ -1464,11 +1507,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     ),
                     BottomNavigationBarItem(
                       icon: const SizedBox(width: 24, height: 22),
-                      label: languageCode == 'ml' ? 'സംസാരിക്കുക' : 'Voice',
+                      label: languageCode == 'ml' ? 'മൈക്ക്' : 'Voice',
                     ),
                     BottomNavigationBarItem(
                       icon: const Icon(Icons.volume_up_rounded),
-                      label: languageCode == 'ml' ? 'കേൾക്കുക' : 'Listen',
+                      label: languageCode == 'ml' ? 'കേൾ' : 'Listen',
                     ),
                     BottomNavigationBarItem(
                       icon: const Icon(Icons.person),

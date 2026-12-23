@@ -177,7 +177,7 @@ class _FarmerProductsScreenState extends State<FarmerProductsScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
-        backgroundColor: Colors.green,
+        backgroundColor: const Color(0xFF163F26),
         foregroundColor: Colors.white,
         title: const Text("My Produce Listings"),
         actions: [
@@ -187,19 +187,21 @@ class _FarmerProductsScreenState extends State<FarmerProductsScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: Colors.green.shade700,
-        foregroundColor: Colors.white,
-        onPressed: () async {
-          await Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const CreateListingScreen()),
-          );
-          _fetchMyProducts();
-        },
-        icon: const Icon(Icons.add),
-        label: const Text("Add Listing"),
-      ),
+      floatingActionButton: products.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              backgroundColor: const Color(0xFF163F26),
+              foregroundColor: Colors.white,
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const CreateListingScreen()),
+                );
+                _fetchMyProducts();
+              },
+              icon: const Icon(Icons.add),
+              label: const Text("Add Listing"),
+            ),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -208,7 +210,7 @@ class _FarmerProductsScreenState extends State<FarmerProductsScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: Colors.green,
+                color: const Color(0xFF163F26),
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Row(

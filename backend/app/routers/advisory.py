@@ -185,9 +185,17 @@ def _extract_farm_details_from_text(prompt: str) -> str:
         "fish_species": ""
     }
 
-    ac_match = re.search(r'(\d+(?:\.\d+)?)\s*(?:acres?|acre|ac|cents?|hectares?|ha)\b', t)
+    ac_match = re.search(r'(\d+(?:\.\d+)?)\s*(acres?|acre|ac|cents?|hectares?|ha)\b', t)
     if ac_match:
-        data["acreage"] = ac_match.group(1)
+        value = float(ac_match.group(1))
+        unit = ac_match.group(2)
+        if unit.startswith("cent"):
+            acres = value / 100.0
+        elif unit.startswith("hectare") or unit == "ha":
+            acres = value * 2.47105
+        else:
+            acres = value
+        data["acreage"] = f"{acres:.4f}".rstrip("0").rstrip(".")
 
     states = [
         "kerala", "tamil nadu", "karnataka", "andhra pradesh", "telangana",
