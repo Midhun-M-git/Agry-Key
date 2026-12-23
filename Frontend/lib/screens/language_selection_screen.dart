@@ -1,3 +1,4 @@
+import '../services/tts_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geocoding/geocoding.dart';
@@ -19,9 +20,54 @@ class LanguageSelectionScreen extends ConsumerStatefulWidget {
 
 class _LanguageSelectionScreenState
     extends ConsumerState<LanguageSelectionScreen> {
+  int _guide = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !ref.read(localeProvider.notifier).hasExplicitSelection) {
+        _introduce();
+      }
+    });
+  }
+
+  Future<void> _introduce() async {
+    final id = ++_guide;
+    for (final entry in const {
+      'ml': 'മലയാളത്തിന് രണ്ടാമത്തെ വരിയിൽ തൊടൂ.',
+      'en': 'For English, tap the first row.',
+      'ta': 'தமிழுக்கு மூன்றாவது வரியைத் தொடுங்கள்.',
+    }.entries) {
+      if (!mounted ||
+          id != _guide ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          TTSService.isMuted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        return;
+      }
+      await TTSService.speak(entry.value, language: entry.key);
+    }
+  }
+
+  void _choose(String code) {
+    _guide++;
+    TTSService.stop();
+    ref.read(localeProvider.notifier).setLocale(Locale(code), isExplicit: true);
+    TTSService.speak(
+        switch (code) {
+          'ml' => 'മലയാളം. തുടരാൻ താഴെയുള്ള പച്ച ബട്ടൺ അമർത്തൂ.',
+          'ta' => 'தமிழ். தொடர கீழே உள்ள பச்சை பொத்தானை அழுத்துங்கள்.',
+          _ => 'English. Tap the green button below to continue.',
+        },
+        language: code);
+  }
+
   bool _detecting = false;
 
   Future<void> _detectLocationAndPrompt() async {
+    _guide++;
+    TTSService.stop();
     setState(() => _detecting = true);
     var suggestedLanguage = false;
     try {
@@ -128,11 +174,7 @@ class _LanguageSelectionScreenState
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 12),
       child: ElevatedButton(
-        onPressed: () {
-          ref
-              .read(localeProvider.notifier)
-              .setLocale(Locale(code), isExplicit: true);
-        },
+        onPressed: () => _choose(code),
         style: ElevatedButton.styleFrom(
           elevation: 0,
           backgroundColor: isSelected ? const Color(0xFFE8F5E9) : Colors.white,
@@ -169,6 +211,7 @@ class _LanguageSelectionScreenState
                 ],
               ),
             ),
+            const Icon(Icons.volume_up_outlined),
             if (isSelected)
               const Icon(Icons.check_circle, color: Colors.green, size: 22),
           ],
@@ -283,6 +326,8 @@ class _LanguageSelectionScreenState
                         height: 52,
                         child: ElevatedButton(
                           onPressed: () {
+                            _guide++;
+                            TTSService.stop();
                             Navigator.push(
                               context,
                               MaterialPageRoute(

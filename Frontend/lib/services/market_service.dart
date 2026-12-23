@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/api_config.dart';
@@ -110,6 +112,82 @@ class MarketServiceException implements Exception {
   String toString() => message;
 }
 
+/// Display-only fallback. Never return saved rows to the financial service.
+class DistrictPriceCache {
+  static String _key(String state, String district) =>
+      'market_reference_v1:${ApiConfig.baseUrl}:${jsonEncode([
+            state,
+            district
+          ])}';
+
+  static Future<void> write(String state, String district, List rows) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final selected = rows
+          .whereType<Map>()
+          .where((r) =>
+              r['state'] == state &&
+              r['district'] == district &&
+              r['validation_status'] == 'VALID')
+          .map((r) => {
+                for (final k in [
+                  'crop',
+                  'price',
+                  'unit',
+                  'mandi',
+                  'grade',
+                  'variety',
+                  'official_source',
+                  'observation_date',
+                  'state',
+                  'district',
+                  'validation_status'
+                ])
+                  k: r[k]
+              })
+          .toList();
+      if (selected.isNotEmpty || rows.isEmpty) {
+        await prefs.setString(_key(state, district), jsonEncode(selected));
+      }
+    } catch (_) {/* A storage failure must not hide the online response. */}
+  }
+
+  static Future<List<MarketPrice>> read(
+      String state, String district, String crop) async {
+    final result = <MarketPrice>[];
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rows =
+          jsonDecode(prefs.getString(_key(state, district)) ?? '[]') as List;
+      final cutoff = MarketPrice.indiaTime(DateTime.now())
+          .subtract(const Duration(days: 7))
+          .toIso8601String()
+          .split('T')
+          .first;
+      for (final row in rows.whereType<Map<String, dynamic>>()) {
+        if (row['district'] != district ||
+            row['state'] != state ||
+            row['validation_status'] != 'VALID') {
+          continue;
+        }
+        try {
+          final price = MarketPrice.fromJson({...row, 'is_live': false});
+          if (price.observationDate!.compareTo(cutoff) >= 0 &&
+              price.source?.isNotEmpty == true &&
+              price.crop.toLowerCase().contains(crop.trim().toLowerCase())) {
+            result.add(price);
+          }
+        } on FormatException {
+          continue;
+        }
+      }
+    } catch (_) {
+      return const [];
+    }
+    return result;
+  }
+}
+
 class MarketService {
   const MarketService();
 
@@ -171,6 +249,14 @@ class MarketService {
         continue;
       }
     }
+    if (path == '/api/v1/market/prices' &&
+        !query.containsKey('crop') &&
+        query.containsKey('district') &&
+        query.containsKey('state') &&
+        decoded is List) {
+      await DistrictPriceCache.write(
+          query['state']!, query['district']!, values);
+    }
     return quotes;
   }
 
@@ -178,7 +264,8 @@ class MarketService {
     final uri =
         Uri.parse('${ApiConfig.baseUrl}$path').replace(queryParameters: query);
     try {
-      final response = await http.get(uri).timeout(const Duration(seconds: 10));
+      final response = await http.get(uri).timeout(
+          Duration(seconds: path == '/api/v1/market/prices' ? 100 : 10));
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw MarketServiceException(
           'Market service returned status ${response.statusCode}.',

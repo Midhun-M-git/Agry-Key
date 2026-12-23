@@ -2,6 +2,35 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 class AppTheme {
+  static const preferenceKey = 'app_theme_v1';
+  static const seeds = {
+    'Green Harvest': Colors.green,
+    'Golden Field': Colors.orange,
+    'Sky Weather': Colors.blue,
+    'Organic Nature': Colors.teal,
+    'Bharat Theme': Colors.deepOrange,
+  };
+
+  static ThemeData selected(String name) {
+    if (name == 'Night Mode') return darkTheme;
+    final seed = seeds[name];
+    if (seed == null || name == 'Green Harvest') return lightTheme;
+    final scheme = ColorScheme.fromSeed(seedColor: seed);
+    return lightTheme.copyWith(
+      colorScheme: scheme,
+      scaffoldBackgroundColor: scheme.surface,
+      elevatedButtonTheme: ElevatedButtonThemeData(
+        style: lightTheme.elevatedButtonTheme.style?.copyWith(
+          backgroundColor: WidgetStateProperty.resolveWith((states) =>
+              states.contains(WidgetState.disabled)
+                  ? scheme.surfaceContainerHighest
+                  : scheme.primary),
+          foregroundColor: WidgetStatePropertyAll(scheme.onPrimary),
+        ),
+      ),
+    );
+  }
+
   static const Color scaffoldLight = Color(0xFFF8FBF5);
   static const Color scaffoldDark = Color(0xFF121812);
 
@@ -9,12 +38,10 @@ class AppTheme {
     useMaterial3: true,
     brightness: Brightness.light,
     scaffoldBackgroundColor: scaffoldLight,
-
     colorScheme: ColorScheme.fromSeed(
       seedColor: Colors.green,
       brightness: Brightness.light,
     ),
-
     appBarTheme: const AppBarTheme(
       centerTitle: true,
       backgroundColor: Colors.transparent,
@@ -28,7 +55,6 @@ class AppTheme {
         systemNavigationBarIconBrightness: Brightness.dark,
       ),
     ),
-
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
         backgroundColor: Colors.green,
@@ -39,7 +65,6 @@ class AppTheme {
         ),
       ),
     ),
-
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: Colors.white,
@@ -54,12 +79,10 @@ class AppTheme {
     useMaterial3: true,
     brightness: Brightness.dark,
     scaffoldBackgroundColor: scaffoldDark,
-
     colorScheme: ColorScheme.fromSeed(
       seedColor: Colors.green,
       brightness: Brightness.dark,
     ),
-
     appBarTheme: const AppBarTheme(
       centerTitle: true,
       backgroundColor: Colors.transparent,
@@ -73,7 +96,6 @@ class AppTheme {
         systemNavigationBarIconBrightness: Brightness.light,
       ),
     ),
-
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
         backgroundColor: Colors.green.shade700,
@@ -84,7 +106,6 @@ class AppTheme {
         ),
       ),
     ),
-
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: const Color(0xFF1E261E),

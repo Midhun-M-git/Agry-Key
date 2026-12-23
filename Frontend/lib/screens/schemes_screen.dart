@@ -4,7 +4,8 @@ import '../core/app_state.dart';
 import '../l10n/app_localizations.dart';
 import '../models/scheme.dart';
 import '../services/schemes_service.dart';
-import '../widgets/error_widget.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../services/tts_service.dart';
 import '../widgets/loading_widget.dart';
 import '../widgets/scheme_card.dart';
 
@@ -55,13 +56,48 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _errorMessage = e.toString();
           _isLoading = false;
         });
       }
     }
+  }
+
+  Widget _schemeHelp(bool ml) {
+    final message = ml
+        ? 'ഇവിടെ പദ്ധതികൾ ഉറപ്പാക്കാൻ കഴിഞ്ഞില്ല. സർക്കാർ പദ്ധതികൾ അറിയാൻ താഴെയുള്ള കെട്ടിട ചിഹ്നം അമർത്തൂ. സഹായത്തിന് കൃഷിഭവനിൽ ചോദിക്കാം.'
+        : 'I could not confirm any schemes here. Tap the building to search the government portal, or ask your local agriculture office for help.';
+    return ListView(padding: const EdgeInsets.all(20), children: [
+      Text(message),
+      const SizedBox(height: 16),
+      FilledButton.icon(
+          icon: const Icon(Icons.volume_up),
+          label: Text(ml ? 'കേൾക്കാം' : 'Listen'),
+          onPressed: () =>
+              TTSService.speak(message, language: ml ? 'ml' : 'en')),
+      OutlinedButton.icon(
+          icon: const Icon(Icons.account_balance),
+          label: Text(ml ? 'സർക്കാർ പദ്ധതികൾ നോക്കാം' : 'Search myScheme'),
+          onPressed: () async {
+            try {
+              if (await launchUrl(Uri.https('www.myscheme.gov.in', '/'),
+                  mode: LaunchMode.externalApplication)) {
+                return;
+              }
+            } catch (_) {/* Offer the address when no browser is installed. */}
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                  content: SelectableText('https://www.myscheme.gov.in/')));
+            }
+          }),
+      if (_errorMessage != null)
+        TextButton.icon(
+            icon: const Icon(Icons.refresh),
+            label: Text(ml ? 'വീണ്ടും നോക്കാം' : 'Try again'),
+            onPressed: _loadSchemes),
+    ]);
   }
 
   void _showSchemeDetails(GovernmentScheme scheme) {
@@ -374,49 +410,23 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
                     message: l10n.isMalayalam
                         ? 'പദ്ധതികൾ ശേഖരിക്കുന്നു...'
                         : 'Fetching state and central schemes...')
-                : _errorMessage != null && _schemes.isEmpty
-                    ? AppErrorWidget(
-                        message: _errorMessage!,
-                        onRetry: _loadSchemes,
-                      )
-                    : _schemes.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(Icons.account_balance_outlined,
-                                      size: 64, color: Colors.grey.shade400),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    l10n.isMalayalam
-                                        ? 'നിലവിൽ പദ്ധതി വിവരങ്ങൾ ലഭ്യമല്ല.'
-                                        : 'No schemes available at this time.',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                        fontSize: 16,
-                                        color: Colors.grey.shade600),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        : RefreshIndicator(
-                            onRefresh: _loadSchemes,
-                            child: ListView.builder(
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              padding: const EdgeInsets.only(bottom: 24),
-                              itemCount: _schemes.length,
-                              itemBuilder: (context, index) {
-                                final scheme = _schemes[index];
-                                return SchemeCard(
-                                  scheme: scheme,
-                                  onTap: () => _showSchemeDetails(scheme),
-                                );
-                              },
-                            ),
-                          ),
+                : _schemes.isEmpty
+                    ? _schemeHelp(l10n.isMalayalam)
+                    : RefreshIndicator(
+                        onRefresh: _loadSchemes,
+                        child: ListView.builder(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.only(bottom: 24),
+                          itemCount: _schemes.length,
+                          itemBuilder: (context, index) {
+                            final scheme = _schemes[index];
+                            return SchemeCard(
+                              scheme: scheme,
+                              onTap: () => _showSchemeDetails(scheme),
+                            );
+                          },
+                        ),
+                      ),
           ),
         ],
       ),

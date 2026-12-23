@@ -1,3 +1,4 @@
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -27,6 +28,7 @@ void main() {
   );
 
   runApp(const ProviderScope(child: AgriKeyApp()));
+  ApiService.warmUp();
 }
 
 class AgriKeyApp extends ConsumerStatefulWidget {
@@ -44,7 +46,18 @@ class _AgriKeyAppState extends ConsumerState<AgriKeyApp> {
   void initState() {
     super.initState();
     _router = AppRouter.create();
+    _restoreTheme();
     ApiService.onSessionExpired = _onGlobalSessionExpired;
+  }
+
+  Future<void> _restoreTheme() async {
+    final prefs = await SharedPreferences.getInstance();
+    final name = prefs.getString(AppTheme.preferenceKey);
+    if (mounted &&
+        name != null &&
+        ref.read(userProvider).selectedTheme == 'Green Harvest') {
+      ref.read(userProvider.notifier).update(selectedTheme: name);
+    }
   }
 
   @override
@@ -60,7 +73,9 @@ class _AgriKeyAppState extends ConsumerState<AgriKeyApp> {
     if (!mounted || _handlingSessionExpiry) return;
     _handlingSessionExpiry = true;
     try {
-      ref.read(authProvider.notifier).setTokens(accessToken: '', refreshToken: '');
+      ref
+          .read(authProvider.notifier)
+          .setTokens(accessToken: '', refreshToken: '');
       ref.read(savedFarmProfileProvider.notifier).clear();
       final currentPath = _router.routerDelegate.currentConfiguration.uri.path;
       if (currentPath != '/login') {
@@ -76,8 +91,8 @@ class _AgriKeyAppState extends ConsumerState<AgriKeyApp> {
     final currentLocale = ref.watch(localeProvider);
     return MaterialApp.router(
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.lightTheme,
-      themeMode: ThemeMode.light,
+      theme: AppTheme.selected(
+          ref.watch(userProvider.select((user) => user.selectedTheme))),
       locale: currentLocale,
       supportedLocales: AppLocalizations.supportedLocales,
       localizationsDelegates: const [

@@ -1075,7 +1075,11 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             ],
             if (_autoRecommendResult != null) ...[
               CropOptions(
-                status: {...comparison, 'plot_id': farm.primaryPlot?.id},
+                status: {
+                  ...comparison,
+                  'plot_id': farm.primaryPlot?.id,
+                  'plot_state': farm.state,
+                },
                 current: current,
                 ml: Localizations.localeOf(context).languageCode == 'ml',
               ),

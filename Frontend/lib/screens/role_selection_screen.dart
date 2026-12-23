@@ -1,3 +1,4 @@
+import '../services/tts_service.dart';
 import 'package:flutter/material.dart';
 import '../utils/localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,16 +19,37 @@ class _RoleSelectionScreenState extends ConsumerState<RoleSelectionScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) _guideRole();
+    });
 
     if (AppState.selectedRole.isNotEmpty) {
       selectedRole = AppState.selectedRole;
     }
   }
 
+  void _guideRole([String? choice]) {
+    final lang = Localizations.localeOf(context).languageCode;
+    final message = switch (lang) {
+      'ml' => choice == null
+          ? 'കർഷകനാണെങ്കിൽ ആദ്യത്തെ കാർഡിൽ തൊടൂ. വാങ്ങാനാണെങ്കിൽ രണ്ടാമത്തേതിൽ തൊടൂ.'
+          : '${choice == "FARMER" ? "കർഷകൻ" : "വാങ്ങുന്നയാൾ"}. തുടരാൻ താഴെയുള്ള ബട്ടൺ അമർത്തൂ.',
+      'ta' => choice == null
+          ? 'விவசாயி என்றால் முதல் அட்டையைத் தொடுங்கள். வாங்க இரண்டாவது அட்டையைத் தொடுங்கள்.'
+          : 'தொடர கீழே உள்ள பொத்தானை அழுத்துங்கள்.',
+      _ => choice == null
+          ? 'To farm, tap the first card. To buy, tap the second card.'
+          : '${choice == "FARMER" ? "Farmer" : "Buyer"}. Tap the bottom button to continue.',
+    };
+    TTSService.stop();
+    TTSService.speak(message, language: lang);
+  }
+
   void selectRole(String role) {
     setState(() {
       selectedRole = role;
     });
+    _guideRole(role);
     ref.read(authProvider.notifier).setRole(role);
   }
 
@@ -40,6 +62,10 @@ class _RoleSelectionScreenState extends ConsumerState<RoleSelectionScreen> {
       appBar: AppBar(
         title: const Text("AgriKey"),
         centerTitle: true,
+        actions: [
+          IconButton(
+              onPressed: () => _guideRole(), icon: const Icon(Icons.volume_up))
+        ],
       ),
       body: SafeArea(
         child: ListView(
@@ -139,6 +165,7 @@ class _RoleSelectionScreenState extends ConsumerState<RoleSelectionScreen> {
                 : () {
                     ref.read(authProvider.notifier).setRole(selectedRole!);
 
+                    TTSService.stop();
                     Navigator.push(
                       context,
                       MaterialPageRoute(

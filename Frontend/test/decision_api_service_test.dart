@@ -27,7 +27,91 @@ void main() {
     TokenService.clientOverride = null;
   });
 
-  test('autoRecommendCrops serializes budget, risk, and farmer not-applicable costs', () async {
+  test(
+      'backup search accepts only named Indian settlements without credentials',
+      () async {
+    ApiService.clientOverride = MockClient((request) async {
+      if (request.url.path == '/api/v1/geo/search') {
+        return http.Response('{}', 503);
+      }
+      expect(request.url.host, 'geocoding-api.open-meteo.com');
+      expect(request.headers.containsKey('Authorization'), isFalse);
+      expect(request.url.queryParameters['countryCode'], 'IN');
+      final result = {
+        'name': 'Palakkad',
+        'country_code': 'IN',
+        'latitude': 10.77,
+        'longitude': 76.65,
+        'admin1': 'Kerala',
+        'admin2': 'Palakkad',
+        'feature_code': 'PPL'
+      };
+      return http.Response(
+          jsonEncode({
+            'results': [
+              result,
+              {...result, 'country_code': 'LK'},
+              {...result, 'latitude': -22},
+              {...result, 'admin2': null},
+              {...result, 'feature_code': 'ADM2'}
+            ]
+          }),
+          200);
+    });
+    final found = await ApiService.searchPlaces('Palakkad');
+    expect(found.single['district'], 'Palakkad');
+    expect(found.single['state'], 'Kerala');
+    await expectLater(ApiService.searchPlaces('Phone 9876543210'),
+        throwsA(isA<ApiException>()));
+  });
+
+  test('liveness wake-up never carries user credentials', () async {
+    var seen = false;
+    ApiService.clientOverride = MockClient((request) async {
+      seen = request.method == 'HEAD' &&
+          request.url.path.endsWith('/health/liveness') &&
+          !request.headers.containsKey('Authorization');
+      throw TimeoutException('offline');
+    });
+    await ApiService.warmUp();
+    expect(seen, isTrue);
+  });
+
+  test('temporary refresh failures preserve login and saved farm', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('farm_name', 'Test farm');
+    ApiService.clientOverride =
+        MockClient((_) async => http.Response('{}', 401));
+    var expired = false;
+    ApiService.onSessionExpired = () => expired = true;
+    for (final status in [503, 429, 200]) {
+      TokenService.clientOverride =
+          MockClient((_) async => http.Response('{}', status));
+      await expectLater(
+          service.getSavedFarmProfile(), throwsA(isA<ApiException>()));
+      expect(await TokenService.getRefreshToken(), 'initial-refresh-token');
+      expect(prefs.getString('farm_name'), 'Test farm');
+      expect(expired, isFalse);
+    }
+  });
+
+  test('gateway recovery retries a read once and never resends a write',
+      () async {
+    final uri = Uri.parse('https://example.test/farm');
+    for (final method in ['GET', 'POST', 'PUT', 'DELETE', 'PATCH']) {
+      var calls = 0;
+      ApiService.clientOverride = MockClient(
+          (_) async => http.Response('{}', ++calls == 1 ? 503 : 200));
+      final response =
+          await ApiService.requestWithAuth(method: method, uri: uri);
+      expect(calls, method == 'GET' ? 2 : 1);
+      expect(response.statusCode, method == 'GET' ? 200 : 503);
+    }
+  });
+
+  test(
+      'autoRecommendCrops serializes budget, risk, and farmer not-applicable costs',
+      () async {
     ApiService.clientOverride = MockClient((req) async {
       expect(req.method, 'POST');
       expect(req.url.path, '/api/v1/decision/auto-recommend');
@@ -105,7 +189,13 @@ void main() {
       FarmOnboardingRequestDto(
         state: 'Kerala',
         district: 'Palakkad',
-        plots: [Plot(plotName: 'P1', acreage: 2.0, soilType: 'ALLUVIAL', waterSource: 'Canal')],
+        plots: [
+          Plot(
+              plotName: 'P1',
+              acreage: 2.0,
+              soilType: 'ALLUVIAL',
+              waterSource: 'Canal')
+        ],
       ),
     );
     expect(res.farmerProfileId, 99);
@@ -149,7 +239,9 @@ void main() {
     expect(profile.farmerProfileId, 5);
   });
 
-  test('401 with failed refresh logs out, signals expiration, and throws ApiException', () async {
+  test(
+      '401 with failed refresh logs out, signals expiration, and throws ApiException',
+      () async {
     var expiredSignaled = false;
     ApiService.onSessionExpired = () => expiredSignaled = true;
     ApiService.clientOverride = MockClient((_) async {
@@ -164,14 +256,17 @@ void main() {
       throwsA(
         isA<ApiException>()
             .having((e) => e.statusCode, 'statusCode', 401)
-            .having((e) => e.isAuthenticationError, 'isAuthenticationError', true),
+            .having(
+                (e) => e.isAuthenticationError, 'isAuthenticationError', true),
       ),
     );
     expect(expiredSignaled, isTrue);
     expect(await TokenService.getAccessToken(), isNull);
   });
 
-  test('maps 403, 404, 409, and 422 Pydantic validation details into ApiException', () async {
+  test(
+      'maps 403, 404, 409, and 422 Pydantic validation details into ApiException',
+      () async {
     for (final code in [403, 404, 409]) {
       ApiService.clientOverride = MockClient(
         (_) async => http.Response(jsonEncode({'detail': 'Error $code'}), code),
@@ -204,12 +299,14 @@ void main() {
       throwsA(
         isA<ApiException>()
             .having((e) => e.statusCode, 'statusCode', 422)
-            .having((e) => e.validationErrors, 'validationErrors', contains('plots.0.acreage: Input should be greater than 0')),
+            .having((e) => e.validationErrors, 'validationErrors',
+                contains('plots.0.acreage: Input should be greater than 0')),
       ),
     );
   });
 
-  test('network timeout raises ApiException with isNetworkError=true', () async {
+  test('network timeout raises ApiException with isNetworkError=true',
+      () async {
     ApiService.clientOverride = MockClient((_) async {
       throw TimeoutException('Timed out');
     });
@@ -217,12 +314,15 @@ void main() {
     await expectLater(
       service.getSavedFarmProfile(),
       throwsA(
-        isA<ApiException>().having((e) => e.isNetworkError, 'isNetworkError', true),
+        isA<ApiException>()
+            .having((e) => e.isNetworkError, 'isNetworkError', true),
       ),
     );
   });
 
-  test('createDecisionPlan returns HTTP 200 INFEASIBLE domain status without throwing', () async {
+  test(
+      'createDecisionPlan returns HTTP 200 INFEASIBLE domain status without throwing',
+      () async {
     ApiService.clientOverride = MockClient((req) async {
       expect(req.method, 'POST');
       expect(req.url.path, '/api/v1/decision/plan');
@@ -263,7 +363,8 @@ void main() {
     });
 
     final resp = await service.createDecisionPlan(
-      const DecisionPlanRequest(state: 'Kerala', district: 'Palakkad', farmArea: 2.0),
+      const DecisionPlanRequest(
+          state: 'Kerala', district: 'Palakkad', farmArea: 2.0),
     );
     expect(resp.planStatus, 'INFEASIBLE');
     expect(resp.allocation.solverStatus, 'INFEASIBLE');

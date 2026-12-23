@@ -1,3 +1,4 @@
+import '../services/tts_service.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,33 @@ import '../services/farm_location.dart';
 import '../services/api_service.dart';
 import '../widgets/voice_text_field.dart';
 import '../widgets/market_trip_card.dart';
+
+String marketCropQuery(String words) {
+  final query = words.trim().replaceFirst(RegExp(r'[?.!]+$'), '').trim();
+  const names = {
+    'നെല്ല്': 'Paddy',
+    'നെല്ലിന്റെ': 'Paddy',
+    'നെല്ലിന്': 'Paddy',
+    'തക്കാളി': 'Tomato',
+    'തക്കാളിയുടെ': 'Tomato',
+    'തക്കാളിക്ക്': 'Tomato',
+    'വാഴപ്പഴം': 'Banana',
+    'തേങ്ങ': 'Coconut',
+    'തേങ്ങയുടെ': 'Coconut',
+    'ഇഞ്ചി': 'Ginger',
+    'കുരുമുളക്': 'Black Pepper',
+    'മഞ്ഞൾ': 'Turmeric',
+    'മരച്ചീനി': 'Tapioca',
+    'കപ്പ': 'Tapioca',
+    'വെണ്ടയ്ക്ക': 'Bhindi',
+  };
+  final crop = query
+      .replaceFirst(RegExp(r'^(ഇന്ന്|ഇന്നത്തെ) +'), '')
+      .replaceFirst(
+          RegExp(r' +(ഇന്ന് |ഇന്നത്തെ )?(വില|എന്ത് വില)( എത്ര| എത്രയാണ്)?$'),
+          '');
+  return names[crop] ?? query;
+}
 
 class MarketScreen extends ConsumerStatefulWidget {
   final bool embedded;
@@ -29,6 +57,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
 
   List<MarketPrice> prices = const [];
   bool isLoading = true;
+  int _visible = 20;
   String? errorMessage;
   Map? _regional;
   int _fuelRequest = 0;
@@ -84,6 +113,70 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
               '${p.observationDate == null ? "" : ", ${p.observationDate}"}'
       ].join('. ');
   String? _guestDistrict;
+  String? _preview;
+  static const _names = {
+    'Palakkad': 'പാലക്കാട്',
+    'Thrissur': 'തൃശ്ശൂർ',
+    'Ernakulam': 'എറണാകുളം',
+    'Malappuram': 'മലപ്പുറം',
+    'Kozhikode': 'കോഴിക്കോട്',
+    'Wayanad': 'വയനാട്',
+    'Kannur': 'കണ്ണൂർ',
+    'Kasaragod': 'കാസർഗോഡ്',
+    'Idukki': 'ഇടുക്കി',
+    'Kottayam': 'കോട്ടയം',
+    'Alappuzha': 'ആലപ്പുഴ',
+    'Pathanamthitta': 'പത്തനംതിട്ട',
+    'Kollam': 'കൊല്ലം',
+    'Thiruvananthapuram': 'തിരുവനന്തപുരം',
+  };
+  void _say(String text) {
+    if (!mounted ||
+        widget.embedded ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    TTSService.stop();
+    TTSService.speak(text, language: context.l10n.isMalayalam ? 'ml' : 'en');
+  }
+
+  void _listen() {
+    final ml = context.l10n.isMalayalam;
+    if (_district.isEmpty) {
+      _say(ml
+          ? 'ജില്ലയുടെ പേര് കേൾക്കാൻ വലത്തെ അമ്പ് അമർത്തൂ. നിങ്ങളുടെ ജില്ല കേൾക്കുമ്പോൾ നടുവിലെ ശരി അടയാളം അമർത്തൂ.'
+          : 'Tap the right arrow to hear each district. When you hear yours, tap the check mark in the middle.');
+    } else {
+      _say(
+          '${ml ? _names[_district] ?? _district : _district}. ${prices.isEmpty ? (errorMessage ?? summary) : summary}');
+    }
+  }
+
+  void _browse(int step) {
+    final districts = keralaDistricts.toList();
+    final current = _preview ?? _guestDistrict;
+    final index = current == null
+        ? (step > 0 ? 0 : districts.length - 1)
+        : (districts.indexOf(current) + step) % districts.length;
+    final district = districts[index];
+    setState(() => _preview = district);
+    _say(context.l10n.isMalayalam ? _names[district]! : district);
+  }
+
+  Future<void> _chooseDistrict(String district) async {
+    _preview = null;
+    _guestDistrict = district;
+    final request = _request + 1;
+    await _searchCrop(searchController.text);
+    if (mounted &&
+        request == _request &&
+        _district == district &&
+        _preview == null) {
+      _listen();
+    }
+  }
+
   int _request = 0;
   String get _district => AppState.activeFarm.district.trim().isEmpty
       ? _guestDistrict ?? ''
@@ -126,6 +219,13 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
   @override
   void initState() {
     super.initState();
+    if (!widget.embedded && _district.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _district.isEmpty && _preview == null) {
+          _listen();
+        }
+      });
+    }
     _loadedFarm = _farm;
     _lifecycle = AppLifecycleListener(onResume: _resume);
     _scheduleRollover();
@@ -139,6 +239,14 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
     _rollover?.cancel();
     searchController.dispose();
     super.dispose();
+  }
+
+  static int _comparePrices(MarketPrice a, MarketPrice b) {
+    final byDate = (b.observationDate ?? '').compareTo(a.observationDate ?? '');
+    if (byDate != 0) return byDate;
+    final byCrop = a.description(ml: false).compareTo(b.description(ml: false));
+    if (byCrop != 0) return byCrop;
+    return (a.mandi ?? '').compareTo(b.mandi ?? '');
   }
 
   Future<void> _loadPrices({String? crop}) async {
@@ -156,16 +264,27 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
 
     try {
       final district = _district;
-      final result = district.trim().isEmpty
+      final state = AppState.activeFarm.district.trim().isEmpty
+          ? 'Kerala'
+          : AppState.activeFarm.state;
+      _visible = 20;
+      if (district.isNotEmpty) {
+        final saved =
+            await DistrictPriceCache.read(state, district, activeCrop);
+        if (!mounted || request != _request || farm != _farm) return;
+        if (saved.isNotEmpty) {
+          setState(() => prices = saved..sort(_comparePrices));
+        }
+      }
+      var result = district.trim().isEmpty
           ? const <MarketPrice>[]
           : await marketService.fetchMandiPrices(
               district,
               crop ?? activeCrop,
-              state: AppState.activeFarm.district.trim().isEmpty
-                  ? 'Kerala'
-                  : AppState.activeFarm.state,
+              state: state,
             );
       if (!mounted || request != _request || farm != _farm) return;
+      result = result.toList()..sort(_comparePrices);
       setState(() {
         prices = result;
         isLoading = false;
@@ -181,7 +300,16 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
     }
   }
 
-  Future<void> _searchCrop(String query) => _loadPrices(crop: query.trim());
+  Future<void> _searchCrop(String query) =>
+      _loadPrices(crop: marketCropQuery(query));
+
+  Future<void> _spokenSearch(String query) async {
+    final request = _request + 1;
+    await _searchCrop(query);
+    if (mounted && request == _request && _preview == null) {
+      _listen();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -228,6 +356,10 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       appBar: widget.embedded
           ? null
           : AppBar(
+              actions: [
+                IconButton(
+                    onPressed: _listen, icon: const Icon(Icons.volume_up))
+              ],
               backgroundColor: Colors.green,
               foregroundColor: Colors.white,
               title: Text(
@@ -303,25 +435,48 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                   ml: ml),
             const SizedBox(height: 18),
             if (AppState.activeFarm.district.trim().isEmpty)
-              DropdownButtonFormField<String>(
-                isExpanded: true,
-                initialValue: _guestDistrict,
-                decoration: InputDecoration(
-                  labelText: ml ? 'കേരളത്തിലെ ജില്ല' : 'Kerala district',
-                  border: const OutlineInputBorder(),
-                ),
-                items: [
-                  for (final district in keralaDistricts.toList()..sort())
-                    DropdownMenuItem(
-                        value: district,
-                        child: Text(district, overflow: TextOverflow.ellipsis)),
-                ],
-                onChanged: (district) {
-                  if (district == null) return;
-                  _guestDistrict = district;
-                  _searchCrop(searchController.text);
-                },
-              )
+              Column(children: [
+                if (!widget.embedded)
+                  Row(children: [
+                    IconButton(
+                        icon: const Icon(Icons.arrow_back_ios_new),
+                        onPressed: () => _browse(-1)),
+                    Expanded(
+                        child: FilledButton.icon(
+                      onPressed: _preview == null
+                          ? null
+                          : () => _chooseDistrict(_preview!),
+                      icon: const Icon(Icons.check),
+                      label: Text(_preview == null
+                          ? (ml ? 'ജില്ല' : 'District')
+                          : (ml ? _names[_preview]! : _preview!)),
+                    )),
+                    IconButton(
+                        icon: const Icon(Icons.arrow_forward_ios),
+                        onPressed: () => _browse(1)),
+                  ]),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  key: ValueKey(_guestDistrict),
+                  isExpanded: true,
+                  initialValue: _guestDistrict,
+                  decoration: InputDecoration(
+                    labelText: ml ? 'കേരളത്തിലെ ജില്ല' : 'Kerala district',
+                    border: const OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final district in keralaDistricts.toList()..sort())
+                      DropdownMenuItem(
+                          value: district,
+                          child:
+                              Text(district, overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: (district) {
+                    if (district == null) return;
+                    _chooseDistrict(district);
+                  },
+                )
+              ])
             else
               Text('${l10n.marketTitle} · $location',
                   style: const TextStyle(
@@ -336,16 +491,31 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                 controller: searchController,
                 hintText: l10n.marketSearchHint,
                 onSubmitted: _searchCrop,
+                onVoiceSubmitted: _spokenSearch,
               ),
               const SizedBox(height: 20),
-              if (isLoading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 48),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              else if (errorMessage != null)
+              if (isLoading) ...[
+                const LinearProgressIndicator(),
+                const SizedBox(height: 12),
+                Text(ml
+                    ? 'വിലകൾ പരിശോധിക്കുന്നു. കുറച്ചു സമയം എടുത്തേക്കാം.'
+                    : 'Checking market prices. This may take a minute.'),
+              ],
+              if (prices.isNotEmpty && (isLoading || errorMessage != null))
+                ListTile(
+                  leading: const Icon(Icons.history),
+                  title: Text(ml
+                      ? 'സൂക്ഷിച്ച പഴയ വിലകൾ. വിൽക്കുന്നതിന് മുമ്പ് വില ഉറപ്പാക്കൂ.'
+                      : 'Saved prices. Confirm with the buyer before selling.'),
+                  trailing: isLoading
+                      ? null
+                      : IconButton(
+                          onPressed: _loadPrices,
+                          icon: const Icon(Icons.refresh)),
+                ),
+              if (prices.isEmpty && errorMessage != null)
                 _ErrorState(message: errorMessage!, onRetry: _loadPrices)
-              else if (prices.isEmpty)
+              else if (prices.isEmpty && !isLoading)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 48),
                   child: Center(
@@ -357,7 +527,12 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                   ),
                 )
               else
-                ...prices.map((p) => _marketCard(p, l10n)),
+                ...prices.take(_visible).map((p) => _marketCard(p, l10n)),
+              if (prices.length > _visible)
+                OutlinedButton.icon(
+                    onPressed: () => setState(() => _visible += 20),
+                    icon: const Icon(Icons.expand_more),
+                    label: Text(ml ? 'കൂടുതൽ വിലകൾ' : 'More prices')),
             ],
           ],
         ),

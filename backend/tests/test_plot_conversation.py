@@ -108,3 +108,25 @@ def test_voice_style_preserves_recent_context(monkeypatch, style, phrase):
         + [{"role": "user", "text": "my last question"}],
     )
     assert asyncio.run(advisory.chat_with_ai(request)).farm_intent == "transport"
+
+
+def test_voice_turns_keep_context_and_allow_a_new_subject(monkeypatch):
+    captured = []
+
+    def respond(prompt, system_message):
+        captured.append((json.loads(prompt), system_message))
+        return None
+
+    monkeypatch.setattr(advisory.llm_client, "generate_response", respond)
+    req = advisory.ChatRequest(voice_mode=True, language="ml", question="പലയിടത്തും",
+        history=[{"role": "user", "text": "ഇല മഞ്ഞയായി"},
+                 {"role": "assistant", "text": "ഒരു ചെടിയിലാണോ അതോ പലയിടത്തും ഉണ്ടോ?"}])
+    result = asyncio.run(advisory.chat_with_ai(req))
+    assert "older" not in result.answer
+    assert "പുതിയ ഇല" in result.answer
+    assert "live spoken conversation" in captured[0][1]
+    assert captured[0][0]["history"][1]["role"] == "assistant"
+    req.question = "നന്ദി"
+    assert "സന്തോഷം" in advisory._conversation_fallback(req)
+    req.question = "പേടിയുണ്ട്"
+    assert "ബുദ്ധിമുട്ടിക്കുന്നത്" in advisory._conversation_fallback(req)

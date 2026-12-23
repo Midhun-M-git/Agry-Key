@@ -32,6 +32,22 @@ A zero means no qualifying quote yet. Check the observation dates, reporting hou
 - NO_MATCH means check district spelling, commodity mappings, source coverage and rejected records. Never silently borrow from another district.
 - Inspect financial gate results separately. A recent price cannot validate yield, costs or a harvest forecast. Do not optimize for the number of positive recommendations.
 
+## Kerala coverage check on 22 December 2026
+
+The [Kerala DES EARAS export](https://www.ecostat.kerala.gov.in/dataset/28) dated 18 August 2025 supplied 12,388 reconciled annual records across 20 crops and 14 districts in a disposable SQLite run. The district history query returned 276 district and crop pairs. The latest year varies by crop. Keep plantain separate from banana and exclude counts of nuts from tonne-based comparisons. Run `python -m scripts.import_earas` from backend to preview the current edition. The existing scheduled production job imports eligible records when EARAS is enabled and no local production CSV takes priority.
+
+The [Kerala DES Cost A export](https://www.ecostat.kerala.gov.in/dataset/66) supplies the 2022–23 state reference in `backend/app/data/kerala_historical_cost_a.json`. The snapshot contains all 18 crop names for that year, with seasonal rows kept separate. The file records the original CSV hash. When updating, review the year, units, crop names and seasons together with the spoken wording and tests. The app rounds the per-hectare amount converted to one acre to the nearest hundred rupees. For several seasons the speaker gives the low and high amounts. Keep this optional history separate from plot budgets and current cost inputs.
+
+The [scheduled run](https://github.com/Midhun-M-git/Agry-Key/actions/runs/50912033878) skipped historical market and cultivation cost CSV imports. Its district soil cache missed Thrissur and Ernakulam. Check exact plot coordinates independently. A missing district sample says nothing about every farm in the district.
+
+## Give the farmer a useful first choice
+
+When a verified financial comparison is unavailable, the dashboard can still put a seasonal option first. It uses the Kerala catalog for paddy, banana, groundnut, tapioca and ginger. Exclude the planted crop, blocked locations, unsuitable planting months, failed crop checks, budget conflicts and known irrigation mismatches. Check plot area and available soil and temperature limits. A missing pH calls for a soil check before planting. It never counts as a positive soil match.
+
+Among remaining options, prefer a documented soil texture match, then an optimal pH match, then seven forecast days within the crop temperature range. Use a shorter typical time to harvest to break remaining ties. This is a field suitability screen. It cannot establish which crop will earn the most. Keep the water and drainage conditions audible in the first answer. The grower can ask for the next crop without typing.
+
+Saved suggestions require an unexpired plot snapshot under 24 hours old, a matching check date, a matching planting month or the explicit year-round banana window and a recent temperature reading. Never borrow another field's measurements. Verify the Flutter profile subset against the backend catalog whenever regional limits or typical durations change.
+
 ## When soil data is missing
 
 For a saved plot, the dashboard checks available soil data automatically. If information is missing, the voice companion explains the gap. Tap the speaker to hear it again. Tap the microphone and say “check my soil” or “മണ്ണ് പരിശോധിക്കൂ”, or tap the circular arrow to check again. Farmers can continue listening to seasonal crop ideas without entering measurements.
