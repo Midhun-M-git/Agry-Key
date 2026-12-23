@@ -67,23 +67,151 @@ async def _soil(lat, lon):
     return {k: parsed.get(k) for k in ("ph_level", "clay_percent", "organic_carbon_percent", "soil_texture")}
 
 
-async def _weather(lat, lon):
-    raw = await _json(settings.OPEN_METEO_FORECAST_URL, {
-        "latitude": lat, "longitude": lon, "timezone": "Asia/Kolkata", "forecast_days": 7,
-        "current": "temperature_2m,soil_moisture_0_to_1cm", "daily": "et0_fao_evapotranspiration,temperature_2m_min,temperature_2m_max",
-    })
-    current = raw["current"]
-    if raw["daily"]["time"][0] != today_ist().isoformat() or current["time"][:10] != today_ist().isoformat():
+def hargreaves_samani_et0_mm_day(
+    *,
+    latitude_deg: float,
+    day_of_year: int,
+    t_min_c: float,
+    t_max_c: float,
+) -> float | None:
+    """Compute FAO-56 Eq. 52 Hargreaves-Samani reference ET0 (mm/day).
+
+    Authoritative fallback when solar radiation, humidity, or wind speed are
+    unavailable (Allen et al., 1998, FAO Irrigation and Drainage Paper No. 56,
+    Equations 21-25 and Equation 52). Returns None on invalid inputs.
+    """
+    if not (
+        _valid(latitude_deg, -90, 90)
+        and isinstance(day_of_year, int)
+        and 1 <= day_of_year <= 366
+        and _valid(t_min_c, -50, 60)
+        and _valid(t_max_c, t_min_c, 60)
+    ):
         return None
-    daily = raw["daily"]
-    temperatures = {
-        stamp: [low, high]
-        for stamp, low, high in zip(daily["time"], daily.get("temperature_2m_min") or [],
-                                    daily.get("temperature_2m_max") or [])
-        if _valid(low, -50, 60) and _valid(high, low, 60)
+    phi = math.radians(latitude_deg)
+    dr = 1.0 + 0.033 * math.cos(2.0 * math.pi * day_of_year / 365.0)
+    delta = 0.409 * math.sin(2.0 * math.pi * day_of_year / 365.0 - 1.39)
+    tan_prod = -math.tan(phi) * math.tan(delta)
+    # Clamp strictly to [-1, 1] for polar edge cases.
+    ws = math.acos(max(-1.0, min(1.0, tan_prod)))
+    g_sc = 0.0820  # MJ m-2 min-1 (FAO-56 solar constant)
+    ra_mj = (24.0 * 60.0 / math.pi) * g_sc * dr * (
+        ws * math.sin(phi) * math.sin(delta)
+        + math.cos(phi) * math.cos(delta) * math.sin(ws)
+    )
+    ra_mm = ra_mj / 2.45  # Convert MJ m-2 day-1 to equivalent evaporation mm/day
+    t_mean = 0.5 * (t_min_c + t_max_c)
+    et0 = 0.0023 * (t_mean + 17.8) * math.sqrt(max(0.0, t_max_c - t_min_c)) * ra_mm
+    if not _valid(et0, 0, 50):
+        return None
+    return round(et0, 2)
+
+
+async def _nasa_power_weather_fallback(lat: float, lon: float) -> dict | None:
+    """Fallback to NASA POWER AG monthly climatology (T2M, T2M_MIN, T2M_MAX, GWETTOP)
+    plus FAO-56 Eq. 52 ET0 when Open-Meteo is unavailable or missing topsoil moisture.
+    Explicitly marked `is_climatology_fallback=True` so callers never present it as live.
+    """
+    day = today_ist()
+    month_keys = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                  "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+    m_key = month_keys[day.month - 1]
+    raw = await _json(
+        "https://power.larc.nasa.gov/api/temporal/climatology/point",
+        {
+            "latitude": lat,
+            "longitude": lon,
+            "parameters": "T2M,T2M_MIN,T2M_MAX,GWETTOP",
+            "community": "AG",
+            "format": "JSON",
+        },
+    )
+    params = raw["properties"]["parameter"]
+    t_mean = params.get("T2M", {}).get(m_key)
+    t_min = params.get("T2M_MIN", {}).get(m_key)
+    t_max = params.get("T2M_MAX", {}).get(m_key)
+    moisture = params.get("GWETTOP", {}).get(m_key)
+    if not _valid(t_mean, -50, 60) or not _valid(moisture, 0, 1):
+        return None
+    et0 = None
+    if _valid(t_min, -50, 60) and _valid(t_max, t_min, 60):
+        et0 = hargreaves_samani_et0_mm_day(
+            latitude_deg=lat,
+            day_of_year=day.timetuple().tm_yday,
+            t_min_c=float(t_min),
+            t_max_c=float(t_max),
+        )
+    return {
+        "daily_temperature_c": (
+            {day.isoformat(): [float(t_min), float(t_max)]}
+            if _valid(t_min, -50, 60) and _valid(t_max, t_min, 60)
+            else {}
+        ),
+        "temperature_c": float(t_mean),
+        "topsoil_m3_m3": float(moisture),
+        "et0_mm": et0,
+        "et0_method": "FAO56_HARGREAVES_SAMANI" if et0 is not None else None,
+        "source": "NASA_POWER_CLIMATOLOGY",
+        "is_climatology_fallback": True,
+        "time": day.isoformat(),
     }
-    return dict(daily_temperature_c=temperatures, temperature_c=current.get("temperature_2m"), topsoil_m3_m3=current.get("soil_moisture_0_to_1cm"),
-                et0_mm=raw["daily"]["et0_fao_evapotranspiration"][0], time=current["time"])
+
+
+async def _weather(lat, lon):
+    day = today_ist()
+    try:
+        raw = await _json(settings.OPEN_METEO_FORECAST_URL, {
+            "latitude": lat, "longitude": lon, "timezone": "Asia/Kolkata", "forecast_days": 7,
+            "current": "temperature_2m,soil_moisture_0_to_1cm",
+            "daily": "et0_fao_evapotranspiration,temperature_2m_min,temperature_2m_max",
+        })
+        current = raw["current"]
+        daily = raw["daily"]
+        if daily["time"][0] == day.isoformat() and current["time"][:10] == day.isoformat():
+            temperatures = {
+                stamp: [low, high]
+                for stamp, low, high in zip(daily["time"], daily.get("temperature_2m_min") or [],
+                                            daily.get("temperature_2m_max") or [])
+                if _valid(low, -50, 60) and _valid(high, low, 60)
+            }
+            et0 = (daily.get("et0_fao_evapotranspiration") or [None])[0]
+            et0_method = "OPEN_METEO_FAO56_PM"
+            if not _valid(et0, 0, 50) and day.isoformat() in temperatures:
+                low, high = temperatures[day.isoformat()]
+                et0 = hargreaves_samani_et0_mm_day(
+                    latitude_deg=lat,
+                    day_of_year=day.timetuple().tm_yday,
+                    t_min_c=float(low),
+                    t_max_c=float(high),
+                )
+                et0_method = "FAO56_HARGREAVES_SAMANI" if et0 is not None else None
+
+            moisture = current.get("soil_moisture_0_to_1cm")
+            moisture_source = "OPEN_METEO"
+            if not _valid(moisture, 0, 1):
+                try:
+                    fb = await _nasa_power_weather_fallback(lat, lon)
+                    if fb and _valid(fb.get("topsoil_m3_m3"), 0, 1):
+                        moisture = fb["topsoil_m3_m3"]
+                        moisture_source = "NASA_POWER_GWETTOP"
+                except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                    pass
+
+            return dict(
+                daily_temperature_c=temperatures,
+                temperature_c=current.get("temperature_2m"),
+                topsoil_m3_m3=moisture,
+                et0_mm=et0,
+                et0_method=et0_method,
+                moisture_source=moisture_source,
+                source="OPEN_METEO",
+                is_climatology_fallback=False,
+                time=current["time"],
+            )
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+        pass
+
+    return await _nasa_power_weather_fallback(lat, lon)
 
 
 async def _rain(lat, lon):
