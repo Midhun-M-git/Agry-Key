@@ -15,6 +15,7 @@ import '../services/decision_service.dart';
 import '../services/token_service.dart';
 import '../services/tts_service.dart';
 import '../widgets/decision_results_section.dart';
+import '../widgets/error_widget.dart';
 import '../widgets/loading_widget.dart';
 import '../widgets/voice_companion_bar.dart';
 
@@ -209,27 +210,16 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       }
       setState(() {
         _isLoadingFarm = false;
-        _farmLoadError = _farmUnavailable;
+        _farmLoadError = e.message;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _isLoadingFarm = false;
-        _farmLoadError = _farmUnavailable;
+        _farmLoadError = 'Unable to load farm profile: $e';
       });
     }
-    if (mounted && _farmLoadError != null && !TTSService.isMuted &&
-        ModalRoute.of(context)?.isCurrent == true) {
-      _readFarmError();
-    }
   }
-
-  String get _farmUnavailable => context.l10n.isMalayalam
-      ? 'കൃഷിയിടത്തിന്റെ വിവരം കിട്ടിയില്ല. ഇപ്പോൾ വിള നിർദേശിക്കാനാകില്ല. വീണ്ടും ശ്രമിക്കാൻ വട്ടത്തിലുള്ള അമ്പ് തൊടൂ. പഴയ വിവരങ്ങൾ നോക്കാൻ വീടിന്റെ ചിത്രം തൊടൂ.'
-      : 'I couldn’t load your farm to compare crops. Tap the round arrow to retry or the house to check saved information.';
-
-  void _readFarmError() => TTSService.speak(_farmUnavailable,
-      language: context.l10n.isMalayalam ? 'ml' : 'en');
 
   Future<void> _handleSessionExpired() async {
     await TokenService.logout();
@@ -591,10 +581,8 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
             ? null
             : plot?.currentCrop ?? (AppState.mainCrop.isNotEmpty ? AppState.mainCrop : null),
         season: _selectedSeason,
-        farmArea: plot == null
-            ? _parseOptionalDouble(_farmAreaController, 'Farm area')
-            : plot.planningAcres,
-        areaUnit: plot == null ? _areaUnit : 'acres',
+        farmArea: _parseOptionalDouble(_farmAreaController, 'Farm area'),
+        areaUnit: _areaUnit,
         irrigationAvailable: _irrigationAvailable,
         budgetInr: autoBudget,
         riskPreference: _autoRiskPreference,
@@ -616,15 +604,9 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       setState(() {
         _isAutoRecommending = false;
         _autoRecommendError = Localizations.localeOf(context).languageCode == 'ml'
-            ? 'വിളകൾ താരതമ്യം ചെയ്യാനായില്ല. വീണ്ടും ശ്രമിക്കുക. വിത്ത് വാങ്ങും മുമ്പ് ഈ സ്ഥലത്തെ വെള്ളവും മണ്ണും കൃഷി ഓഫീസറുമായി പരിശോധിക്കുക.'
-            : 'Could not compare crops. Try again. Before buying seed, check this plot’s soil and water with a local agriculture officer.';
+            ? 'വിള നിർദേശം ലഭ്യമല്ല. ഇന്റർനെറ്റ് പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക.'
+            : 'Crop advice unavailable. Check your connection and retry.';
       });
-    } finally {
-      if (mounted && _autoRecommendError != null &&
-          ModalRoute.of(context)?.isCurrent == true && !TTSService.isMuted) {
-        TTSService.speak(_autoRecommendError!,
-            language: context.l10n.isMalayalam ? 'ml' : 'en');
-      }
     }
   }
 
@@ -670,22 +652,10 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
       body: _isLoadingFarm
           ? LoadingWidget(message: l10n.plannerLoadingMessage)
           : _farmLoadError != null
-              ? Center(child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(children: [
-                    IconButton(iconSize: 42, onPressed: _readFarmError,
-                        tooltip: l10n.isMalayalam ? 'കേൾക്കാം' : 'Listen',
-                        icon: const Icon(Icons.volume_up)),
-                    Text(_farmUnavailable, textAlign: TextAlign.center),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(onPressed: _loadSavedFarmProfile,
-                        icon: const Icon(Icons.refresh),
-                        label: Text(l10n.isMalayalam ? 'വീണ്ടും ശ്രമിക്കുക' : 'Try again')),
-                    TextButton.icon(onPressed: () => context.go('/dashboard'),
-                        icon: const Icon(Icons.home),
-                        label: Text(l10n.isMalayalam ? 'ഹോം' : 'Home')),
-                  ]),
-                ))
+              ? AppErrorWidget(
+                  message: _farmLoadError!,
+                  onRetry: _loadSavedFarmProfile,
+                )
               : _noSavedProfile
                   ? _buildOnboardingPrompt()
                   : SingleChildScrollView(
@@ -846,8 +816,6 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
   }
 
   Widget _buildAutoLocationCard(SavedFarmProfile farm) {
-    final ml = context.l10n.isMalayalam;
-    final plot = farm.primaryPlot;
     final locText = [farm.district, farm.state].whereType<String>().join(', ');
     final current = _autoRecommendResult?['original_crop_id']?.toString() ??
         (farm.primaryPlot?.cropSowed == false ? null : farm.primaryPlot?.currentCrop);
@@ -915,11 +883,9 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        plot == null
-                            ? (ml ? 'വിളകൾ താരതമ്യം ചെയ്യാം' : 'Compare crops')
-                            : (ml ? '${plot.plotName} എന്ന സ്ഥലത്തിന് മാത്രം' : 'For ${plot.plotName} only'),
-                        style: const TextStyle(
+                      const Text(
+                        'Automatic Location Profit Advisor',
+                        style: TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w800,
                           color: Color(0xFF12251D),
@@ -995,9 +961,7 @@ class _CropAdvisoryScreenState extends ConsumerState<CropAdvisoryScreen> {
                       )
                     : const Icon(Icons.auto_graph_rounded, size: 19),
                 label: Text(
-                  _isAutoRecommending
-                      ? (ml ? 'വിളകൾ പരിശോധിക്കുന്നു…' : 'Checking crops…')
-                      : (ml ? 'ഏത് വിളയാണ് യോജിക്കുക?' : 'Compare crops for this land'),
+                  _isAutoRecommending ? 'Analyzing Location & Profits...' : 'Recommend crops for this farm',
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),

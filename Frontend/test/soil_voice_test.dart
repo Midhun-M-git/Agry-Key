@@ -1,4 +1,4 @@
-import 'package:agrikey/services/tts_service.dart';
+﻿import 'package:agrikey/services/tts_service.dart';
 import 'package:agrikey/utils/soil_voice.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,6 +44,7 @@ void main() {
     final calls = <MethodCall>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
+      if (call.method == 'isLanguageAvailable') return true;
       return 1;
     });
     final muted = TTSService.isMuted;
@@ -60,3 +61,4 @@ void main() {
     expect(calls.where((call) => call.method == 'speak'), hasLength(1));
   });
 }
+
