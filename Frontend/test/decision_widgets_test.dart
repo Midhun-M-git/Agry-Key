@@ -240,6 +240,22 @@ void main() {
     }
     expect(find.textContaining('Prediction interval', findRichText: true), findsNothing);
   });
+  testWidgets('shared field gaps appear once and explain the next step', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DecisionEvidence(
+      status: {
+        'agronomic_missing_evidence': ['soil_ph', 'et0'],
+        'crop_financial_gate_results': [
+          {'crop_name': 'Paddy', 'status': 'NOT_EVALUATED', 'blocking_evidence': ['soil_ph', 'et0']},
+          {'crop_name': 'Banana', 'status': 'NOT_EVALUATED', 'blocking_evidence': ['soil_ph', 'et0']},
+        ],
+        'telemetry': {'open_meteo': {'is_climatology_fallback': true}},
+      },
+    ))));
+    for (final phrase in ['Check soil pH', 'Estimated water loss', 'check my soil', 'long-term averages']) {
+      expect(find.textContaining(phrase, findRichText: true), findsOneWidget);
+    }
+  });
+
   testWidgets('per-crop financial gates explain withheld profit scenarios', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DecisionEvidence(
       status: {

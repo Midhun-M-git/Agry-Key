@@ -33,6 +33,11 @@ void main() {
         DistrictPriceCache.read('Kerala', district, crop);
     final price = (await read('Palakkad', 'banana')).single;
     expect(price.isLive, isFalse);
+    final spoken = price.spokenPrice(ml: false);
+    expect(spoken, contains('Reference price'));
+    expect(spoken, contains(day(0)));
+    expect(spoken, contains('25 rupees per kilogram'));
+    expect(spoken, contains('before selling'));
     expect(price.price, 2500);
     expect(price.observationDate, day(0));
     expect(await read('Thrissur', ''), isEmpty);

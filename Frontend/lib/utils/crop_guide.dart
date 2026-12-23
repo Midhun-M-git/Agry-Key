@@ -127,6 +127,11 @@ class CropGuide {
       return current.brief?.why ?? summary;
     }
     if (opens(q)) return '$summary $help';
+    // Improving the farm is a request for advice, not a crop estimate.
+    if (RegExp(r'ലാഭം|profit|labham').hasMatch(q) &&
+        RegExp(r'എങ്ങനെ|വഴി|improve|increase|vazhi').hasMatch(q)) {
+      return null;
+    }
     // A new subject must reach chat, even if this crop lacks a price.
     if (current.brief == null &&
         RegExp(r'profit|earnings|income|how much|ലാഭം|വരുമാനം|കിട്ടും')

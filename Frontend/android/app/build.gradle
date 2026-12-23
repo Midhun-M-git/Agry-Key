@@ -55,6 +55,12 @@ android {
     }
 
     buildTypes {
+        profile {
+            if (System.getenv("AGRY_EDGE_SMOKE") == "1") applicationIdSuffix ".edgesmoke"
+        }
+        debug {
+            if (System.getenv("AGRY_EDGE_SMOKE") == "1") applicationIdSuffix ".edgesmoke"
+        }
         release {
             signingConfig signingConfigs.release
         }

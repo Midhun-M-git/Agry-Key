@@ -83,12 +83,10 @@ def test_forecast_missing_crop_and_unavailable_data_quality():
         assert res["data_quality"] == "unavailable"
         assert res["requested_horizon"] == 1
 
-        with patch(
-            "app.services.voice_intelligence_service.financial_crop_optimizer.optimize",
-            return_value={"status": "unavailable", "strategies": {}},
-        ):
-            opt = _fetch_optimizer_facts(db, "Kerala", "Palakkad", None, None)
+        opt = _fetch_optimizer_facts(db, "Kerala", "Palakkad", None, None)
         assert opt["data_quality"] == "unavailable"
+        assert opt["note"] == "farmer_specific_inputs_required"
+        assert "soil_and_water" in opt["missing_inputs"]
     finally:
         db.close()
 

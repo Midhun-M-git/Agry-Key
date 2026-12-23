@@ -402,7 +402,7 @@ async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
     if request.farm_conversation:
         system_message += (
             " This is a spoken crop-planning conversation. Understand indirect requests, idioms, "
-            "Malayalam, English and mixed Manglish from the recent turns. Never claim to know emotions. "
+            "The requested Indian language, English and ordinary regional code-switching from recent turns. Never claim to know emotions. "
             "For a money concern return ONLY the matching case-sensitive label: cash (can I afford it), "
             "transport (getting produce to market or extra charges), downside (fear of lower prices), "
             "livelihood (money left for home), recovery (break-even), switchCrop (other options), "
@@ -425,7 +425,7 @@ async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
     )
     if request.voice_mode:
         system_message += (
-            " This is a live spoken conversation. Accept incomplete phrases and mixed Malayalam and English. "
+            " This is a live spoken conversation. Accept incomplete phrases, regional dialects, and mixed Indian-language speech and English. "
             "Resolve short replies against the last question. Honor corrections and topic changes immediately. "
             "Avoid repeating greetings, instructions or facts the farmer has already given. "
             "For an expressed worry, acknowledge the specific concern briefly before offering help. "

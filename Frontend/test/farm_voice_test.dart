@@ -65,6 +65,7 @@ void main() {
       return true;
     });
     messenger.setMockMethodCallHandler(tts, (call) async {
+      if (call.method == 'isLanguageAvailable') return true;
       if (call.method == 'speak') spoken.add(call.arguments.toString());
       return 1;
     });
@@ -136,6 +137,32 @@ void main() {
     expect(calls.last['history'].last['text'], 'One plant or several?');
     expect(spoken.last, contains('Which leaves'));
     expect(listens, 6);
+    const question =
+        'ente krishi enghne pokunnu enik labham indakan vazhi entha';
+    await say(question, type: 0);
+    await say('');
+    expect(calls.length, 3);
+    expect(calls.last['question'], question);
+    const ml = 'എന്റെ കൃഷി എങ്ങനെ പോകുന്നു എനിക്ക് ലാഭം ഉണ്ടാക്കാൻ വഴി എന്താ';
+    await say(ml, type: 0);
+    await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec()
+            .encodeMethodCall(const MethodCall('notifyStatus', 'notListening')),
+        (_) {});
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(calls.length, 4);
+    expect(calls.last['question'], ml);
+    await say('വില താരതമ്യം ചെയ്യാം');
+    expect(spoken.last, contains('ആദ്യ വാങ്ങുന്നയാൾ'));
+    await say('10,000');
+    await say('500');
+    await say('൯൮൦൦ രൂപ');
+    await say('പൂജ്യം');
+    expect(spoken.last, contains('രണ്ടാമത്തേതിൽ 300 രൂപ കൂടുതൽ'));
+    expect(spoken.last, contains('കൃഷിച്ചെലവ്'));
+    expect(calls.length, 4);
     await say('stop');
     expect(tester.widget<FarmVoice>(find.byType(FarmVoice)).phase,
         VoicePhase.paused);
@@ -143,12 +170,31 @@ void main() {
     await tester.pumpAndSettle();
     await say('എന്റെ ഓർഡറുകൾ കാണിക്കൂ');
     expect(opened, [FarmTool.orders]);
-    expect(calls.length, 2);
+    expect(calls.length, 4);
     expect(tester.widget<FarmVoice>(find.byType(FarmVoice)).phase,
         VoicePhase.paused);
     tester.widget<FarmVoice>(find.byType(FarmVoice)).tools!();
     await tester.pump();
     expect(opened.last, FarmTool.services);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            home: AIAssistantScreen(
+                client: client,
+                voiceFirst: true,
+                fieldStatus: () => 'മണ്ണിന്റെ വിവരം കിട്ടിയില്ല.'))));
+    await tester.pumpAndSettle();
+    await say(question);
+    expect(spoken.last, contains('മണ്ണിന്റെ വിവരം കിട്ടിയില്ല'));
+    expect(spoken.last, contains('വില താരതമ്യം ചെയ്യാം'));
+    await say(ml);
+    expect(spoken.last, contains('വില താരതമ്യം ചെയ്യാം'));
+    await say('12000');
+    await say('500');
+    await say('22');
+    expect(spoken.last, contains('1000 രൂപ നഷ്ടം'));
+    expect(spoken.last, contains('24 രൂപ'));
+    expect(calls.length, 4);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 46));
   });

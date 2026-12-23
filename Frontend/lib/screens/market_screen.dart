@@ -59,6 +59,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
   List<MarketPrice> prices = const [];
   bool isLoading = true;
   int _visible = 20;
+  String? _packDate;
   String? errorMessage;
   Map? _regional;
   int _fuelRequest = 0;
@@ -258,6 +259,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       setState(() {
         isLoading = true;
         errorMessage = null;
+        _packDate = null;
         prices = const [];
         if (crop != null) activeCrop = crop;
       });
@@ -283,9 +285,13 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
             final cLow = (crop ?? activeCrop).trim().toLowerCase();
             final offlineRows = pack.districtPricePriors
                 .where((r) =>
-                    (r['district'] ?? '').toString().trim().toLowerCase() == dLow &&
+                    (r['district'] ?? '').toString().trim().toLowerCase() ==
+                        dLow &&
                     (cLow.isEmpty ||
-                        (r['crop'] ?? '').toString().toLowerCase().contains(cLow)))
+                        (r['crop'] ?? '')
+                            .toString()
+                            .toLowerCase()
+                            .contains(cLow)))
                 .map((r) => MarketPrice(
                       crop: (r['crop'] ?? 'Unknown crop').toString(),
                       variety: r['variety']?.toString(),
@@ -301,7 +307,10 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                 .toList()
               ..sort(_comparePrices);
             if (offlineRows.isNotEmpty) {
-              setState(() => prices = offlineRows);
+              setState(() {
+                _packDate = pack.generatedAt.split('T').first;
+                prices = offlineRows;
+              });
             }
           }
         }
@@ -316,7 +325,12 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       if (!mounted || request != _request || farm != _farm) return;
       result = result.toList()..sort(_comparePrices);
       setState(() {
-        prices = result;
+        if (result.isNotEmpty) {
+          _packDate = null;
+          prices = result;
+        } else if (prices.isNotEmpty) {
+          errorMessage = 'No newer prices available';
+        }
         isLoading = false;
       });
     } catch (_) {
@@ -349,6 +363,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       ++_request;
       ++_fuelRequest;
       _regional = const {};
+      _packDate = null;
       prices = const [];
       errorMessage = null;
       isLoading = true;
@@ -532,6 +547,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                     ? 'വിലകൾ പരിശോധിക്കുന്നു. കുറച്ചു സമയം എടുത്തേക്കാം.'
                     : 'Checking market prices. This may take a minute.'),
               ],
+              if (_packDate != null)
+                Text('Saved knowledge pack \u00b7 $_packDate'),
               if (prices.isNotEmpty && (isLoading || errorMessage != null))
                 ListTile(
                   leading: const Icon(Icons.history),
@@ -657,20 +674,15 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                 ),
                 const SizedBox(width: 4),
                 IconButton(
-                  tooltip: l10n.isMalayalam ? 'വില കേൾക്കുക' : 'Listen to price',
+                  tooltip:
+                      l10n.isMalayalam ? 'വില കേൾക്കുക' : 'Listen to price',
                   icon: const Icon(Icons.volume_up_rounded,
                       color: Color(0xFF1B5E20)),
                   onPressed: () {
-                    final unitLower = marketPrice.unit.toLowerCase();
-                    final perKg = unitLower.contains('quintal')
-                        ? (marketPrice.price / 100).round()
-                        : unitLower.contains('tonne')
-                            ? (marketPrice.price / 1000).round()
-                            : null;
-                    final spoken = l10n.isMalayalam
-                        ? '${marketPrice.description(ml: true)}. ${perKg != null ? "കിലോയ്ക്ക് $perKg രൂപ" : "${marketPrice.price.round()} രൂപ"}.'
-                        : '${marketPrice.description(ml: false)}. ${perKg != null ? "$perKg rupees per kilogram" : "${marketPrice.price.round()} rupees per ${marketPrice.unit}"}.';
-                    TTSService.speak(spoken);
+                    TTSService.speak(
+                      marketPrice.spokenPrice(ml: l10n.isMalayalam),
+                      language: l10n.isMalayalam ? 'ml' : 'en',
+                    );
                   },
                 ),
                 if (changeText != '—')

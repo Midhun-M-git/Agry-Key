@@ -24,7 +24,6 @@ from app.models.forecasting import ForecastModelVersion
 from app.models.scheme import Scheme
 from app.services.agmarknet_fetcher import agmarknet_fetcher
 from app.services.data_fetcher import data_fetcher_service
-from app.services.financial_crop_optimizer import financial_crop_optimizer
 
 # ---------------------------------------------------------------------------
 # Language detection (script-based, works regardless of phrasing)
@@ -410,19 +409,25 @@ def _fetch_forecast_facts(
 
 
 def _fetch_optimizer_facts(db: Session, state: str, district: str, lat: Optional[float], lng: Optional[float]) -> Dict[str, Any]:
+    """Do not present district-wide optimizer output as a farmer-specific crop pick.
+
+    This legacy voice route has no plot area, soil test, irrigation, season choice,
+    or farmer budget. The Crop Planner's authenticated auto-recommendation route
+    has those inputs and applies its evidence gates, so voice should direct farmers
+    there instead of reusing the same district-level answer for everyone.
+    """
+    missing = ["plot_area", "soil_and_water", "farmer_costs_and_budget"]
     if not district.strip():
-        return {"recommendations": None, "data_quality": "unavailable", "note": "no_farm_district"}
-    clean_state = "" if state.strip().lower() in ("india", "unknown") else state
-    try:
-        result = financial_crop_optimizer.optimize(
-            state=clean_state, district=district or "", acreage=1.0,
-            soil_type="UNSPECIFIED", water_source="UNSPECIFIED",
-            latitude=lat or 0.0, longitude=lng or 0.0, db=db,
-        )
-        available = _is_available_payload(result)
-        return {"recommendations": result, "data_quality": "ok" if available else "unavailable"}
-    except Exception:
-        return {"recommendations": None, "data_quality": "unavailable"}
+        missing.append("confirmed_farm_location")
+    return {
+        "recommendations": None,
+        "data_quality": "unavailable",
+        "note": "farmer_specific_inputs_required",
+        "missing_inputs": missing,
+        "state": state or None,
+        "district": district or None,
+        "coordinates_available": lat is not None and lng is not None,
+    }
 
 
 def _latest_weather_observation(db: Session, district: str) -> Optional[Dict[str, Any]]:
@@ -529,7 +534,11 @@ _FACT_BUILDERS = {
     "market_price": lambda db, q, st, dt, lat, lng, crop: _fetch_market_facts(db, dt, st, crop),
     "price_forecast": lambda db, q, st, dt, lat, lng, crop: _fetch_forecast_facts(db, dt, crop, q),
     "best_crop": lambda db, q, st, dt, lat, lng, crop: _fetch_optimizer_facts(db, st, dt, lat, lng),
-    "land_suitability": lambda db, q, st, dt, lat, lng, crop: _fetch_optimizer_facts(db, st, dt, lat, lng),
+    "land_suitability": lambda db, q, st, dt, lat, lng, crop: {
+        "data_quality": "unavailable",
+        "note": "plot_specific_soil_and_water_inputs_required",
+        "missing_inputs": ["plot_boundary", "soil_test", "water_source"],
+    },
     "weather": lambda db, q, st, dt, lat, lng, crop: _fetch_weather_facts(db, dt, lat, lng),
     "scheme": lambda db, q, st, dt, lat, lng, crop: _fetch_scheme_facts(db, st, q),
 }
@@ -562,7 +571,17 @@ def gather_grounding_facts(
     elif lang.startswith("en") or lang == "english":
         lang = "en"
     else:
-        lang = detect_language(question)
+        # Honor explicit Indian-language choices (including 3-letter BCP-47
+        # codes) so Romanized speech and code-switching are not forced to English.
+        code = lang.replace("_", "-").split("-", 1)[0]
+        indian_languages = {
+            "as": "Assamese", "bn": "Bengali", "brx": "Bodo", "doi": "Dogri",
+            "gu": "Gujarati", "kn": "Kannada", "ks": "Kashmiri", "kok": "Konkani",
+            "mai": "Maithili", "mni": "Manipuri", "mr": "Marathi", "ne": "Nepali",
+            "or": "Odia", "pa": "Punjabi", "sa": "Sanskrit", "sat": "Santali",
+            "sd": "Sindhi", "te": "Telugu", "ur": "Urdu",
+        }
+        lang = indian_languages.get(code, detect_language(question))
 
     intent = classify_intent(question)
     crop = extract_crop(question)

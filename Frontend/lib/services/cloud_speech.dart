@@ -39,7 +39,8 @@ class CloudSpeech {
   static Future<String?> retry(BuildContext context, String locale) async {
     if (_active || !context.mounted) return null;
     _active = true;
-    final ml = locale.startsWith("ml");
+    final language = locale.split(RegExp('[_-]')).first.toLowerCase();
+    final ml = language == 'ml';
     try {
       final status = await ApiService.requestJson(
           method: 'GET',
@@ -81,7 +82,7 @@ class CloudSpeech {
           endpoint: '/api/v1/voice/transcribe',
           timeout: const Duration(seconds: 10),
           body: {
-            'language': locale,
+            'language': locale.replaceAll('_', '-'),
             'audioBase64': base64Encode(wav(audio)),
           });
       return reply['transcript']?.toString().trim();
@@ -127,7 +128,7 @@ class _RepeatState extends State<_Repeat> with WidgetsBindingObserver {
         if (mounted) Navigator.pop(context);
       });
       setState(() => busy = false);
-      timer = Timer(const Duration(seconds: 7), send);
+      timer = Timer(const Duration(seconds: 15), send);
     } catch (_) {
       if (mounted) Navigator.pop(context);
     }
@@ -162,7 +163,7 @@ class _RepeatState extends State<_Repeat> with WidgetsBindingObserver {
                 ? 'ഇപ്പോൾ പറയൂ'
                 : 'Please repeat now'),
         content: Text(
-            widget.ml ? 'Gemini · 7 സെക്കൻഡ്' : 'Gemini · up to 7 seconds'),
+            widget.ml ? 'Gemini · 15 സെക്കൻഡ്' : 'Gemini · up to 15 seconds'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context),

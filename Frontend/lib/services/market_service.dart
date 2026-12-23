@@ -26,6 +26,24 @@ class MarketPrice {
 
   bool get isLive => isLiveAt(DateTime.now());
 
+  String spokenPrice({required bool ml}) {
+    final measure = unit.trim().toLowerCase();
+    final divisor = measure == 'quintal' ? 100 : measure == 'tonne' ? 1000 : 1;
+    final amount = (price / divisor).toStringAsFixed(2)
+        .replaceFirst(RegExp(r'\.?0+$'), '');
+    final kilo = divisor > 1 || measure == 'kg';
+    final basis = kilo ? (ml ? 'കിലോ' : 'kilogram') : unit;
+    return [
+      if (!isLive) ml ? 'പഴയ വില' : 'Reference price',
+      description(ml: ml),
+      if (mandi?.trim().isNotEmpty == true) mandi!,
+      if (observationDate != null) observationDate!,
+      ml ? 'ഒരു ${basis}യ്ക്ക് $amount രൂപ' : '$amount rupees per $basis',
+      ml ? 'വിൽക്കും മുമ്പ് ഇന്നത്തെ വില ചോദിച്ച് ഉറപ്പാക്കുക' :
+          'Confirm today’s price with the buyer before selling',
+    ].join('. ');
+  }
+
   const MarketPrice({
     required this.crop,
     this.variety,

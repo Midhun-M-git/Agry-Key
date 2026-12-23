@@ -149,9 +149,29 @@ class DecisionEvidence extends StatelessWidget {
           'financial_evaluation_unavailable' => label('Profit estimate unavailable', 'ലാഭക്കണക്ക് ലഭ്യമല്ല'),
           'primary_ranking' => label('We couldn’t rank this crop', 'ഈ വിളയെ മറ്റു വിളകളുമായി താരതമ്യം ചെയ്യാനായില്ല'),
           'soil_ph' => label('Check soil pH', 'മണ്ണിന്റെ pH പരിശോധിക്കുക'),
+          'clay' => label('Clay content', 'കളിമണ്ണിന്റെ അളവ്'),
+          'organic_carbon' => label('Soil organic carbon', 'മണ്ണിലെ ജൈവ കാർബൺ'),
+          'temperature' => label('Air temperature', 'അന്തരീക്ഷ താപനില'),
+          'moisture' => label('Soil moisture', 'മണ്ണിലെ ഈർപ്പം'),
+          'et0' => label('Estimated water loss (ET₀)', 'ജലനഷ്ടത്തിന്റെ കണക്ക് (ET₀)'),
+          'omc_source' => label('Official fuel price source', 'ഔദ്യോഗിക ഇന്ധനവില വിവരം'),
+          'agmarknet' => label('Current market quotes', 'ഇന്നത്തെ വിപണി വില'),
           _ => readable(value),
         };
 
+    final gaps = status['agronomic_missing_evidence'];
+    final shared = gaps is List ? gaps.whereType<String>().toSet() : <String>{};
+    if (shared.any(const {'soil_ph', 'clay', 'organic_carbon'}.contains)) {
+      line(label('Next step', 'അടുത്ത പടി'), label(
+          'Say “check my soil”. If details are still missing, ask your local farm office for a soil test.',
+          '“മണ്ണ് പരിശോധിക്കൂ” എന്ന് പറയൂ. വിവരം കിട്ടിയില്ലെങ്കിൽ മണ്ണ് പരിശോധിക്കാൻ കൃഷിഭവനിൽ സഹായം ചോദിക്കൂ.'));
+    }
+    final telemetry = status['telemetry'];
+    final screeningWeather = telemetry is Map ? telemetry['open_meteo'] : null;
+    if (screeningWeather is Map && screeningWeather['is_climatology_fallback'] == true) {
+      line(warning, label('Weather uses long-term averages, not current field readings.',
+          'കാലാവസ്ഥയ്ക്ക് ദീർഘകാല ശരാശരിയാണ് ഉപയോഗിച്ചത്. ഇത് ഇപ്പോഴത്തെ അളവല്ല.'), warning: true);
+    }
     final rawGateResults = status['crop_financial_gate_results'];
     if (rawGateResults is List) {
       final unverifiedGates = rawGateResults
@@ -163,7 +183,7 @@ class DecisionEvidence extends StatelessWidget {
         if (crop.trim().isEmpty) continue;
         final blockers = result['blocking_evidence'];
         final blockerText = blockers is List
-            ? blockers.map(gateEvidenceLabel).toSet().join(' · ')
+            ? blockers.where((key) => !shared.contains(key)).map(gateEvidenceLabel).toSet().join(' · ')
             : '';
         final explanations = result['explanation'];
         final explanationText = explanations is List
@@ -222,7 +242,12 @@ class DecisionEvidence extends StatelessWidget {
     }
     final staleWarnings = status['stale_warnings'];
     if (staleWarnings is List && staleWarnings.isNotEmpty) {
-      line(warning, staleWarnings.map(readable).join(' · '), warning: true);
+      const prefix = 'Income prediction withheld. Blocking evidence missing:';
+      final warnings = staleWarnings.map(readable).where((message) =>
+          !message.startsWith(prefix) || !message.substring(prefix.length)
+              .replaceFirst(RegExp(r'\.$'), '').split(',')
+              .every((key) => shared.map(readable).contains(key.trim())));
+      line(warning, warnings.toSet().join(' · '), warning: true);
     }
     if (lines.isEmpty) return const SizedBox.shrink();
     return Container(

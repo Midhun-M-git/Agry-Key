@@ -26,6 +26,7 @@ def test_knowledge_pack_is_honest_when_empty_and_hash_is_deterministic():
         assert p1["data_quality"] == "EMPTY_REFERENCE"
         assert p1["content"]["district_price_priors"] == []
         assert p1["content"]["schemes_summary"] == []
+        assert p1["content"]["crop_profiles"] == []
         assert p1["sha256"] == compute_pack_sha256(p1)
         assert p1["sha256"] == p2["sha256"]
         assert p1["pack_version"] == p2["pack_version"]
@@ -34,6 +35,18 @@ def test_knowledge_pack_is_honest_when_empty_and_hash_is_deterministic():
         assert manifest["sha256"] == p1["sha256"]
         assert manifest["price_priors_count"] == 0
         assert manifest["schemes_count"] == 0
+    finally:
+        db.close()
+
+
+def test_knowledge_pack_without_override_is_stable_between_manifest_and_body_builds():
+    db = SessionLocal()
+    try:
+        manifest_build = build_knowledge_pack(db, "NowhereState")
+        body_build = build_knowledge_pack(db, "NowhereState")
+        assert manifest_build["generated_at"] == body_build["generated_at"]
+        assert manifest_build["pack_version"] == body_build["pack_version"]
+        assert manifest_build["sha256"] == body_build["sha256"]
     finally:
         db.close()
 
@@ -103,6 +116,7 @@ def test_knowledge_pack_includes_only_verified_data_and_marks_prices_offline():
         assert len(pack["content"]["district_price_priors"]) == 1
         assert pack["content"]["district_price_priors"][0]["is_live"] is False
         assert pack["content"]["district_price_priors"][0]["modal_price"] == 3200.0
+        assert pack["content"]["crop_profiles"] == []
         scheme_codes = [s["code"] for s in pack["content"]["schemes_summary"]]
         assert f"KP_VERIFIED_{suffix}" in scheme_codes
         assert f"KP_UNVERIFIED_{suffix}" not in scheme_codes
@@ -126,4 +140,22 @@ def test_knowledge_pack_includes_only_verified_data_and_marks_prices_offline():
             Scheme.code.in_([f"KP_VERIFIED_{suffix}", f"KP_UNVERIFIED_{suffix}"])
         ).delete(synchronize_session=False)
         db.commit()
+        db.close()
+
+
+def test_kerala_pack_contains_only_cited_reference_crop_profiles():
+    db = SessionLocal()
+    try:
+        pack = build_knowledge_pack(
+            db, "Kerala", generated_at=datetime(2026, 12, 23, tzinfo=timezone.utc)
+        )
+        crops = pack["content"]["crop_profiles"]
+        assert crops
+        banana = next(crop for crop in crops if crop["crop_key"] == "banana")
+        assert banana["name_en"] == "Banana"
+        assert banana["season_window"]
+        assert banana["source_id"]
+        assert all(crop.get("name_ml") is None for crop in crops)
+        assert pack["sha256"] == compute_pack_sha256(pack)
+    finally:
         db.close()

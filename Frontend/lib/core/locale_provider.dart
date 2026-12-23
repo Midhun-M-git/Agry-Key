@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/tts_service.dart';
 import '../utils/localization.dart';
 import '../i18n/translations.dart';
+import '../core/app_state.dart';
 
 class LocaleNotifier extends StateNotifier<Locale> {
   static const String _prefLocaleKey = 'user_preferred_locale';
@@ -27,6 +28,9 @@ class LocaleNotifier extends StateNotifier<Locale> {
         if (savedCode != null &&
             supportedLanguages.any((language) => language.code == savedCode)) {
           state = Locale(savedCode);
+          AppState.selectedLanguage = supportedLanguages
+              .firstWhere((language) => language.code == savedCode)
+              .englishName;
           L10n.setActiveLocale(savedCode);
           TTSService.setLanguage(savedCode);
         } else {
@@ -44,6 +48,9 @@ class LocaleNotifier extends StateNotifier<Locale> {
     }
 
     state = newLocale;
+    AppState.selectedLanguage = supportedLanguages
+        .firstWhere((language) => language.code == newLocale.languageCode)
+        .englishName;
     if (isExplicit) {
       _hasExplicitSelection = true;
     }

@@ -13,7 +13,10 @@ Map<String, dynamic> _samplePack(String version, {double price = 2500}) {
   final pack = <String, dynamic>{
     'schema_version': 1,
     'pack_version': version,
-    'region': {'state': 'Kerala', 'districts': ['Palakkad']},
+    'region': {
+      'state': 'Kerala',
+      'districts': ['Palakkad']
+    },
     'generated_at': '2026-12-23T12:00:00+00:00',
     'data_quality': 'VERIFIED_REFERENCE',
     'content': {
@@ -75,8 +78,10 @@ void main() {
       if (req.url.path.endsWith('/manifest')) {
         return http.Response(
           jsonEncode({
+            'state': 'Kerala',
             'pack_version': pack['pack_version'],
             'sha256': pack['sha256'],
+            'size_bytes': utf8.encode(jsonEncode(pack)).length,
           }),
           200,
         );
@@ -104,12 +109,14 @@ void main() {
     expect(loaded.districtPricePriors.first['is_live'], isFalse);
 
     expect(
-      await service.syncIfAllowed('Kerala', fastNetworkAllowed: true, force: true),
+      await service.syncIfAllowed('Kerala',
+          fastNetworkAllowed: true, force: true),
       KnowledgeSyncStatus.alreadyCurrent,
     );
   });
 
-  test('rejects corrupted SHA-256 and keeps previous valid pack intact', () async {
+  test('rejects corrupted SHA-256 and keeps previous valid pack intact',
+      () async {
     final good = _samplePack('v1', price: 2500);
     final bad = _samplePack('v2', price: 9999);
     var serveCorrupted = false;
@@ -119,8 +126,10 @@ void main() {
         final target = serveCorrupted ? bad : good;
         return http.Response(
           jsonEncode({
+            'state': 'Kerala',
             'pack_version': target['pack_version'],
             'sha256': target['sha256'],
+            'size_bytes': utf8.encode(jsonEncode(target)).length,
           }),
           200,
         );
@@ -158,7 +167,8 @@ void main() {
 
     serveCorrupted = true;
     expect(
-      await service.syncIfAllowed('Kerala', fastNetworkAllowed: true, force: true),
+      await service.syncIfAllowed('Kerala',
+          fastNetworkAllowed: true, force: true),
       KnowledgeSyncStatus.rejectedHashMismatch,
     );
 
@@ -167,7 +177,8 @@ void main() {
     expect(stillGood.districtPricePriors.first['modal_price'], 2500);
   });
 
-  test('offline outbox accepts, retries, and quarantines rejected entries', () async {
+  test('offline outbox accepts, retries, and quarantines rejected entries',
+      () async {
     final outbox = OfflineOutboxService();
     final a = await outbox.enqueue(kind: 'harvest', payload: {'kg': 100});
     final b = await outbox.enqueue(kind: 'cost', payload: {'inr': -5});

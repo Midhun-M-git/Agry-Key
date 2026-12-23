@@ -145,6 +145,8 @@ class Settings(BaseSettings):
     WEATHER_API_KEY: str = Field(default="sample_weather_key")
     GEMINI_CHAT_MODEL: str = "gemini-3.1-flash-lite"
     GEMINI_AUDIO_MODEL: str = "gemini-2.5-flash"
+    GEMINI_LIVE_ENABLED: bool = False
+    GEMINI_LIVE_MODEL: str = "gemini-live-1"
     GEMINI_API_KEY: str = Field(default="sample_gemini_key")
     DATA_GOV_IN_API_KEY: str = Field(default="")
     DATA_GOV_IN_RESOURCE_ID: str = Field(default="9ef84268-d588-465a-a308-a864a43d0070")

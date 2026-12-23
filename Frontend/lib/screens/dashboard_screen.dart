@@ -209,11 +209,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   Future<void> _restore() async {
     _store = await FarmStore.open();
     if (!mounted || _store == null) return;
-    unawaited(_store!.flush());
     try {
       _network = Connectivity().onConnectivityChanged.listen((connections) {
         if (connections.any((c) => c != ConnectivityResult.none)) {
-          unawaited(_store!.flush());
+          unawaited(_syncEdgeKnowledgePack());
           if ((_networkFailed || _savedAt != null) && mounted && !_refreshing) {
             _loadHomeCropEstimate();
           }
@@ -340,26 +339,43 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       _checkLocationAndLoad();
       if (mounted) {
         UpdateService.checkForUpdate(context);
-        _syncEdgeKnowledgePack();
       }
     });
   }
 
+  bool _syncing = false;
+  EdgeKnowledgePack? _reference;
   Future<void> _syncEdgeKnowledgePack() async {
+    if (!mounted || _syncing) return;
+    _syncing = true;
+    final service = EdgeKnowledgeService();
+    final state = AppState.activeFarm.state.trim();
     try {
-      final results = await Connectivity().checkConnectivity();
-      final isFast = results.contains(ConnectivityResult.wifi) ||
-          results.contains(ConnectivityResult.ethernet);
-      if (!isFast) return;
-      final state = AppState.activeFarm.state.trim().isNotEmpty
-          ? AppState.activeFarm.state.trim()
-          : 'Kerala';
-      await EdgeKnowledgeService().syncIfAllowed(
-        state,
-        fastNetworkAllowed: true,
-      );
+      Future<void> display() async {
+        final pack = await service.loadLocalPack(state);
+        if (mounted && state == AppState.activeFarm.state.trim()) {
+          setState(() => _reference = pack);
+        }
+      }
+
+      if (state.isNotEmpty) await display();
+      if (!mounted || !await EdgeKnowledgeService.canSync()) return;
+      await _store?.flush();
+      if (!mounted || state.isEmpty || !await EdgeKnowledgeService.canSync()) {
+        return;
+      }
+      if (await service.syncIfAllowed(state, fastNetworkAllowed: true) ==
+          KnowledgeSyncStatus.updated) {
+        await display();
+      }
     } catch (_) {
-      // Non-critical background refresh; offline pack stays intact on failure.
+      // Keep local data on transient failure.
+    } finally {
+      service.close();
+      _syncing = false;
+      if (mounted && state != AppState.activeFarm.state.trim()) {
+        unawaited(_syncEdgeKnowledgePack());
+      }
     }
   }
 
@@ -451,6 +467,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     unawaited(_fetchLiveWeather());
     _loadHomeCropEstimate();
+    unawaited(_syncEdgeKnowledgePack());
   }
 
   Future<void> _loadHomeCropEstimate() async {
@@ -560,6 +577,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _homeMeasuredPlot = measuredPlot;
         _homePlotId = plot?.farmerConfirmed == true ? plot?.id : null;
       });
+      unawaited(_syncEdgeKnowledgePack());
       final pid = _homePlotId;
       if (pid != null) {
         _homeDataStatus = {
@@ -586,6 +604,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               locationSource: plot?.measurementSource ?? 'SAVED_FARM_PROFILE',
               farmArea: areaAcres,
               areaUnit: 'acres',
+              irrigationAvailable: profile.irrigationAvailableInferred,
             );
       } catch (e) {
         debugPrint('Crop service unavailable');
@@ -913,6 +932,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       ? null
                       : () => _optionsKey.currentState?.conversationGuide(),
                   checkSoil: market ? null : _checkSoil,
+                  fieldStatus: market ? null : () => _soilMessage,
                   screenSummary: () => market
                       ? _prices.currentState?.summary
                       : _optionsKey.currentState?.seasonalSummary,
@@ -1376,7 +1396,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                       ? 'ഈ സ്ഥലത്ത് വിള നട്ടിട്ടുണ്ടോ?'
                                       : 'Have you planted this plot?',
                                   style: const TextStyle(
-                                      fontWeight: FontWeight.w700, fontSize: 15),
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 15),
                                 ),
                                 const SizedBox(height: 10),
                                 Row(children: [
@@ -1384,22 +1405,27 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                     child: OutlinedButton.icon(
                                         key: const Key('plot_not_grown_btn'),
                                         onPressed: _savingPlanting ||
-                                                (_refreshing && !_fetchingAdvice)
+                                                (_refreshing &&
+                                                    !_fetchingAdvice)
                                             ? null
-                                            : () =>
-                                                _savePlanting(_homePrefsKey!, null),
-                                        icon: const Icon(Icons.close_rounded, size: 18),
+                                            : () => _savePlanting(
+                                                _homePrefsKey!, null),
+                                        icon: const Icon(Icons.close_rounded,
+                                            size: 18),
                                         label: Text(ml ? 'ഇല്ല' : 'Not yet')),
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: FilledButton.icon(
-                                        key: const Key('plot_already_grown_btn'),
+                                        key:
+                                            const Key('plot_already_grown_btn'),
                                         onPressed: _savingPlanting ||
-                                                (_refreshing && !_fetchingAdvice)
+                                                (_refreshing &&
+                                                    !_fetchingAdvice)
                                             ? null
                                             : _choosePlanting,
-                                        icon: const Icon(Icons.spa_rounded, size: 18),
+                                        icon: const Icon(Icons.spa_rounded,
+                                            size: 18),
                                         label: Text(
                                             ml ? 'നട്ടു' : 'Yes, select crop')),
                                   ),
@@ -1418,6 +1444,21 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                               label: Text(ml
                                   ? 'വിളവ് രേഖപ്പെടുത്തുക'
                                   : 'Record harvest'))),
+                    if (_reference != null &&
+                        _reference!.state == AppState.activeFarm.state.trim() &&
+                        _reference!.cropProfiles.isNotEmpty)
+                      ExpansionTile(
+                          title: Text(
+                              'Saved knowledge pack \u00b7 ${_reference!.generatedAt.split("T").first}'),
+                          subtitle: Text('${_reference!.state} crop calendar'),
+                          children: [
+                            for (final crop in _reference!.cropProfiles)
+                              ListTile(
+                                  title: Text(crop['name_en'].toString()),
+                                  subtitle: Text(
+                                      (crop['season_window'] as List? ?? [])
+                                          .join(', ')))
+                          ]),
                     _buildHomeIncomeSection(languageCode),
                     ExpansionTile(
                         key: const PageStorageKey<String>(

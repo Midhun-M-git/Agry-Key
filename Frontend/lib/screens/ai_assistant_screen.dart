@@ -5,7 +5,11 @@ import '../widgets/farm_voice.dart';
 import '../services/planting_cycle.dart';
 import '../utils/soil_voice.dart';
 import '../services/mic_turn.dart';
+import '../services/cloud_speech.dart';
+import '../services/live_call.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import '../utils/crop_guide.dart';
+import '../utils/plot_budget.dart';
 import '../utils/reply_style.dart';
 import '../services/voice_navigation_service.dart';
 import '../utils/farm_intent.dart';
@@ -17,6 +21,7 @@ import '../utils/localization.dart';
 import '../core/app_state.dart';
 import '../core/api_config.dart';
 import '../services/tts_service.dart';
+import '../i18n/translations.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -54,6 +59,7 @@ class AIAssistantScreen extends ConsumerStatefulWidget {
   final CropGuide? Function()? fieldGuide;
   final Future<String?> Function()? checkSoil;
   final String? Function()? screenSummary;
+  final String Function()? fieldStatus;
   final http.Client? client;
   final String? plantedCrop;
   final String? initialQuestion;
@@ -69,6 +75,7 @@ class AIAssistantScreen extends ConsumerStatefulWidget {
       this.checkSoil,
       this.fieldGuide,
       this.screenSummary,
+      this.fieldStatus,
       this.brief,
       this.guide,
       this.plantedCrop,
@@ -88,6 +95,14 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   bool _voiceView = false;
   String? _notice;
   bool _micUnavailable = false;
+  bool _cloudBusy = false;
+  LiveCall? _live;
+  String _liveCaption = '';
+  bool _connected = false;
+  bool _answering = false;
+  final _offers = <int>[];
+  late final _budget = PlotBudget(AppState.language == 'Malayalam' || AppState.language == 'ml');
+  bool _comparing = false;
   CropGuide? _field;
   bool isListening = false;
   MicTurn? _turn;
@@ -170,6 +185,12 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   }
 
   void _endVoice() {
+    _live?.close();
+    _live = null;
+    _liveCaption = '';
+    _comparing = false;
+    _budget.clear();
+    _offers.clear();
     _micSession++;
     _turn?.close();
     _talking = false;
@@ -196,6 +217,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   @override
   void dispose() {
+    _live?.close();
     _turn?.close();
     _generation++;
     WidgetsBinding.instance.removeObserver(this);
@@ -265,6 +287,36 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       });
       final generation = duringReply ? _generation : ++_generation;
       final turn = _turn = MicTurn();
+      var partial = '';
+      void submit(String words) {
+        turn.close();
+        _silences = 0;
+        setState(() => isListening = false);
+        if (const {'stop', 'stop listening', 'നിർത്തൂ', 'നിർത്തുക'}
+            .contains(words.toLowerCase())) {
+          questionController.clear();
+          _endVoice();
+          return;
+        }
+        _sendQuestion(words);
+      }
+
+      // Recover a question only from this listening session. Never execute
+      // a tool request from an unfinished recognition result.
+      bool recoverQuestion() {
+        if (_comparing || _budget.active ||
+            !_voiceView ||
+            _talking ||
+            !isListening ||
+            ModalRoute.of(context)?.isCurrent != true ||
+            partial.split(RegExp(r'\s+')).length < 3 ||
+            FarmTool.requested(CropGuide.clean(partial)) != null) {
+          return false;
+        }
+        submit(partial);
+        return true;
+      }
+
       turn.bind(speech, (error) async {
         if (!mounted || session != _micSession || generation != _generation) {
           return;
@@ -272,6 +324,33 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         final quiet = error == null ||
             error.contains('no_match') ||
             error.contains('speech_timeout');
+        if (quiet && recoverQuestion()) return;
+        if (!quiet && !_talking) {
+          final message = error.contains('language')
+              ? L10n.get(
+                  'Check that your phone supports speech recognition in the selected language.',
+                  'തിരഞ്ഞെടുത്ത ഭാഷയിൽ ശബ്ദം തിരിച്ചറിയാൻ ഫോണിന് കഴിയുമോ എന്ന് പരിശോധിക്കൂ.')
+              : error.contains('network')
+                  ? L10n.get(
+                      'Check your internet connection and tap the mic again.',
+                      'ഇന്റർനെറ്റ് കണക്ഷൻ പരിശോധിച്ച് വീണ്ടും മൈക്ക് തൊടൂ.')
+                  : L10n.get(
+                      'Check microphone access and speech recognition on your phone.',
+                      'ഫോണിൽ മൈക്കിനും ശബ്ദം തിരിച്ചറിയാനും അനുമതിയുണ്ടോ എന്ന് നോക്കൂ.');
+          setState(() {
+            isListening = false;
+            _handsFree = false;
+            _micUnavailable = error.contains('permission');
+            _notice = message;
+            if (_voiceView) questionController.clear();
+          });
+          if (_speak) TTSService.speak(message);
+          if (!_voiceView) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text(message)));
+          }
+          return;
+        }
         if (quiet &&
             !_talking &&
             _handsFree &&
@@ -301,13 +380,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
       await speech.listen(
           onSoundLevelChange: turn.sound,
-          listenOptions:
-              MicTurn.options(TTSService.getLocaleForLanguage(_brief == null
-                      ? AppState.language
-                      : _brief!.ml
-                          ? 'Malayalam'
-                          : 'English')
-                  .replaceAll('-', '_')),
+          listenOptions: MicTurn.options(supportedLanguages
+                  .where((item) =>
+                      item.englishName == AppState.language ||
+                      item.code == AppState.language)
+                  .map((item) => item.speechLocale)
+                  .firstOrNull ??
+              'en_IN'),
           onResult: (result) {
             if (!mounted ||
                 !turn.active ||
@@ -319,22 +398,17 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               _talking = false;
               TTSService.stop();
             }
-            questionController.text = result.recognizedWords;
-            if (result.finalResult) {
+            final words = result.recognizedWords.trim();
+            if (words.isNotEmpty) {
+              partial = words;
+              questionController.text = words;
+            }
+            if (!result.finalResult) return;
+            if (words.isNotEmpty) {
+              submit(words);
+            } else if (!recoverQuestion()) {
               turn.close();
-              _silences = 0;
-              if (result.recognizedWords.trim().isEmpty) {
-                _missedSpeech();
-                return;
-              }
-              setState(() => isListening = false);
-              if (const {'stop', 'stop listening', 'നിർത്തൂ', 'നിർത്തുക'}
-                  .contains(result.recognizedWords.trim().toLowerCase())) {
-                questionController.clear();
-                _endVoice();
-                return;
-              }
-              _sendQuestion(result.recognizedWords);
+              _missedSpeech();
             }
           });
     } catch (_) {
@@ -369,6 +443,169 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     _generation++;
     await speech.cancel();
     if (mounted) setState(() => isListening = false);
+  }
+
+  Future<void> _startLive() async {
+    if (_live != null || _cloudBusy || _isLoading) return;
+    _pauseVoice();
+    final id = _micSession;
+    await TTSService.stop();
+    if (!mounted || id != _micSession) return;
+    final allowed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: Text(
+                    L10n.get('Start live voice?', 'ലൈവ് സംഭാഷണം തുടങ്ങണോ?')),
+                content: Text(L10n.get(
+                    'Gemini receives your microphone audio continuously, including while it speaks, and a summary of your field and crop. You can interrupt by speaking. End the call to stop sharing. Up to 9 minutes.',
+                    'കൃഷിയിടത്തിന്റെയും വിളയുടെയും സംഗ്രഹവും സംഭാഷണത്തിലുടനീളം മൈക്കിലെ ശബ്ദവും Gemini-ക്ക് അയയ്ക്കും. മറുപടിക്കിടയിലും സംസാരിക്കാം. നിർത്താൻ കോൾ അവസാനിപ്പിക്കൂ. പരമാവധി 9 മിനിറ്റ്.')),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: Text(L10n.get('Cancel', 'വേണ്ട'))),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: Text(L10n.get('Start call', 'സംസാരിക്കാം'))),
+                ]));
+    if (!mounted ||
+        id != _micSession ||
+        allowed != true ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    late final LiveCall call;
+    call = LiveCall((caption, answering) {
+      if (!mounted || _live != call) return;
+      setState(() {
+        _connected = true;
+        _liveCaption = caption;
+        _answering = answering;
+      });
+    }, () {
+      if (!mounted || _live != call) return;
+      setState(() {
+        _live = null;
+        _liveCaption = '';
+        _notice = L10n.get('Live voice ended. Tap the mic for regular voice.',
+            'ലൈവ് സംഭാഷണം അവസാനിച്ചു. സാധാരണ സംഭാഷണത്തിന് മൈക്ക് തൊടൂ.');
+      });
+    });
+    setState(() {
+      _live = call;
+      _connected = _answering = false;
+      _liveCaption = '';
+      _notice = null;
+    });
+    await call.start(
+        _languageCode(AppState.language),
+        [
+          if (widget.plantedCrop != null) 'Crop: ${widget.plantedCrop}',
+          if (widget.fieldStatus != null) widget.fieldStatus!(),
+        ].join(' '));
+  }
+
+  String _languageCode(String language) =>
+      supportedLanguages
+          .where(
+              (item) => item.code == language || item.englishName == language)
+          .map((item) => item.code)
+          .firstOrNull ??
+      'en';
+
+  Future<void> _repeatOnline() async {
+    if (_cloudBusy || isListening || _isLoading) return;
+    final session = ++_micSession;
+    setState(() => _cloudBusy = true);
+    await TTSService.stop();
+    if (!mounted) return;
+    final words = session == _micSession
+        ? await CloudSpeech.retry(
+            context,
+            TTSService.getLocaleForLanguage(AppState.language)
+                .replaceAll('-', '_'))
+        : null;
+    if (!mounted) return;
+    setState(() => _cloudBusy = false);
+    if (session != _micSession || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    if (words == null || words.isEmpty) {
+      setState(() => _notice = L10n.get(
+          'No online transcript. Tap the microphone or choose a service.',
+          'ഓൺലൈനിൽ വാക്കുകൾ കിട്ടിയില്ല. മൈക്ക് തൊടൂ അല്ലെങ്കിൽ സേവനം തിരഞ്ഞെടുക്കൂ.'));
+      return;
+    }
+    setState(() {
+      _notice = null;
+      _handsFree = true;
+      _speak = !TTSService.isMuted;
+    });
+    await _sendQuestion(words);
+  }
+
+  String? _compareOffers(String question) {
+    if (const {
+      'compare offers',
+      'വില താരതമ്യം ചെയ്യാം',
+      'vila tharathamyam cheyyam'
+    }.contains(CropGuide.clean(question))) {
+      _offers.clear();
+      _comparing = true;
+      return L10n.get(
+          'For the whole lot, how many rupees will the first buyer pay? Say one whole number.',
+          'മുഴുവൻ വിളയ്ക്കും ആദ്യ വാങ്ങുന്നയാൾ എത്ര രൂപ തരും? ഒരു തുക പറയൂ.');
+    }
+    if (!_comparing) return null;
+    final digits = question
+        .toLowerCase()
+        .replaceFirst(RegExp(r'^(zero|പൂജ്യം|poojyam)[.!]?$'), '0')
+        .replaceAllMapped(
+            RegExp(r'[൦-൯]'), (m) => (m[0]!.codeUnitAt(0) - 0x0D66).toString());
+    final amount = RegExp(
+            r'^(?:₹\s*)?([0-9]+|[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3})\s*(?:rupees|രൂപ)?[.!]?$')
+        .firstMatch(digits);
+    if (amount == null) {
+      if (RegExp(r'\d|[൦-൯]').hasMatch(question)) {
+        return L10n.get(
+            'Please say just one whole amount in rupees for the whole lot.',
+            'മുഴുവൻ വിളയ്ക്കുമുള്ള തുക രൂപയിൽ ഒറ്റ സംഖ്യയായി പറയൂ.');
+      }
+      _comparing = false;
+      _offers.clear();
+      return null;
+    }
+    final value = int.tryParse(amount[1]!.replaceAll(',', ''));
+    if (value == null ||
+        value > 1000000000 ||
+        (_offers.length.isEven && value == 0)) {
+      return L10n.get('Please check that amount and say it again.',
+          'തുക പരിശോധിച്ച് വീണ്ടും പറയൂ.');
+    }
+    _offers.add(value);
+    if (_offers.length == 2) {
+      return L10n.get(
+          'For the same lot, how many rupees will the second buyer pay?',
+          'അതേ അളവിന് രണ്ടാമത്തെ വാങ്ങുന്നയാൾ എത്ര രൂപ തരും?');
+    }
+    if (_offers.length < 4) {
+      return L10n.get(
+          'For $value rupees, what is the total transport cost and deductions? Say zero if none.',
+          '$value രൂപയ്ക്ക് വണ്ടിക്കൂലിയും കിഴിവുകളും കൂടി എത്ര രൂപ? ഇല്ലെങ്കിൽ പൂജ്യം പറയൂ.');
+    }
+    final first = _offers[0] - _offers[1], second = _offers[2] - _offers[3];
+    _comparing = false;
+    _offers.clear();
+    final difference = (first - second).abs();
+    final best = first == second
+        ? L10n.get('Both are equal.', 'രണ്ടും തുല്യമാണ്.')
+        : first > second
+            ? L10n.get('The first pays $difference rupees more.',
+                'ആദ്യത്തേതിൽ $difference രൂപ കൂടുതൽ കിട്ടും.')
+            : L10n.get('The second pays $difference rupees more.',
+                'രണ്ടാമത്തേതിൽ $difference രൂപ കൂടുതൽ കിട്ടും.');
+    return L10n.get(
+        'After selling costs, the first leaves $first rupees and the second $second rupees. $best Growing costs still need to come off.',
+        'വിൽപ്പനച്ചെലവ് കഴിഞ്ഞ് ആദ്യത്തേതിൽ $first രൂപയും രണ്ടാമത്തേതിൽ $second രൂപയും ബാക്കി. $best കൃഷിച്ചെലവ് കൂടി കുറയ്ക്കണം.');
   }
 
   Future<void> _sendQuestion(String text) async {
@@ -485,8 +722,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         .skip(_brief == null && guide == null ? 1 : 0)
         .where((m) => m['failed'] != true)
         .toList();
-    final recent =
-        history.length > 10 ? history.sublist(history.length - 10) : history;
+    final shareable = history.where((m) => m['localOnly'] != true).toList();
+    final recent = shareable.length > 10
+        ? shareable.sublist(shareable.length - 10)
+        : shareable;
     questionController.clear();
     setState(() {
       _messages.add({'isUser': true, 'text': question});
@@ -494,6 +733,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     });
     _scrollToBottom();
     String answer;
+    var localOnly = false;
     bool failed = false;
     try {
       final previous = guide?.index;
@@ -502,7 +742,31 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           .lastOrNull?['text'] as String?;
       String? guided;
       final command = VoiceNavigationService.parseCommand(q);
-      if (widget.checkSoil != null && SoilVoice.requested(q)) {
+      final farmReview =
+          RegExp(r'my farm|ente krishi|എന്റെ കൃഷി').hasMatch(q) &&
+              RegExp(r'how is|how.s|doing|എങ്ങനെ|എങ്ങന|engh?ane|enghne|pokunnu')
+                  .hasMatch(q);
+      if (PlotBudget.requested(question)) {
+        _comparing = false;
+        _offers.clear();
+      }
+      final comparison = _budget.reply(question) ?? _compareOffers(question);
+      if (comparison != null) {
+        localOnly = true;
+        _messages.last['localOnly'] = true;
+        guided = comparison;
+      } else if (farmReview &&
+          widget.fieldStatus != null &&
+          RegExp(r'profit|labham|laabham|ലാഭ').hasMatch(q)) {
+        localOnly = true;
+        _messages.last['localOnly'] = true;
+        guided = [
+          widget.fieldStatus!(),
+          L10n.get('For two buyers, say “compare offers”.',
+              'രണ്ട് വാങ്ങുന്നവരുണ്ടെങ്കിൽ “വില താരതമ്യം ചെയ്യാം” എന്ന് പറയൂ.'),
+          _budget.start(),
+        ].join(' ');
+      } else if (widget.checkSoil != null && SoilVoice.requested(q)) {
         guided = await widget.checkSoil!();
         if (!mounted || generation != _generation) return;
       } else if (command == VoiceCommand.readScreen &&
@@ -539,7 +803,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       if (requested != null) _style = requested;
       final guarded =
           (_brief ?? _field?.current.brief)?.fixedEstimateReply(question);
-      final estimate = guarded == null &&
+      final estimate = guided == null &&
+          guarded == null &&
           _conversation != null &&
           (ReplyStyle.estimateQuestion(q) ||
               (_lastEstimate && ReplyStyle.restatesLast(q)));
@@ -622,6 +887,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       _messages.add({
         'isUser': false,
         'text': answer,
+        if (localOnly) 'localOnly': true,
         'failed': failed,
         if (failed) 'retry': question
       });
@@ -668,12 +934,12 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       }
     }
     setState(() => _talking = true);
-    await TTSService.speak(spoken,
-        language: brief == null
-            ? AppState.language
-            : brief.ml
-                ? 'Malayalam'
-                : 'English');
+    await TTSService.speak(spoken, language: AppState.language);
+    if (TTSService.unavailableLocale.value != null && mounted) {
+      setState(() => _notice = L10n.get(
+          'Your phone does not have a voice installed for this language. You can still read the reply or install a voice in phone settings.',
+          'ഈ ഭാഷയ്ക്കുള്ള ശബ്ദം ഫോണിൽ ലഭ്യമല്ല. മറുപടി വായിക്കാം അല്ലെങ്കിൽ ഫോൺ ക്രമീകരണങ്ങളിൽ ശബ്ദം ഇൻസ്റ്റാൾ ചെയ്യാം.'));
+    }
     if (!mounted || generation != _generation) return;
     setState(() => _talking = false);
     if (mounted &&
@@ -711,6 +977,32 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     } else {
       await startListening();
     }
+  }
+
+  Future<void> _budgetTap() async {
+    var input = 'check profit';
+    if (_budget.active) {
+      final value = await showDialog<String>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(_budget.prompt),
+          content: TextField(
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.done,
+            onSubmitted: (s) => Navigator.pop(dialog, s),
+          ),
+        ),
+      );
+      if (!mounted || !_budget.active || value == null || value.trim().isEmpty) return;
+      input = value.trim();
+    }
+    setState(() {
+      _notice = null;
+      _speak = !TTSService.isMuted;
+      _handsFree = false;
+    });
+    await _sendQuestion(input);
   }
 
   void _pauseVoice() {
@@ -850,6 +1142,37 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     final planted = widget.plantedCrop?.trim();
 
     if (_voiceView) {
+      if (_live != null) {
+        return Scaffold(
+            backgroundColor: const Color(0xff092922),
+            body: SafeArea(
+                child: Column(children: [
+              const SizedBox(height: 24),
+              const Icon(Icons.graphic_eq, color: Colors.greenAccent, size: 60),
+              Text(
+                  !_connected
+                      ? L10n.get('Connecting…', 'ബന്ധിപ്പിക്കുന്നു…')
+                      : _answering
+                          ? L10n.get('Live · Speak to interrupt',
+                              'ലൈവ് · ഇടയ്ക്ക് സംസാരിക്കാം')
+                          : L10n.get('Live · Listening', 'ലൈവ് · കേൾക്കുന്നു'),
+                  style: const TextStyle(color: Colors.white, fontSize: 18)),
+              Expanded(
+                  child: SingleChildScrollView(
+                      reverse: true,
+                      padding: const EdgeInsets.all(24),
+                      child: Text(_liveCaption,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 23)))),
+              FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: Colors.red.shade800),
+                  onPressed: _endVoice,
+                  icon: const Icon(Icons.call_end),
+                  label: Text(L10n.get('End call', 'കോൾ അവസാനിപ്പിക്കൂ'))),
+              const SizedBox(height: 32),
+            ])));
+      }
       final last = _messages.last['text'] as String;
       final phase = _talking
           ? VoicePhase.speaking
@@ -865,7 +1188,20 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           builder: (_, draft, child) => FarmVoice(
               ml: AppState.language == 'Malayalam' || AppState.language == 'ml',
               place: farmDistrict,
+              live: !kIsWeb &&
+                      defaultTargetPlatform == TargetPlatform.android &&
+                      !_isLoading &&
+                      !_cloudBusy &&
+                      !TTSService.isMuted
+                  ? _startLive
+                  : null,
               phase: phase,
+              online: phase == VoicePhase.paused &&
+                      _notice != null &&
+                      !_micUnavailable &&
+                      !_cloudBusy
+                  ? _repeatOnline
+                  : null,
               caption: _notice ??
                   (draft.text.isNotEmpty
                       ? draft.text
@@ -873,6 +1209,9 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                           ? L10n.get('What’s on your mind today?',
                               'ഇന്ന് എന്താണ് പറയാനുള്ളത്?')
                           : last),
+              budget: phase == VoicePhase.paused && !_cloudBusy && !_isLoading
+                  ? _budgetTap : null,
+              entering: _budget.active,
               tools: phase == VoicePhase.paused
                   ? () {
                       _pauseVoice();
@@ -915,6 +1254,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                     }
                   : null,
               toggle: () {
+                if (_cloudBusy) return;
                 if (_isLoading) {
                   _generation++;
                   _messages.last['failed'] = true;

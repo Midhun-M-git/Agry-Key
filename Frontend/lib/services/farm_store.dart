@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import 'api_service.dart';
 import 'token_service.dart';
+import 'edge_knowledge_service.dart';
 
 class FarmStore {
   final String owner;
@@ -49,9 +50,10 @@ class FarmStore {
       'yieldKg': kg,
       'confirmed': true
     };
-    if (!await save('pending_$id', data))
+    if (!await save('pending_$id', data)) {
       throw StateError('Cannot save harvest');
-    await flush(first: id);
+    }
+    if (await EdgeKnowledgeService.canSync()) await flush(first: id);
     return !prefs.containsKey(key('pending_$id'));
   }
 
@@ -60,7 +62,10 @@ class FarmStore {
     try {
       final keys = pending.toList();
       for (final k in keys) {
-        if ((await open())?.owner != owner) return;
+        if ((await open())?.owner != owner ||
+            !await EdgeKnowledgeService.canSync()) {
+          return;
+        }
         final row = jsonDecode(prefs.getString(k)!);
         final single = first == row['observationId'];
         try {
@@ -83,7 +88,7 @@ class FarmStore {
           }
         } on ApiException catch (error) {
           if ([404, 409, 422].contains(error.statusCode)) {
-            await save('review_${row["observationId"]}', row);
+            if (!await save('review_${row["observationId"]}', row)) return;
             await prefs.remove(k);
             if (single) rethrow;
             continue;

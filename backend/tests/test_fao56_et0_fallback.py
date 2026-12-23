@@ -30,6 +30,19 @@ def test_hargreaves_samani_rejects_invalid_temperatures():
     ) is None
 
 
+def test_slow_primary_leaves_time_for_weather_fallback(monkeypatch):
+    async def hanging(*args):
+        await asyncio.Event().wait()
+
+    async def fallback(*args):
+        return {"is_climatology_fallback": True}
+
+    monkeypatch.setattr(farm_telemetry, "_json", hanging)
+    monkeypatch.setattr(farm_telemetry, "_nasa_power_weather_fallback", fallback)
+    result = asyncio.run(asyncio.wait_for(farm_telemetry._weather(10.78, 76.65), timeout=6))
+    assert result["is_climatology_fallback"]
+
+
 def test_weather_falls_back_to_nasa_power_and_fao56_when_open_meteo_fails(monkeypatch):
     async def fake_json(url, params):
         if "open-meteo" in url:

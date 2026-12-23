@@ -160,11 +160,12 @@ async def _nasa_power_weather_fallback(lat: float, lon: float) -> dict | None:
 async def _weather(lat, lon):
     day = today_ist()
     try:
-        raw = await _json(settings.OPEN_METEO_FORECAST_URL, {
+        # Reserve part of the eight-second cache deadline for the fallback.
+        raw = await asyncio.wait_for(_json(settings.OPEN_METEO_FORECAST_URL, {
             "latitude": lat, "longitude": lon, "timezone": "Asia/Kolkata", "forecast_days": 7,
             "current": "temperature_2m,soil_moisture_0_to_1cm",
             "daily": "et0_fao_evapotranspiration,temperature_2m_min,temperature_2m_max",
-        })
+        }), timeout=4)
         current = raw["current"]
         daily = raw["daily"]
         if daily["time"][0] == day.isoformat() and current["time"][:10] == day.isoformat():
@@ -190,11 +191,11 @@ async def _weather(lat, lon):
             moisture_source = "OPEN_METEO"
             if not _valid(moisture, 0, 1):
                 try:
-                    fb = await _nasa_power_weather_fallback(lat, lon)
+                    fb = await asyncio.wait_for(_nasa_power_weather_fallback(lat, lon), timeout=3)
                     if fb and _valid(fb.get("topsoil_m3_m3"), 0, 1):
                         moisture = fb["topsoil_m3_m3"]
                         moisture_source = "NASA_POWER_GWETTOP"
-                except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                except (asyncio.TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
                     pass
 
             return dict(
@@ -208,7 +209,7 @@ async def _weather(lat, lon):
                 is_climatology_fallback=False,
                 time=current["time"],
             )
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+    except (asyncio.TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
         pass
 
     return await _nasa_power_weather_fallback(lat, lon)

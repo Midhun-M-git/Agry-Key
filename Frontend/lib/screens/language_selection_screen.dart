@@ -6,6 +6,7 @@ import '../core/app_state.dart';
 import '../core/locale_provider.dart';
 import '../l10n/app_localizations.dart';
 import '../services/location_service.dart';
+import '../i18n/translations.dart';
 import 'role_selection_screen.dart';
 
 class LanguageSelectionScreen extends ConsumerStatefulWidget {
@@ -288,38 +289,15 @@ class _LanguageSelectionScreenState
                               _detecting ? null : _detectLocationAndPrompt,
                         ),
                       const SizedBox(height: 20),
-                      _buildLanguageTile(
-                        code: 'en',
-                        title: 'English',
-                        nativeSubtitle: 'Default language',
-                        isSelected: currentLocale.languageCode == 'en',
-                      ),
-                      _buildLanguageTile(
-                        code: 'ml',
-                        title: 'മലയാളം',
-                        nativeSubtitle: 'Malayalam',
-                        isSelected: currentLocale.languageCode == 'ml',
-                      ),
-                      _buildLanguageTile(
-                        code: 'ta',
-                        title: 'தமிழ்',
-                        nativeSubtitle: 'Tamil (தமிழ்)',
-                        isSelected: currentLocale.languageCode == 'ta',
-                      ),
-                      if (LanguageSelectionScreen.showUnreviewedLanguages) ...[
-                        _buildLanguageTile(
-                          code: 'hi',
-                          title: 'हिन्दी',
-                          nativeSubtitle: 'Hindi (Unreviewed translation)',
-                          isSelected: currentLocale.languageCode == 'hi',
-                        ),
-                        _buildLanguageTile(
-                          code: 'te',
-                          title: 'తెలుగు',
-                          nativeSubtitle: 'Telugu (Unreviewed translation)',
-                          isSelected: currentLocale.languageCode == 'te',
-                        ),
-                      ],
+                      ...supportedLanguages
+                          .map((language) => _buildLanguageTile(
+                                code: language.code,
+                                title: language.nativeName,
+                                nativeSubtitle:
+                                    '${language.englishName} · ${language.speechLocale.replaceAll('_', '-')}',
+                                isSelected:
+                                    currentLocale.languageCode == language.code,
+                              )),
                       const SizedBox(height: 24),
                       SizedBox(
                         width: double.infinity,

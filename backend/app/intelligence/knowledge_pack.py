@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 from typing import Any, Dict, List
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from app.intelligence.processing.evidence import market_evidence
+from app.intelligence.processing.evidence import market_evidence, today_ist, IST
+from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
 from app.models.economics import MarketPriceTrend
 from app.models.scheme import Scheme
+from app.services.agricultural_data_service import agricultural_data_service
 
 SCHEMA_VERSION = 1
 
@@ -154,23 +156,53 @@ def _fetch_verified_schemes(db: Session, state_clean: str) -> List[Dict[str, Any
     ]
 
 
+def _fetch_reference_crop_profiles(state_clean: str) -> List[Dict[str, Any]]:
+    """Include only catalog profiles with a cited planting window for this state."""
+    profiles = []
+    for crop in agricultural_data_service.list_supported_crops():
+        metadata = KAU_ICAR_SUPPLEMENTAL_METADATA.get(crop.crop_id, {})
+        windows = [
+            season for season in metadata.get("seasons", ())
+            if state_clean and state_clean.casefold() == season.region.split("/")[0].strip().casefold()
+        ]
+        if not windows:
+            continue
+        profiles.append({
+            "crop_key": crop.crop_id,
+            "name_en": crop.crop_name,
+            "season_window": sorted({season.season_name for season in windows}),
+            "duration_days": metadata.get("duration_days_typical"),
+            "source_id": metadata.get("duration_source_id") or next(iter(crop.source_ids), None),
+            "season_sources": sorted({season.source for season in windows}),
+        })
+    return sorted(profiles, key=lambda item: item["crop_key"])
+
+
 def build_knowledge_pack(
     db: Session,
     state: str,
     *,
     generated_at: datetime | None = None,
 ) -> Dict[str, Any]:
-    """Assemble a compact, provenance-tagged, SHA-256-signed Knowledge Pack for a state."""
+    """Assemble a compact, provenance-tagged pack with a SHA-256 integrity checksum."""
     state_clean = (state or "").strip()
-    ts = (generated_at or datetime.now(timezone.utc)).replace(microsecond=0)
+    # Both manifest and body are built in separate requests. A stable daily
+    # timestamp keeps their hash/version identical while the source rows stay
+    # unchanged, so clients do not redownload the same pack on every check.
+    ts = generated_at or datetime.combine(today_ist(), time.min, tzinfo=IST)
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    ts = ts.astimezone(timezone.utc).replace(microsecond=0)
 
     priors = _fetch_district_price_priors(db, state_clean)
     schemes = _fetch_verified_schemes(db, state_clean)
+    crop_profiles = _fetch_reference_crop_profiles(state_clean)
     districts = sorted({p["district"] for p in priors if p.get("district")})
 
     # Derive pack_version deterministically from content hash + date so unchanged
     # content yields identical versions and zero unnecessary mobile downloads.
     content: Dict[str, Any] = {
+        "crop_profiles": crop_profiles,
         "district_price_priors": priors,
         "schemes_summary": schemes,
         "navigation_synonyms": _OFFLINE_NAV_SYNONYMS,
@@ -186,7 +218,7 @@ def build_knowledge_pack(
             "districts": districts,
         },
         "generated_at": ts.isoformat(),
-        "data_quality": "VERIFIED_REFERENCE" if (priors or schemes) else "EMPTY_REFERENCE",
+        "data_quality": "VERIFIED_REFERENCE" if (priors or schemes or crop_profiles) else "EMPTY_REFERENCE",
         "content": content,
     }
     pack["sha256"] = compute_pack_sha256(pack)

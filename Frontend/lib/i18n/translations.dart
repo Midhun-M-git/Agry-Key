@@ -13,17 +13,146 @@ class AppLanguage {
 }
 
 const List<AppLanguage> supportedLanguages = [
-  AppLanguage(code: 'en', nativeName: 'English', englishName: 'English', speechLocale: 'en_IN'),
-  AppLanguage(code: 'ml', nativeName: 'മലയാളം', englishName: 'Malayalam', speechLocale: 'ml_IN'),
-  AppLanguage(code: 'ta', nativeName: 'தமிழ்', englishName: 'Tamil', speechLocale: 'ta_IN'),
-  AppLanguage(code: 'kn', nativeName: 'ಕನ್ನಡ', englishName: 'Kannada', speechLocale: 'kn_IN'),
-  AppLanguage(code: 'te', nativeName: 'తెలుగు', englishName: 'Telugu', speechLocale: 'te_IN'),
-  AppLanguage(code: 'hi', nativeName: 'हिन्दी', englishName: 'Hindi', speechLocale: 'hi_IN'),
-  AppLanguage(code: 'mr', nativeName: 'मराठी', englishName: 'Marathi', speechLocale: 'mr_IN'),
-  AppLanguage(code: 'gu', nativeName: 'ગુજરાતી', englishName: 'Gujarati', speechLocale: 'gu_IN'),
-  AppLanguage(code: 'bn', nativeName: 'বাংলা', englishName: 'Bengali', speechLocale: 'bn_IN'),
-  AppLanguage(code: 'pa', nativeName: 'ਪੰਜਾਬੀ', englishName: 'Punjabi', speechLocale: 'pa_IN'),
-  AppLanguage(code: 'or', nativeName: 'ଓଡ଼ିଆ', englishName: 'Odia', speechLocale: 'or_IN'),
+  AppLanguage(
+      code: 'en',
+      nativeName: 'English',
+      englishName: 'English',
+      speechLocale: 'en_IN'),
+  AppLanguage(
+      code: 'ml',
+      nativeName: 'മലയാളം',
+      englishName: 'Malayalam',
+      speechLocale: 'ml_IN'),
+  AppLanguage(
+      code: 'ta',
+      nativeName: 'தமிழ்',
+      englishName: 'Tamil',
+      speechLocale: 'ta_IN'),
+  AppLanguage(
+      code: 'kn',
+      nativeName: 'ಕನ್ನಡ',
+      englishName: 'Kannada',
+      speechLocale: 'kn_IN'),
+  AppLanguage(
+      code: 'te',
+      nativeName: 'తెలుగు',
+      englishName: 'Telugu',
+      speechLocale: 'te_IN'),
+  AppLanguage(
+      code: 'hi',
+      nativeName: 'हिन्दी',
+      englishName: 'Hindi',
+      speechLocale: 'hi_IN'),
+  AppLanguage(
+      code: 'mr',
+      nativeName: 'मराठी',
+      englishName: 'Marathi',
+      speechLocale: 'mr_IN'),
+  AppLanguage(
+      code: 'gu',
+      nativeName: 'ગુજરાતી',
+      englishName: 'Gujarati',
+      speechLocale: 'gu_IN'),
+  AppLanguage(
+      code: 'bn',
+      nativeName: 'বাংলা',
+      englishName: 'Bengali',
+      speechLocale: 'bn_IN'),
+  AppLanguage(
+      code: 'pa',
+      nativeName: 'ਪੰਜਾਬੀ',
+      englishName: 'Punjabi',
+      speechLocale: 'pa_IN'),
+  AppLanguage(
+      code: 'or',
+      nativeName: 'ଓଡ଼ିଆ',
+      englishName: 'Odia',
+      speechLocale: 'or_IN'),
+  AppLanguage(
+      code: 'as',
+      nativeName: 'অসমীয়া',
+      englishName: 'Assamese',
+      speechLocale: 'as_IN'),
+  AppLanguage(
+      code: 'ur',
+      nativeName: 'اردو',
+      englishName: 'Urdu',
+      speechLocale: 'ur_IN'),
+  AppLanguage(
+      code: 'ks',
+      nativeName: 'कॉशुर',
+      englishName: 'Kashmiri',
+      speechLocale: 'ks_IN'),
+  AppLanguage(
+      code: 'kok',
+      nativeName: 'कोंकणी',
+      englishName: 'Konkani',
+      speechLocale: 'kok_IN'),
+  AppLanguage(
+      code: 'doi',
+      nativeName: 'डोगरी',
+      englishName: 'Dogri',
+      speechLocale: 'doi_IN'),
+  AppLanguage(
+      code: 'mni',
+      nativeName: 'মৈতৈলোন্',
+      englishName: 'Manipuri (Meitei)',
+      speechLocale: 'mni_IN'),
+  AppLanguage(
+      code: 'brx',
+      nativeName: 'बड़ो',
+      englishName: 'Bodo',
+      speechLocale: 'brx_IN'),
+  AppLanguage(
+      code: 'sa',
+      nativeName: 'संस्कृतम्',
+      englishName: 'Sanskrit',
+      speechLocale: 'sa_IN'),
+  AppLanguage(
+      code: 'sat',
+      nativeName: 'ᱥᱟᱱᱛᱟᱲᱤ',
+      englishName: 'Santali',
+      speechLocale: 'sat_IN'),
+  AppLanguage(
+      code: 'mai',
+      nativeName: 'मैथिली',
+      englishName: 'Maithili',
+      speechLocale: 'mai_IN'),
+  AppLanguage(
+      code: 'ne',
+      nativeName: 'नेपाली',
+      englishName: 'Nepali',
+      speechLocale: 'ne_IN'),
+  AppLanguage(
+      code: 'sd',
+      nativeName: 'सिन्धी',
+      englishName: 'Sindhi',
+      speechLocale: 'sd_IN'),
+];
+
+const List<String> scheduledIndianLanguageCodes = [
+  'as',
+  'bn',
+  'brx',
+  'doi',
+  'gu',
+  'hi',
+  'kn',
+  'ks',
+  'kok',
+  'mai',
+  'ml',
+  'mni',
+  'mr',
+  'ne',
+  'or',
+  'pa',
+  'sa',
+  'sat',
+  'sd',
+  'ta',
+  'te',
+  'ur',
 ];
 
 class AppStrings {
@@ -291,7 +420,8 @@ const Map<String, AppStrings> _stringsByLang = {
   ),
 };
 
-AppStrings stringsFor(String code) => _stringsByLang[code] ?? _stringsByLang['en']!;
+AppStrings stringsFor(String code) =>
+    _stringsByLang[code] ?? _stringsByLang['en']!;
 
 String speechLocaleFor(String code) {
   for (final l in supportedLanguages) {

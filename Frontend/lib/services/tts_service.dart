@@ -9,6 +9,8 @@ class TTSService {
   static int _utterance = 0;
   static bool isMuted = false;
   static final ValueNotifier<bool> muteNotifier = ValueNotifier<bool>(false);
+  static final ValueNotifier<String?> unavailableLocale =
+      ValueNotifier<String?>(null);
 
   static Future<void> _init() async {
     if (_isInitialized) return;
@@ -67,6 +69,42 @@ class TTSService {
       case 'or-IN':
       case 'Odia':
         return 'or-IN';
+      case 'as':
+      case 'Assamese':
+        return 'as-IN';
+      case 'ur':
+      case 'Urdu':
+        return 'ur-IN';
+      case 'ks':
+      case 'Kashmiri':
+        return 'ks-IN';
+      case 'kok':
+      case 'Konkani':
+        return 'kok-IN';
+      case 'doi':
+      case 'Dogri':
+        return 'doi-IN';
+      case 'mni':
+      case 'Manipuri':
+        return 'mni-IN';
+      case 'brx':
+      case 'Bodo':
+        return 'brx-IN';
+      case 'sa':
+      case 'Sanskrit':
+        return 'sa-IN';
+      case 'sat':
+      case 'Santali':
+        return 'sat-IN';
+      case 'mai':
+      case 'Maithili':
+        return 'mai-IN';
+      case 'ne':
+      case 'Nepali':
+        return 'ne-IN';
+      case 'sd':
+      case 'Sindhi':
+        return 'sd-IN';
       default:
         return 'en-IN';
     }
@@ -78,7 +116,9 @@ class TTSService {
     try {
       final bcp47 = getLocaleForLanguage(languageCode);
       _activeLocale = bcp47;
-      await _tts.setLanguage(bcp47);
+      final available = await _tts.isLanguageAvailable(bcp47);
+      unavailableLocale.value = available == true ? null : bcp47;
+      if (available == true) await _tts.setLanguage(bcp47);
     } catch (_) {}
   }
 
@@ -87,19 +127,26 @@ class TTSService {
   static Future<void> speak(String text, {String? language}) async {
     if (isMuted || text.isEmpty) return;
     final id = ++_utterance;
+    final locale = language == null && _activeLocale != null
+        ? _activeLocale!
+        : getLocaleForLanguage(language);
     await _init();
     if (id != _utterance || isMuted) return;
 
     try {
-      final locale = language == null && _activeLocale != null
-          ? _activeLocale!
-          : getLocaleForLanguage(language);
+      final available = await _tts.isLanguageAvailable(locale);
+      if (available != true) {
+        unavailableLocale.value = locale;
+        return;
+      }
+      unavailableLocale.value = null;
       await _tts.setLanguage(locale);
       if (id == _utterance && !isMuted) await _tts.speak(text);
     } catch (e) {
       debugPrint('[TTSService] Speak error: $e');
       try {
         if (id != _utterance || isMuted) return;
+        unavailableLocale.value = locale;
         await _tts.setLanguage('en-IN');
         if (id == _utterance && !isMuted) await _tts.speak(text);
       } catch (_) {}

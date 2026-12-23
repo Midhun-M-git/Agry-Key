@@ -1,3 +1,6 @@
+import 'dart:typed_data' show BytesBuilder;
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,21 +14,25 @@ import '../core/api_config.dart';
 /// Lightweight, crash-safe offline Knowledge Pack client designed for 3 GB RAM
 /// phones (zero background polling, atomic SHA-256 swap, fast-network gated).
 class EdgeKnowledgePack {
+  final int schemaVersion;
   final String state;
   final String packVersion;
   final String generatedAt;
   final String dataQuality;
   final String sha256;
+  final List<Map<String, dynamic>> cropProfiles;
   final List<Map<String, dynamic>> districtPricePriors;
   final List<Map<String, dynamic>> schemesSummary;
   final Map<String, Map<String, String>> navigationSynonyms;
 
   const EdgeKnowledgePack({
+    required this.schemaVersion,
     required this.state,
     required this.packVersion,
     required this.generatedAt,
     required this.dataQuality,
     required this.sha256,
+    required this.cropProfiles,
     required this.districtPricePriors,
     required this.schemesSummary,
     required this.navigationSynonyms,
@@ -34,9 +41,12 @@ class EdgeKnowledgePack {
   factory EdgeKnowledgePack.fromJson(Map<String, dynamic> json) {
     final region = json['region'] as Map<String, dynamic>? ?? const {};
     final content = json['content'] as Map<String, dynamic>? ?? const {};
-    final rawPriors = content['district_price_priors'] as List<dynamic>? ?? const [];
+    final rawPriors =
+        content['district_price_priors'] as List<dynamic>? ?? const [];
+    final rawCrops = content['crop_profiles'] as List<dynamic>? ?? const [];
     final rawSchemes = content['schemes_summary'] as List<dynamic>? ?? const [];
-    final rawNav = content['navigation_synonyms'] as Map<String, dynamic>? ?? const {};
+    final rawNav =
+        content['navigation_synonyms'] as Map<String, dynamic>? ?? const {};
 
     final nav = <String, Map<String, String>>{};
     rawNav.forEach((lang, value) {
@@ -48,11 +58,16 @@ class EdgeKnowledgePack {
     });
 
     return EdgeKnowledgePack(
+      schemaVersion: (json['schema_version'] as num?)?.toInt() ?? 0,
       state: (region['state'] ?? '').toString(),
       packVersion: (json['pack_version'] ?? '').toString(),
       generatedAt: (json['generated_at'] ?? '').toString(),
       dataQuality: (json['data_quality'] ?? 'EMPTY_REFERENCE').toString(),
       sha256: (json['sha256'] ?? '').toString(),
+      cropProfiles: rawCrops
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(),
       districtPricePriors: rawPriors
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
@@ -76,7 +91,33 @@ enum KnowledgeSyncStatus {
 }
 
 class EdgeKnowledgeService {
-  final http.Client _client;
+  static const int maxPackBytes = 2000000;
+  static Future<bool> canSync() async {
+    try {
+      return await const MethodChannel('agrikey/sync')
+                  .invokeMethod<bool>('allowed') ==
+              true &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<int>> _read(String url, int limit) async {
+    final response = await _client.send(http.Request('GET', Uri.parse(url)));
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.stream) {
+      if (response.statusCode != 200 || bytes.length + chunk.length > limit) {
+        throw const FormatException();
+      }
+      bytes.add(chunk);
+    }
+    return bytes.takeBytes();
+  }
+
+  void close() => _transport?.close();
+  http.Client? _transport;
+  http.Client get _client => _transport ??= http.Client();
   final Future<Directory> Function() _directoryProvider;
   final DateTime Function() _now;
   final String _baseUrl;
@@ -86,8 +127,9 @@ class EdgeKnowledgeService {
     Future<Directory> Function()? directoryProvider,
     DateTime Function()? now,
     String? baseUrl,
-  })  : _client = client ?? http.Client(),
-        _directoryProvider = directoryProvider ?? getApplicationDocumentsDirectory,
+  })  : _transport = client,
+        _directoryProvider =
+            directoryProvider ?? getApplicationDocumentsDirectory,
         _now = now ?? DateTime.now,
         _baseUrl = baseUrl ?? ApiConfig.baseUrl;
 
@@ -122,12 +164,26 @@ class EdgeKnowledgeService {
 
   Future<EdgeKnowledgePack?> loadLocalPack(String state) async {
     try {
-      final file = await _packFile(state).timeout(const Duration(milliseconds: 500));
-      if (!await file.exists()) return null;
-      final decoded = jsonDecode(await file.readAsString());
+      final file = await _packFile(state);
+      // One bounded read avoids repeated platform round trips for small packs.
+      // Keep larger reads asynchronous so they don't stall the first frame.
+      final length = file.lengthSync();
+      if (length <= 0 || length > maxPackBytes) return null;
+      final bytes =
+          length <= 128 * 1024 ? file.readAsBytesSync() : await file.readAsBytes();
+      if (bytes.length != length) return null;
+      final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is! Map<String, dynamic>) return null;
+      final region = decoded['region'];
+      if (decoded['schema_version'] != 1 ||
+          region is! Map ||
+          (region['state'] ?? '').toString().toLowerCase() !=
+              state.trim().toLowerCase()) {
+        return null;
+      }
       final expectedHash = (decoded['sha256'] ?? '').toString();
-      if (expectedHash.isEmpty || computeCanonicalSha256(decoded) != expectedHash) {
+      if (expectedHash.isEmpty ||
+          computeCanonicalSha256(decoded) != expectedHash) {
         return null;
       }
       return EdgeKnowledgePack.fromJson(decoded);
@@ -136,7 +192,7 @@ class EdgeKnowledgeService {
     }
   }
 
-  /// Sync only when explicitly allowed (fast network/Wi-Fi + battery > 20%).
+  /// Sync only when the caller's fast-network gate is open.
   /// Never overwrites a valid active pack with corrupted or partial data.
   Future<KnowledgeSyncStatus> syncIfAllowed(
     String state, {
@@ -152,20 +208,29 @@ class EdgeKnowledgeService {
     if (!force) {
       final lastMs = prefs.getInt(lastKey);
       if (lastMs != null) {
-        final elapsed = _now().difference(DateTime.fromMillisecondsSinceEpoch(lastMs));
+        final elapsed =
+            _now().difference(DateTime.fromMillisecondsSinceEpoch(lastMs));
         if (elapsed < minInterval) return KnowledgeSyncStatus.skippedThrottled;
       }
     }
 
     final encodedState = Uri.encodeComponent(state.trim());
     try {
-      final manifestResp = await _client
-          .get(Uri.parse('$_baseUrl/api/v1/knowledge-pack/$encodedState/manifest'))
-          .timeout(const Duration(seconds: 8));
-      if (manifestResp.statusCode != 200) return KnowledgeSyncStatus.failed;
-      final manifest = jsonDecode(utf8.decode(manifestResp.bodyBytes)) as Map<String, dynamic>;
+      final manifest = jsonDecode(utf8.decode(await _read(
+              '$_baseUrl/api/v1/knowledge-pack/$encodedState/manifest', 4096)
+          .timeout(const Duration(seconds: 8)))) as Map<String, dynamic>;
       final remoteVersion = (manifest['pack_version'] ?? '').toString();
       final remoteHash = (manifest['sha256'] ?? '').toString();
+      final remoteState = (manifest['state'] ?? '').toString();
+      final size = (manifest['size_bytes'] as num?)?.toInt();
+      if (remoteVersion.isEmpty ||
+          !RegExp(r'^[a-f0-9]{64}$').hasMatch(remoteHash) ||
+          remoteState.toLowerCase() != state.trim().toLowerCase() ||
+          size == null ||
+          size <= 0 ||
+          size > maxPackBytes) {
+        return KnowledgeSyncStatus.failed;
+      }
 
       final current = await loadLocalPack(state);
       if (current != null &&
@@ -175,13 +240,19 @@ class EdgeKnowledgeService {
         return KnowledgeSyncStatus.alreadyCurrent;
       }
 
-      final packResp = await _client
-          .get(Uri.parse('$_baseUrl/api/v1/knowledge-pack/$encodedState'))
+      final bytes = await _read(
+              '$_baseUrl/api/v1/knowledge-pack/$encodedState', maxPackBytes)
           .timeout(const Duration(seconds: 15));
-      if (packResp.statusCode != 200) return KnowledgeSyncStatus.failed;
-
-      final decoded = jsonDecode(utf8.decode(packResp.bodyBytes));
+      final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is! Map<String, dynamic>) return KnowledgeSyncStatus.failed;
+      final region = decoded['region'];
+      if (decoded['schema_version'] != 1 ||
+          decoded['pack_version'] != remoteVersion ||
+          region is! Map ||
+          (region['state'] ?? '').toString().toLowerCase() !=
+              state.trim().toLowerCase()) {
+        return KnowledgeSyncStatus.failed;
+      }
 
       final actualHash = computeCanonicalSha256(decoded);
       final declaredHash = (decoded['sha256'] ?? '').toString();
@@ -189,6 +260,12 @@ class EdgeKnowledgeService {
         return KnowledgeSyncStatus.rejectedHashMismatch;
       }
 
+      if (bytes.length != size) return KnowledgeSyncStatus.failed;
+      final pack = EdgeKnowledgePack.fromJson(decoded);
+      if (DateTime.tryParse(pack.generatedAt) == null ||
+          pack.districtPricePriors.any((row) => row['is_live'] != false)) {
+        return KnowledgeSyncStatus.failed;
+      }
       final tmpFile = await _packFile(state, tmp: true);
       final activeFile = await _packFile(state);
       await tmpFile.writeAsString(jsonEncode(decoded), flush: true);

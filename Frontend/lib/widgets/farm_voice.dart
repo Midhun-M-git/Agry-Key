@@ -50,7 +50,9 @@ class FarmVoice extends StatelessWidget {
   final VoicePhase phase;
   final String caption, place;
   final VoidCallback toggle, close, chat;
-  final VoidCallback? replay, settings, retry, tools;
+  final VoidCallback? replay, settings, retry, tools, online, live;
+  final VoidCallback? budget;
+  final bool entering;
   const FarmVoice(
       {super.key,
       required this.ml,
@@ -61,6 +63,10 @@ class FarmVoice extends StatelessWidget {
       required this.close,
       required this.chat,
       this.tools,
+      this.budget,
+      this.entering = false,
+      this.online,
+      this.live,
       this.settings,
       this.retry,
       this.replay});
@@ -102,6 +108,13 @@ class FarmVoice extends StatelessWidget {
                                 onPressed: chat,
                                 icon: const Icon(
                                     Icons.chat_bubble_outline_rounded)),
+                            if (live != null)
+                              TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                      foregroundColor: Colors.white),
+                                  onPressed: live,
+                                  icon: const Icon(Icons.graphic_eq),
+                                  label: Text(t('Live', 'ലൈവ്'))),
                             Expanded(
                                 child: Text(
                                     place.isEmpty
@@ -216,6 +229,14 @@ class FarmVoice extends StatelessWidget {
                                                     color: Colors.white,
                                                     fontSize: 21,
                                                     height: 1.5)),
+                                            if (budget != null)
+                                              FilledButton.tonalIcon(
+                                                onPressed: budget,
+                                                icon: Icon(entering ? Icons.dialpad : Icons.calculate),
+                                                label: Text(entering
+                                                    ? t('Enter number', 'സംഖ്യ നൽകാം')
+                                                    : t('Check profit', 'ലാഭം നോക്കാം')),
+                                              ),
                                             if (tools != null)
                                               FilledButton.tonalIcon(
                                                   onPressed: tools,
@@ -231,6 +252,14 @@ class FarmVoice extends StatelessWidget {
                                                   label: Text(t(
                                                       'Microphone settings',
                                                       'മൈക്ക് ക്രമീകരണം'))),
+                                            if (online != null)
+                                              FilledButton.tonalIcon(
+                                                  onPressed: online,
+                                                  icon: const Icon(
+                                                      Icons.cloud_outlined),
+                                                  label: Text(t(
+                                                      'Repeat with Gemini',
+                                                      'Gemini വഴി വീണ്ടും പറയാം'))),
                                             if (retry != null)
                                               FilledButton.tonalIcon(
                                                   onPressed: retry,

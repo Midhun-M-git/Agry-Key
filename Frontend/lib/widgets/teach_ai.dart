@@ -64,9 +64,10 @@ class _TeachAIState extends State<TeachAI> {
       await store?.save(key, fresh);
       show(fresh);
     } catch (_) {
-      if (mounted && options.isEmpty)
+      if (mounted && options.isEmpty) {
         setState(() => error = tr(
             'Connect once to load crops.', 'വിളകൾ കാണാൻ ഒരിക്കൽ നെറ്റ് വേണം.'));
+      }
     }
   }
 
@@ -86,20 +87,22 @@ class _TeachAIState extends State<TeachAI> {
       final sent = await store!.submit(
           widget.plotId, crop!, day.toIso8601String().substring(0, 10), weight);
       if (complete) await widget.onCompleted?.call();
-      if (mounted)
+      if (mounted) {
         Navigator.pop(
             context,
             sent
                 ? tr('Harvest saved', 'വിളവ് ചേർത്തു')
                 : tr('Saved here. Will send when online.',
                     'ഫോണിൽ സൂക്ഷിച്ചു. നെറ്റ് വരുമ്പോൾ അയക്കും.'));
+      }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           saving = false;
           error = tr('Could not send. Check the plot and date.',
               'സ്ഥലവും തീയതിയും നോക്കൂ.');
         });
+      }
     }
   }
 
@@ -120,6 +123,12 @@ class _TeachAIState extends State<TeachAI> {
                       'ഈ സ്ഥലത്ത് ആകെ എത്ര കിട്ടി? ശരിക്കും കിട്ടിയ തൂക്കം മാത്രം പറയൂ.')),
                   if (options.isEmpty && error == null)
                     const LinearProgressIndicator(),
+                  if (store != null &&
+                      store!.prefs
+                          .getKeys()
+                          .any((key) => key.startsWith(store!.key('review_'))))
+                    const Text(
+                        'A saved harvest needs review. Check the plot, date and weight before submitting again.'),
                   if (store?.pending.isNotEmpty == true)
                     Text(tr('Saved harvests waiting to send',
                         'അയക്കാൻ ബാക്കിയുണ്ട്')),
@@ -176,8 +185,9 @@ class _TeachAIState extends State<TeachAI> {
                             initialDate: day,
                             firstDate: DateTime(1900),
                             lastDate: DateTime.now());
-                        if (chosen != null && mounted)
+                        if (chosen != null && mounted) {
                           setState(() => day = chosen);
+                        }
                       }),
                   TextField(
                       controller: kg,
