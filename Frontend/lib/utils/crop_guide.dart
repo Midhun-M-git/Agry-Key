@@ -4,7 +4,8 @@ class CropGuideItem {
   final String name;
   final CropBrief? brief;
   final String check;
-  const CropGuideItem(this.name, this.brief, this.check);
+  final String? history;
+  const CropGuideItem(this.name, this.brief, this.check, [this.history]);
 }
 
 /// Snapshot of the cards on one plot. Never infer a price for an unpriced crop.
@@ -29,9 +30,12 @@ class CropGuide {
   String get summary {
     final b = current.brief;
     if (b == null) {
+      if (current.history != null) {
+        return "${current.name}. ${current.check} ${current.history}";
+      }
       return t(
-          '${current.name}. I cannot estimate profit reliably yet. ${current.check}',
-          '${current.name}. ലാഭം കണക്കാക്കാൻ വിവരം പോരാ. ${current.check}');
+          '${current.name}. ${current.check} I cannot estimate profit reliably yet.',
+          '${current.name}. ${current.check} ലാഭം കണക്കാക്കാൻ വിവരം പോരാ.');
     }
     final s = b.scenario;
     final amount = b.money(b.earnings.abs());
@@ -123,7 +127,12 @@ class CropGuide {
       return current.brief?.why ?? summary;
     }
     if (opens(q)) return '$summary $help';
-    if (current.brief == null) return '$summary $help';
+    // A new subject must reach chat, even if this crop lacks a price.
+    if (current.brief == null &&
+        RegExp(r'profit|earnings|income|how much|ലാഭം|വരുമാനം|കിട്ടും')
+            .hasMatch(q)) {
+      return summary;
+    }
     return null;
   }
 }

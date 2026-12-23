@@ -34,6 +34,21 @@ class ApiService {
   static const Duration defaultTimeout = Duration(seconds: 15);
   static const Duration decisionPlanningTimeout = Duration(seconds: 30);
 
+  // Start the service while the farmer chooses a language. No tokens or
+  // location are sent and startup never waits on the network.
+  static Future<void> warmUp() async {
+    final client = _client();
+    try {
+      await client
+          .head(Uri.parse('${ApiConfig.baseUrl}/api/v1/health/liveness'))
+          .timeout(const Duration(seconds: 90));
+    } catch (_) {
+      // The first foreground request handles connectivity and recovery.
+    } finally {
+      _closeIfOwned(client);
+    }
+  }
+
   /// Optional HTTP client override for unit tests.
   static http.Client? clientOverride;
 
@@ -252,7 +267,15 @@ class ApiService {
               .timeout(timeout);
         case 'GET':
         default:
-          return await client.get(uri, headers: headers).timeout(timeout);
+          final response =
+              await client.get(uri, headers: headers).timeout(timeout);
+          if (method.toUpperCase() == 'GET' &&
+              const {502, 503, 504}.contains(response.statusCode) &&
+              !response.headers.containsKey('retry-after')) {
+            await Future<void>.delayed(const Duration(milliseconds: 700));
+            return await client.get(uri, headers: headers).timeout(timeout);
+          }
+          return response;
       }
     } finally {
       _closeIfOwned(client);
@@ -266,7 +289,7 @@ class ApiService {
       final uri = Uri.parse('${ApiConfig.baseUrl}$endpoint');
       final response = requireAuth
           ? await requestWithAuth(method: 'GET', uri: uri)
-          : await http.get(uri);
+          : await _sendRaw('GET', uri, {}, null);
 
       if (response.statusCode >= 200 && response.statusCode < 300) {
         return decodeJsonUtf8(response) as Map<String, dynamic>;
@@ -434,22 +457,24 @@ class ApiService {
     required String preferredLanguage,
   }) async {
     try {
-      final response = await http.post(
-        Uri.parse(
-          '${ApiConfig.baseUrl}/api/v1/auth/register',
-        ),
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({
-          "phone_number": phoneNumber,
-          "password": password,
-          "otp": otp,
-          "full_name": fullName,
-          "role": role,
-          "preferred_language": preferredLanguage,
-        }),
-      ).timeout(const Duration(seconds: 20));
+      final response = await http
+          .post(
+            Uri.parse(
+              '${ApiConfig.baseUrl}/api/v1/auth/register',
+            ),
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              "phone_number": phoneNumber,
+              "password": password,
+              "otp": otp,
+              "full_name": fullName,
+              "role": role,
+              "preferred_language": preferredLanguage,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
 
       final data = decodeJsonUtf8(response);
       if (response.statusCode == 200 || response.statusCode == 201) {
@@ -458,7 +483,8 @@ class ApiService {
 
       return {
         "success": false,
-        "message": data["detail"] is String ? data["detail"] : "Registration failed",
+        "message":
+            data["detail"] is String ? data["detail"] : "Registration failed",
       };
     } catch (e) {
       return {
@@ -479,8 +505,7 @@ class ApiService {
         'longitude': longitude.toString(),
       },
     );
-    final response =
-        await _client().get(uri).timeout(const Duration(seconds: 12));
+    final response = await _sendRaw('GET', uri, {}, null);
     if (response.statusCode != 200) {
       throw ApiException(
         statusCode: response.statusCode,
@@ -493,17 +518,78 @@ class ApiService {
   static Future<List<Map<String, dynamic>>> searchPlaces(String query) async {
     final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/geo/search')
         .replace(queryParameters: {'query': query});
-    final response =
-        await _client().get(uri).timeout(const Duration(seconds: 12));
-    if (response.statusCode != 200) {
-      throw ApiException(
-        statusCode: response.statusCode,
-        message: 'Place search is temporarily unavailable',
-      );
+    try {
+      final response = await _sendRaw('GET', uri, {}, null);
+      if (response.statusCode == 200) {
+        final payload = decodeJsonUtf8(response) as Map<String, dynamic>;
+        final results = payload['results'] as List<dynamic>? ?? const [];
+        return results
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+      }
+      if (response.statusCode < 500) {
+        throw ApiException(
+            statusCode: response.statusCode,
+            message: 'Place search is temporarily unavailable');
+      }
+    } on ApiException {
+      rethrow;
+    } on Exception {
+      // A public place name can still be resolved by the weather geocoder.
     }
-    final payload = decodeJsonUtf8(response) as Map<String, dynamic>;
-    final results = payload['results'] as List<dynamic>? ?? const [];
-    return results.whereType<Map<String, dynamic>>().toList(growable: false);
+    final name = query.trim();
+    if (name.length < 2 ||
+        name.length > 70 ||
+        !RegExp(r'^[\p{L}\p{M} .-]+$', unicode: true).hasMatch(name)) {
+      throw const ApiException(
+          message: 'Search with only a town or village name.');
+    }
+    // Never forward session headers, coordinates, phone numbers or street addresses.
+    final lookup = Uri.https('geocoding-api.open-meteo.com', '/v1/search',
+        {'name': name, 'countryCode': 'IN', 'count': '5', 'language': 'en'});
+    final response = await _sendRaw('GET', lookup, {}, null,
+        timeout: const Duration(seconds: 6));
+    if (response.statusCode != 200) {
+      throw const ApiException(
+          message: 'Place search is temporarily unavailable');
+    }
+    final data = decodeJsonUtf8(response) as Map<String, dynamic>;
+    final choices = <Map<String, dynamic>>[];
+    for (final place in (data['results'] as List? ?? []).whereType<Map>()) {
+      final lat = place['latitude'], lon = place['longitude'];
+      final town = place['name'],
+          district = place['admin2'],
+          state = place['admin1'];
+      if (place['country_code'] != 'IN' ||
+          lat is! num ||
+          lon is! num ||
+          !lat.isFinite ||
+          !lon.isFinite ||
+          lat < 6 ||
+          lat > 38 ||
+          lon < 68 ||
+          lon > 98 ||
+          town is! String ||
+          district is! String ||
+          state is! String ||
+          town.trim().isEmpty ||
+          district.trim().isEmpty ||
+          state.trim().isEmpty ||
+          !(place['feature_code'] ?? '').toString().startsWith('PPL')) {
+        continue;
+      }
+      choices.add({
+        'locality': town,
+        'district': district,
+        'state': state,
+        'latitude': lat,
+        'longitude': lon,
+        'formatted_address':
+            '$town, $district, $state · GeoNames via Open-Meteo',
+        'source': 'Open-Meteo / GeoNames'
+      });
+    }
+    return choices;
   }
 
   static Future<Map<String, dynamic>> detectLanguage({
@@ -545,11 +631,13 @@ class ApiService {
     String languageCode,
   ) async {
     try {
-      final response = await http.get(
-        Uri.parse(
-          '${ApiConfig.baseUrl}/api/v1/i18n/translations?lang=$languageCode',
-        ),
-      );
+      final response = await _sendRaw(
+          'GET',
+          Uri.parse(
+            '${ApiConfig.baseUrl}/api/v1/i18n/translations?lang=$languageCode',
+          ),
+          {},
+          null);
 
       if (response.statusCode == 200) {
         return decodeJsonUtf8(response);

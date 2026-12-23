@@ -1,3 +1,5 @@
+import 'package:shared_preferences/shared_preferences.dart';
+import '../core/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/app_state.dart';
@@ -30,7 +32,9 @@ class _ThemeSelectionScreenState extends ConsumerState<ThemeSelectionScreen> {
         margin: const EdgeInsets.all(8),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: isSelected ? color.withValues(alpha: 0.2) : Colors.white,
+          color: isSelected
+              ? color.withValues(alpha: 0.2)
+              : Theme.of(context).colorScheme.surface,
           border: Border.all(
             color: isSelected ? color : Colors.grey.shade300,
             width: 2,
@@ -143,7 +147,11 @@ class _ThemeSelectionScreenState extends ConsumerState<ThemeSelectionScreen> {
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: () {
+                onPressed: () async {
+                  final prefs = await SharedPreferences.getInstance();
+                  if (!context.mounted) return;
+                  await prefs.setString(AppTheme.preferenceKey, selectedTheme);
+                  if (!context.mounted) return;
                   ref.read(userProvider.notifier).update(
                         selectedTheme: selectedTheme,
                       );
@@ -156,7 +164,7 @@ class _ThemeSelectionScreenState extends ConsumerState<ThemeSelectionScreen> {
                     ),
                   );
 
-                  // Dashboard navigation here later
+                  Navigator.maybePop(context);
                 },
                 child: const Text("Continue"),
               ),

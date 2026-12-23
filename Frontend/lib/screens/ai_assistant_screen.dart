@@ -1,3 +1,9 @@
+import '../utils/farm_tool.dart';
+import 'all_services_screen.dart';
+import 'package:geolocator/geolocator.dart';
+import '../widgets/farm_voice.dart';
+import '../services/planting_cycle.dart';
+import '../utils/soil_voice.dart';
 import '../services/mic_turn.dart';
 import '../utils/crop_guide.dart';
 import '../utils/reply_style.dart';
@@ -42,6 +48,12 @@ bool usableChatReply(Object? value, String question) {
 }
 
 class AIAssistantScreen extends ConsumerStatefulWidget {
+  final bool voiceFirst;
+  final VoidCallback? onHarvest;
+  final Future<void> Function(FarmTool)? onTool;
+  final CropGuide? Function()? fieldGuide;
+  final Future<String?> Function()? checkSoil;
+  final String? Function()? screenSummary;
   final http.Client? client;
   final String? plantedCrop;
   final String? initialQuestion;
@@ -51,6 +63,12 @@ class AIAssistantScreen extends ConsumerStatefulWidget {
   const AIAssistantScreen(
       {super.key,
       this.client,
+      this.voiceFirst = false,
+      this.onTool,
+      this.onHarvest,
+      this.checkSoil,
+      this.fieldGuide,
+      this.screenSummary,
       this.brief,
       this.guide,
       this.plantedCrop,
@@ -67,6 +85,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   final ScrollController _scrollController = ScrollController();
   late stt.SpeechToText speech;
   CropBrief? get _brief => widget.guide?.current.brief ?? widget.brief;
+  bool _voiceView = false;
+  String? _notice;
+  bool _micUnavailable = false;
+  CropGuide? _field;
   bool isListening = false;
   MicTurn? _turn;
   int _silences = 0;
@@ -112,6 +134,14 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       return;
     }
     _welcome();
+    if (widget.voiceFirst) {
+      _voiceView = true;
+      _handsFree = true;
+      _speak = !TTSService.isMuted;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _handsFree && _generation == 0) startListening();
+      });
+    }
     if (widget.initialQuestion != null && widget.initialAnswer != null) {
       _messages.add({'isUser': true, 'text': widget.initialQuestion});
       _messages.add({'isUser': false, 'text': widget.initialAnswer});
@@ -141,6 +171,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   void _endVoice() {
     _micSession++;
+    _turn?.close();
     _talking = false;
     if (isListening) stopListening();
     if (_speak) TTSService.stop();
@@ -184,14 +215,24 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       return;
     }
     setState(() {
+      if (_voiceView) {
+        _notice = L10n.get('I missed that. Tap the mic and say it again.',
+            'കേൾക്കാൻ കഴിഞ്ഞില്ല. മൈക്ക് തൊട്ട് ഒന്നുകൂടി പറയാമോ?');
+        questionController.clear();
+      }
       isListening = false;
       _handsFree = false;
     });
     if (_speak && !_talking) {
       TTSService.speak(L10n.get(
-          'I missed that. Tap the microphone to try again.',
-          'വ്യക്തമായി കേട്ടില്ല. വീണ്ടും പറയാൻ മൈക്ക് അമർത്തൂ.'));
+          _voiceView
+              ? 'I missed that. Tap the mic to try again or open the grid and hold a picture to hear its name.'
+              : 'I missed that. Tap the microphone to try again.',
+          _voiceView
+              ? 'കേട്ടില്ല. വീണ്ടും പറയാൻ മൈക്ക് തൊടൂ. അല്ലെങ്കിൽ സേവനങ്ങൾ തുറന്ന് ചിത്രത്തിൽ അമർത്തിപ്പിടിച്ചാൽ പേര് കേൾക്കാം.'
+              : 'വ്യക്തമായി കേട്ടില്ല. വീണ്ടും പറയാൻ മൈക്ക് അമർത്തൂ.'));
     }
+    if (_voiceView) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(L10n.get(
             'I missed that. Tap the mic to repeat, or choose a question.',
@@ -218,7 +259,9 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       if (!available) throw StateError('speech unavailable');
       setState(() {
         isListening = true;
-        _speak = true;
+        _notice = null;
+        _micUnavailable = false;
+        _speak = !TTSService.isMuted;
       });
       final generation = duringReply ? _generation : ++_generation;
       final turn = _turn = MicTurn();
@@ -306,6 +349,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             'The microphone is unavailable. Check microphone access in settings.',
             'മൈക്ക് ലഭ്യമല്ല. ഫോണിലെ ക്രമീകരണങ്ങളിൽ മൈക്കിന് അനുമതി ഉണ്ടോ എന്ന് നോക്കൂ.'));
       }
+      if (_voiceView) {
+        _micUnavailable = true;
+        setState(() => _notice = L10n.get(
+            'I can’t hear you yet. Check microphone access and speech recognition on this phone, then tap the mic.',
+            'ശബ്ദം കേൾക്കുന്നില്ല. ഫോണിൽ മൈക്കിനും ശബ്ദം തിരിച്ചറിയാനും അനുമതിയുണ്ടോ എന്ന് നോക്കൂ. വീണ്ടും മൈക്ക് തൊടൂ.'));
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(L10n.get(
               'Microphone unavailable. Tap a question or type.',
@@ -324,9 +374,72 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   Future<void> _sendQuestion(String text) async {
     final question = text.trim();
     if (question.isEmpty || _isLoading || isListening) return;
-    final guide = widget.guide;
     final q = CropGuide.clean(question);
-    if (guide != null) {
+    questionController.clear();
+    final tool = FarmTool.requested(q);
+    if (tool != null && !SoilVoice.requested(q) && !CropGuide.opens(q)) {
+      if (tool == FarmTool.harvest && widget.onHarvest == null) {
+        _notice = L10n.get('Choose your field before recording the harvest.',
+            'വിളവ് ചേർക്കാൻ ആദ്യം കൃഷിയിടം തിരഞ്ഞെടുക്കൂ.');
+        setState(() {});
+        await _readAndListen(_notice!, _generation);
+        return;
+      }
+      _pauseVoice();
+      if (tool == FarmTool.chat) {
+        setState(() => _voiceView = false);
+        _scrollToBottom();
+        return;
+      }
+      if (tool == FarmTool.harvest) {
+        widget.onHarvest!();
+      } else if (widget.onTool != null) {
+        await widget.onTool!(tool);
+      } else {
+        await Navigator.push(
+            context,
+            MaterialPageRoute(
+                builder: (_) => farmDestination(tool,
+                    planted: widget.plantedCrop, harvest: widget.onHarvest)));
+      }
+      return;
+    }
+    if (_voiceView &&
+        const {'help', 'what can you do', 'സഹായം', 'എന്തൊക്കെ ചെയ്യാം'}
+            .contains(q)) {
+      final hint = L10n.get(
+          'Ask about your field, or say show my orders, open the farm map, or show all services.',
+          'കൃഷിയെക്കുറിച്ച് എന്തും ചോദിക്കാം. ഓർഡറുകൾ കാണിക്കൂ, മാപ്പ് തുറക്കൂ, അല്ലെങ്കിൽ എല്ലാ സേവനങ്ങളും കാണിക്കൂ എന്നും പറയാം.');
+      setState(() => _messages.add({'isUser': false, 'text': hint}));
+      await _readAndListen(hint, _generation);
+      return;
+    }
+    if (widget.fieldGuide != null) {
+      final crop = declaredPlanting(question);
+      if (crop != null && Navigator.canPop(context)) {
+        _endVoice();
+        Navigator.pop(context, crop);
+        return;
+      }
+    }
+    final wantsGuide = CropGuide.opens(q) ||
+        const {
+          'what should i plant next',
+          'which crop should i grow',
+          'എന്ത് നടാം',
+          'ഏത് വിള നടണം',
+          'എന്ത് കൃഷി ചെയ്യാം'
+        }.contains(q);
+    if (wantsGuide && widget.guide == null) {
+      _field ??= widget.fieldGuide?.call();
+    }
+    final guide = widget.guide ?? _field;
+    if (_voiceView && guide != null && _field != null && wantsGuide) {
+      _conversation = guide.current.brief == null
+          ? null
+          : FarmConversation(guide.current.brief!);
+    }
+    if (guide != null || _voiceView || widget.voiceFirst) {
       final command = VoiceNavigationService.parseCommand(q);
       if (command == VoiceCommand.goBack ||
           const {'go back', 'back', 'തിരിച്ചു പോകൂ', 'തിരികെ', 'പിന്നോട്ട്'}
@@ -348,6 +461,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             VoiceCommand.openProfitPlanner,
             VoiceCommand.openProfile,
             VoiceCommand.openSchemes,
+            VoiceCommand.openCommunity,
+            VoiceCommand.openCropPlanner,
+            VoiceCommand.openProducts,
+            VoiceCommand.openOrders,
             VoiceCommand.openAlerts
           }.contains(command) &&
           !CropGuide.opens(q) &&
@@ -380,14 +497,48 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     bool failed = false;
     try {
       final previous = guide?.index;
-      final guided = guide?.answer(question, history.last['text'] as String);
-      if (previous != guide?.index) {
+      final last = history
+          .where((m) => m['isUser'] == false)
+          .lastOrNull?['text'] as String?;
+      String? guided;
+      final command = VoiceNavigationService.parseCommand(q);
+      if (widget.checkSoil != null && SoilVoice.requested(q)) {
+        guided = await widget.checkSoil!();
+        if (!mounted || generation != _generation) return;
+      } else if (command == VoiceCommand.readScreen &&
+          widget.screenSummary != null) {
+        guided = widget.screenSummary!();
+        if (guided?.trim().isEmpty == true) guided = null;
+      } else if (const {
+        'repeat',
+        'say that again',
+        'വീണ്ടും',
+        'ഒന്നുകൂടി',
+        'വീണ്ടും പറയൂ'
+      }.contains(q)) {
+        guided = last;
+      } else if (guide != null) {
+        guided = guide.answer(
+            wantsGuide && !CropGuide.opens(q) ? 'best crop' : question,
+            last ?? guide.summary);
+        if (_voiceView && guided != null && guided.endsWith(guide.help)) {
+          guided =
+              guided.substring(0, guided.length - guide.help.length).trim();
+        }
+      }
+      if (_field != null && previous != guide?.index) {
+        _conversation = guide?.current.brief == null
+            ? null
+            : FarmConversation(guide!.current.brief!);
+      }
+      if (widget.guide != null && previous != guide?.index) {
         _messages.removeRange(0, _messages.length - 1);
         _conversation = _brief == null ? null : FarmConversation(_brief!);
       }
       final requested = ReplyStyle.requested(q);
       if (requested != null) _style = requested;
-      final guarded = _brief?.fixedEstimateReply(question);
+      final guarded =
+          (_brief ?? _field?.current.brief)?.fixedEstimateReply(question);
       final estimate = guarded == null &&
           _conversation != null &&
           (ReplyStyle.estimateQuestion(q) ||
@@ -415,7 +566,9 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 body: jsonEncode({
                   'question': question,
                   'reply_style': _style.name,
-                  if (_brief?.scenario != null) 'farm_conversation': true,
+                  if ((_brief ?? _field?.current.brief)?.scenario != null)
+                    'farm_conversation': true,
+                  if (_voiceView) 'voice_mode': true,
                   'language': AppState.language,
                   'district': AppState.activeFarm.district,
                   'state': AppState.activeFarm.state,
@@ -475,6 +628,14 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       _isLoading = false;
     });
     _scrollToBottom();
+    if (_voiceView && !_speak && _handsFree) {
+      setState(() => _handsFree = false);
+    }
+    if (failed && _voiceView) {
+      setState(() => _handsFree = false);
+      if (_speak) await _readAndListen(answer, generation);
+      return;
+    }
     if (failed && _handsFree && _conversation == null) _endVoice();
     if (_speak && (!failed || _conversation != null)) {
       await _readAndListen(answer, generation);
@@ -506,7 +667,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         return;
       }
     }
-    _talking = true;
+    setState(() => _talking = true);
     await TTSService.speak(spoken,
         language: brief == null
             ? AppState.language
@@ -514,7 +675,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 ? 'Malayalam'
                 : 'English');
     if (!mounted || generation != _generation) return;
-    _talking = false;
+    setState(() => _talking = false);
     if (mounted &&
         generation == _generation &&
         _handsFree &&
@@ -524,6 +685,37 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       await startListening();
     }
+  }
+
+  Future<void> _resumeVoice({String? replay}) async {
+    if (_isLoading) return;
+    final generation = ++_generation;
+    _micSession++;
+    _turn?.close();
+    final cancel = isListening;
+    setState(() {
+      _voiceView = true;
+      _silences = 0;
+      _notice = null;
+      _handsFree = true;
+      _speak = !TTSService.isMuted;
+      isListening = false;
+      _talking = false;
+      questionController.clear();
+    });
+    if (cancel) await speech.cancel();
+    await TTSService.stop();
+    if (!mounted || generation != _generation || !_handsFree) return;
+    if (replay != null && _speak) {
+      await _readAndListen(replay, generation);
+    } else {
+      await startListening();
+    }
+  }
+
+  void _pauseVoice() {
+    if (isListening) questionController.clear();
+    _endVoice();
   }
 
   void _scrollToBottom() {
@@ -657,6 +849,98 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     final farmDistrict = AppState.activeFarm.district.trim();
     final planted = widget.plantedCrop?.trim();
 
+    if (_voiceView) {
+      final last = _messages.last['text'] as String;
+      final phase = _talking
+          ? VoicePhase.speaking
+          : _isLoading
+              ? VoicePhase.thinking
+              : isListening
+                  ? VoicePhase.listening
+                  : _handsFree
+                      ? VoicePhase.connecting
+                      : VoicePhase.paused;
+      return ValueListenableBuilder<TextEditingValue>(
+          valueListenable: questionController,
+          builder: (_, draft, child) => FarmVoice(
+              ml: AppState.language == 'Malayalam' || AppState.language == 'ml',
+              place: farmDistrict,
+              phase: phase,
+              caption: _notice ??
+                  (draft.text.isNotEmpty
+                      ? draft.text
+                      : _messages.length == 1
+                          ? L10n.get('What’s on your mind today?',
+                              'ഇന്ന് എന്താണ് പറയാനുള്ളത്?')
+                          : last),
+              tools: phase == VoicePhase.paused
+                  ? () {
+                      _pauseVoice();
+                      if (widget.onTool != null) {
+                        widget.onTool!(FarmTool.services);
+                      } else {
+                        Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => AllServicesScreen(
+                                    planted: widget.plantedCrop,
+                                    harvest: widget.onHarvest)));
+                      }
+                    }
+                  : null,
+              settings: _micUnavailable && _notice != null
+                  ? () async {
+                      try {
+                        await Geolocator.openAppSettings();
+                      } catch (_) {
+                        if (mounted) {
+                          setState(() => _notice = L10n.get(
+                              'Open Settings, Apps, Agry-Key, Permissions, Microphone.',
+                              'ഫോണിലെ ക്രമീകരണങ്ങളിൽ ആപ്പിന്റെ മൈക്ക് അനുമതി നോക്കൂ.'));
+                        }
+                      }
+                    }
+                  : null,
+              retry: !_isLoading &&
+                      !isListening &&
+                      !_talking &&
+                      _messages.last['retry'] is String
+                  ? () {
+                      setState(() {
+                        _handsFree = true;
+                        _speak = !TTSService.isMuted;
+                        _notice = null;
+                      });
+                      _sendQuestion(_messages.last['retry'] as String);
+                    }
+                  : null,
+              toggle: () {
+                if (_isLoading) {
+                  _generation++;
+                  _messages.last['failed'] = true;
+                  _isLoading = false;
+                  _resumeVoice();
+                  return;
+                }
+                if (isListening || phase == VoicePhase.connecting) {
+                  _pauseVoice();
+                  return;
+                }
+                _resumeVoice();
+              },
+              replay: _isLoading || TTSService.isMuted || _messages.length == 1
+                  ? null
+                  : () => _resumeVoice(replay: last),
+              chat: () {
+                _pauseVoice();
+                setState(() => _voiceView = false);
+                _scrollToBottom();
+              },
+              close: () {
+                _pauseVoice();
+                Navigator.maybePop(context);
+              }));
+    }
     return Scaffold(
       backgroundColor: const Color(0xFFF4F9F5),
       appBar: AppBar(
@@ -707,6 +991,21 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           ],
         ),
         actions: [
+          IconButton(
+              tooltip: L10n.get('Talk', 'സംസാരിക്കാം'),
+              icon: const Icon(Icons.graphic_eq_rounded),
+              onPressed: _isLoading
+                  ? null
+                  : () {
+                      if (!isListening && questionController.text.isNotEmpty) {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text(L10n.get(
+                                'Send or clear your message first.',
+                                'ആദ്യം സന്ദേശം അയയ്ക്കുകയോ മായ്ക്കുകയോ ചെയ്യൂ.'))));
+                        return;
+                      }
+                      _resumeVoice();
+                    }),
           IconButton(
               tooltip: 'Speak replies',
               icon: Icon(

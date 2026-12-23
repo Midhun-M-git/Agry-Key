@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/tts_service.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 class VoiceTextField extends StatefulWidget {
@@ -6,12 +7,14 @@ class VoiceTextField extends StatefulWidget {
   final String hintText;
   final ValueChanged<String>? onSubmitted;
   final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onVoiceSubmitted;
 
   const VoiceTextField({
     super.key,
     required this.controller,
     required this.hintText,
     this.onSubmitted,
+    this.onVoiceSubmitted,
     this.onChanged,
   });
 
@@ -49,6 +52,8 @@ class _VoiceTextFieldState extends State<VoiceTextField> {
     if (_starting) return;
     _starting = true;
     try {
+      if (widget.onVoiceSubmitted != null) await TTSService.stop();
+      if (!mounted) return;
       final available = await speech.initialize(
         onStatus: (s) {
           if (s == 'done' || s == 'notListening') _reset();
@@ -73,7 +78,13 @@ class _VoiceTextFieldState extends State<VoiceTextField> {
               text: text,
               selection: TextSelection.collapsed(offset: text.length));
           widget.onChanged?.call(text);
-          if (result.finalResult) _reset();
+          if (result.finalResult) {
+            _reset();
+            if (text.trim().isNotEmpty &&
+                ModalRoute.of(context)?.isCurrent == true) {
+              widget.onVoiceSubmitted?.call(text);
+            }
+          }
         },
       );
     } catch (_) {

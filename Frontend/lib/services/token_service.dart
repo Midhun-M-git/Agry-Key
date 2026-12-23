@@ -157,18 +157,32 @@ class TokenService {
 
     final client = clientOverride ?? http.Client();
     try {
-      final response = await client.post(
-        Uri.parse('${ApiConfig.baseUrl}/api/v1/auth/refresh'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'refresh_token': refreshToken}),
-      ).timeout(const Duration(seconds: 15));
+      final response = await client
+          .post(
+            Uri.parse('${ApiConfig.baseUrl}/api/v1/auth/refresh'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'refresh_token': refreshToken}),
+          )
+          .timeout(const Duration(seconds: 15));
 
+      // A gateway failure, offline phone or malformed response cannot revoke
+      // the farmer's session. Only a definitive rejection can do that.
+      if (await getRefreshToken() != refreshToken) {
+        throw http.ClientException('The active account changed.');
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        await logout();
+        return null;
+      }
       if (response.statusCode == 200) {
         final data = decodeJsonUtf8(response) as Map<String, dynamic>;
         final newAccessToken = data['access_token'] as String?;
         final newRefreshToken = data['refresh_token'] as String?;
 
-        if (newAccessToken != null && newRefreshToken != null) {
+        if (newAccessToken != null &&
+            newAccessToken.isNotEmpty &&
+            newRefreshToken != null &&
+            newRefreshToken.isNotEmpty) {
           await saveTokens(
             accessToken: newAccessToken,
             refreshToken: newRefreshToken,
@@ -183,8 +197,7 @@ class TokenService {
       }
     }
 
-    await logout();
-    return null;
+    throw http.ClientException('Could not reconnect. Please try again.');
   }
 
   static Future<StoredSession> loadSession() async {
@@ -193,8 +206,12 @@ class TokenService {
     final refreshToken = prefs.getString(_refreshTokenKey);
     if (accessToken != null && !isTokenValid(accessToken)) {
       if (refreshToken != null && isTokenValid(refreshToken)) {
-        final refreshed = await refreshTokens();
-        accessToken = refreshed;
+        try {
+          accessToken = await refreshTokens();
+        } on http.ClientException {
+          // Keep the saved session for the next attempt. Never authorize an expired token.
+          accessToken = null;
+        }
       } else {
         await prefs.remove(_accessTokenKey);
         await prefs.remove(_refreshTokenKey);

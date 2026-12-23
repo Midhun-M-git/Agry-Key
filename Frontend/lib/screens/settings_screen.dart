@@ -1,3 +1,4 @@
+import 'theme_selection_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
@@ -101,6 +102,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     .setLocale(Locale(value), isExplicit: true);
               },
             ),
+          ),
+          const Divider(),
+          ListTile(
+            leading: const Icon(Icons.palette_outlined),
+            title: Text(ml ? 'നിറവും രാത്രി മോഡും' : 'Colors and night mode'),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => const ThemeSelectionScreen())),
           ),
           const Divider(),
           ListTile(

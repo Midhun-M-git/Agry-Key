@@ -1,3 +1,4 @@
+import '../utils/spoken_phone.dart';
 import 'package:flutter/material.dart';
 import '../utils/localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,6 +29,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   void initState() {
     super.initState();
     _speech = stt.SpeechToText();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) _guide();
+    });
     // Auto-strip country code prefix if autofilled by Android
     phoneController.addListener(() {
       final text = phoneController.text;
@@ -47,19 +51,55 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     super.dispose();
   }
 
+  int _session = 0;
+  void _guide({bool failed = false, bool ready = false}) {
+    final code = ref.read(localeProvider).languageCode;
+    final message = switch (code) {
+      'ml' => failed
+          ? 'നമ്പർ കിട്ടിയില്ല. മൈക്ക് അമർത്തി ഓരോ അക്കമായി വീണ്ടും പറയൂ. വില അറിയാൻ താഴെയുള്ള കോമ്പസ് അമർത്താം.'
+          : ready
+              ? 'നമ്പർ കിട്ടി. കോഡ് ലഭിക്കാൻ അമ്പടയാളം അമർത്തൂ. കോഡ് ആരോടും പറയരുത്.'
+              : 'മൈക്ക് അമർത്തി ഫോൺ നമ്പർ ഓരോ അക്കമായി പറയൂ. വില മാത്രം അറിയാൻ താഴെയുള്ള കോമ്പസ് അമർത്തൂ.',
+      'ta' => failed
+          ? 'எண் கிடைக்கவில்லை. மைக்கை அழுத்தி மீண்டும் சொல்லுங்கள்.'
+          : ready
+              ? 'குறியீடு பெற அம்பை அழுத்துங்கள். யாரிடமும் குறியீட்டை சொல்லாதீர்கள்.'
+              : 'மைக்கை அழுத்தி கைபேசி எண்ணை ஒவ்வொரு இலக்கமாகச் சொல்லுங்கள். விலை அறிய கீழே உள்ள திசைகாட்டியை அழுத்துங்கள்.',
+      _ => failed
+          ? 'I missed the number. Tap the microphone and say each digit again. For prices, tap the compass below.'
+          : ready
+              ? 'Number received. Tap the arrow to get a code. Keep your code private.'
+              : 'Tap the microphone and say your phone number one digit at a time. For market prices without login, tap the compass below.',
+    };
+    TTSService.speak(message, language: code);
+  }
+
   Future<void> _listenForPhoneNumber() async {
     if (_isListening) {
-      await _speech.stop();
+      _session++;
+      await _speech.cancel();
       if (mounted) setState(() => _isListening = false);
       return;
     }
     try {
-      final available = await _speech.initialize(onStatus: (status) {
+      final session = ++_session;
+      phoneController.clear();
+      setState(() => _isListening = true);
+      await TTSService.stop();
+      if (!mounted || session != _session) return;
+      final available = await _speech.initialize(onError: (_) {
+        if (mounted &&
+            _isListening &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          _guide(failed: true);
+          setState(() => _isListening = false);
+        }
+      }, onStatus: (status) {
         if (mounted && (status == 'done' || status == 'notListening')) {
           setState(() => _isListening = false);
         }
       });
-      if (!mounted) return;
+      if (!mounted || session != _session) return;
       if (!available) {
         _voiceUnavailable();
         return;
@@ -74,17 +114,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         listenOptions: stt.SpeechListenOptions(
             localeId: speechLocale, listenFor: const Duration(seconds: 8)),
         onResult: (result) {
-          if (!mounted) return;
-          final digits = result.recognizedWords.replaceAll(RegExp(r'\D'), '');
-          if (digits.isNotEmpty && digits.length <= 10) {
-            phoneController.value = TextEditingValue(
-              text: digits,
-              selection: TextSelection.collapsed(offset: digits.length),
-            );
+          if (!mounted ||
+              session != _session ||
+              !result.finalResult ||
+              ModalRoute.of(context)?.isCurrent != true) {
+            return;
           }
-          if (result.finalResult && mounted) {
-            setState(() => _isListening = false);
-          }
+          _session++;
+          setState(() => _isListening = false);
+          final digits = spokenMobile(result.recognizedWords);
+          phoneController.value = TextEditingValue(text: digits ?? '');
+          _guide(failed: digits == null, ready: digits != null);
         },
       );
     } catch (_) {
@@ -93,11 +133,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   void _voiceUnavailable() {
+    _session++;
     setState(() => _isListening = false);
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(L10n.get(
-            'Voice input unavailable. Type your mobile number.',
-            'ശബ്ദം ലഭ്യമല്ല. മൊബൈൽ നമ്പർ ടൈപ്പ് ചെയ്യുക.'))));
+    final code = ref.read(localeProvider).languageCode;
+    final message = switch (code) {
+      'ml' =>
+        'മൈക്ക് ലഭ്യമല്ല. വില അറിയാൻ താഴെയുള്ള കോമ്പസ് അമർത്തൂ. സംസാരിക്കാൻ ഫോണിൽ മൈക്ക് അനുവദിക്കണം.',
+      'ta' =>
+        'மைக் கிடைக்கவில்லை. விலை அறிய கீழே உள்ள திசைகாட்டியை அழுத்துங்கள்.',
+      _ =>
+        'Microphone unavailable. Tap the compass below for prices. To speak, check microphone access on your phone.',
+    };
+    TTSService.speak(message, language: code);
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   String? _normalizeInput(String raw) {
@@ -117,10 +166,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   Future<void> sendOtp() async {
+    _session++;
+    TTSService.stop();
     final rawPhone = phoneController.text.trim();
     final normalized = _normalizeInput(rawPhone);
 
     if (normalized == null) {
+      _guide(failed: true);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -361,9 +413,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                   fontSize: 14, fontWeight: FontWeight.w700),
                             ),
                             TextButton.icon(
-                              onPressed: () => TTSService.speak(ml
-                                  ? 'തുടരാൻ നിങ്ങളുടെ മൊബൈൽ നമ്പർ നൽകുക.'
-                                  : 'Enter your mobile number to continue.'),
+                              onPressed: _isListening ? null : () => _guide(),
                               icon: const Icon(Icons.volume_up_outlined,
                                   size: 17),
                               label: Text(L10n.get(
@@ -400,7 +450,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                   : (ml
                                       ? 'മൊബൈൽ നമ്പർ പറയുക'
                                       : 'Speak mobile number'),
-                              onPressed: _listenForPhoneNumber,
+                              onPressed:
+                                  _isLoading ? null : _listenForPhoneNumber,
                               icon: Icon(
                                   _isListening ? Icons.mic : Icons.mic_none,
                                   color: const Color(0xFF2E7D32)),
@@ -423,7 +474,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         ConstrainedBox(
                           constraints: const BoxConstraints(minHeight: 52),
                           child: ElevatedButton(
-                            onPressed: _isLoading ? null : sendOtp,
+                            onPressed:
+                                _isLoading || _isListening ? null : sendOtp,
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xFF4CAF50),
                               foregroundColor: Colors.white,
@@ -486,12 +538,17 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 const Divider(),
                 const SizedBox(height: 12),
                 OutlinedButton.icon(
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const MarketScreen()),
-                    );
-                  },
+                  onPressed: _isListening
+                      ? null
+                      : () {
+                          _session++;
+                          TTSService.stop();
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => const MarketScreen()),
+                          );
+                        },
                   icon: const Icon(Icons.explore_outlined,
                       color: Color(0xFF2E7D32)),
                   label: Text(

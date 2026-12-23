@@ -1,4 +1,5 @@
-import '../services/mic_turn.dart';
+import '../utils/farm_tool.dart';
+import '../widgets/farm_voice.dart';
 import '../utils/crop_planning.dart';
 import '../widgets/crop_options.dart';
 import '../widgets/decision_evidence.dart';
@@ -32,13 +33,9 @@ import 'location_setup_screen.dart';
 import 'farm_map_measurement_screen.dart';
 import 'all_services_screen.dart';
 import 'market_screen.dart';
-import 'crop_advisory_screen.dart';
-import 'profit_intelligence_screen.dart';
 import 'profile_screen.dart';
 import 'weather_screen.dart';
 import 'alerts_screen.dart';
-import 'farmer_products_screen.dart';
-import 'farmer_orders_screen.dart';
 import '../services/update_service.dart';
 import '../services/tts_service.dart';
 import '../services/voice_navigation_service.dart';
@@ -57,9 +54,7 @@ class DashboardScreen extends ConsumerStatefulWidget {
 
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   final _optionsKey = GlobalKey<CropOptionsState>();
-  Widget? _guide(String question) =>
-      _optionsKey.currentState?.voiceGuide(question);
-  String? _announcedSoilPlot;
+  String? _announcedAdvicePlot;
   int _adviceVersion = 0;
 
   String get _soilMessage => [
@@ -88,11 +83,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         failed: _networkFailed || _adviceVersion == version);
   }
 
-  void _announceSoilGap(String key) {
-    if (_announcedSoilPlot == key || !SoilVoice.missing(_homeDataStatus)) {
+  void _announceAdvice(String key) {
+    if (_announcedAdvicePlot == key) {
       return;
     }
-    _announcedSoilPlot = key;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           !context.mounted ||
@@ -104,10 +98,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ModalRoute.of(context)?.isCurrent != true ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
           VoiceNavigationService.currentState != VoiceInteractionState.idle ||
-          !SoilVoice.missing(_homeDataStatus)) {
+          _announcedAdvicePlot == key) {
         return;
       }
       final ml = context.l10n.isMalayalam;
+      final choice = _optionsKey.currentState?.firstChoice ?? '';
+      if (choice.isNotEmpty) {
+        _announcedAdvicePlot = key;
+        _read(ml
+            ? 'നമസ്കാരം! വിളകൾ നോക്കിയിട്ടുണ്ട്. എന്താണ് അറിയേണ്ടത്? മൈക്ക് തൊട്ട് പറയൂ.'
+            : 'Hello! I’ve checked your crop options. Tap the microphone and tell me what’s on your mind.');
+        return;
+      }
+      if (!SoilVoice.missing(_homeDataStatus) ||
+          (_savedAt != null && _refreshing)) {
+        return;
+      }
+      _announcedAdvicePlot = key;
       final crops = _optionsKey.currentState?.seasonalSummary ?? '';
       _read(ml
           ? '$crops മണ്ണിന്റെ ചില വിവരങ്ങൾ കിട്ടിയില്ല. ഒന്നും ടൈപ്പ് ചെയ്യേണ്ട. മൈക്ക് അമർത്തി മണ്ണ് പരിശോധിക്കൂ എന്ന് പറയാം.'
@@ -243,6 +250,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _homeDataStatus = fresh
             ? {
                 ...comparisonStatus(result),
+                'snapshot_utc': saved?.toUtc().toIso8601String(),
                 'plot_soil': snap['plot_soil'],
                 'irrigation': snap['irrigation'],
                 'lab_ph': snap['lab_ph']
@@ -643,7 +651,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             : null;
         _isHomeCropLoading = false;
       });
-      if (pid != null && profileKey != null) _announceSoilGap(profileKey);
+      if (pid != null && profileKey != null) _announceAdvice(profileKey);
     } catch (e) {
       if (!mounted) return;
       if (e is ApiException &&
@@ -839,7 +847,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     if (!weather.isRecent(DateTime.now())) {
       _read([
         l10n.weatherUnavailable,
-        if (SoilVoice.missing(_homeDataStatus)) _soilMessage
+        if (SoilVoice.missing(_homeDataStatus))
+          _soilMessage
+        else
+          _optionsKey.currentState?.firstChoice ?? '',
       ].join(' '));
       return;
     }
@@ -854,62 +865,39 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       l10n.dashboardVoiceGreeting(loc, temp),
       weatherCondition(weather.condition, l10n.isMalayalam),
       if (weatherAlert != null) weatherAlert.spokenText,
-      if (SoilVoice.missing(_homeDataStatus)) _soilMessage,
+      if (SoilVoice.missing(_homeDataStatus))
+        _soilMessage
+      else
+        _optionsKey.currentState?.firstChoice ?? '',
       if (next != null)
         '${weather.dayLabel(next, l10n.isMalayalam, now)}. ${next.rainSummary(l10n.isMalayalam)}',
       if (_activeHomeCrop != null) _activeHomeCrop!.cropNameLocal
     ].join('. '));
   }
 
-  void _toggleVoice() {
-    if (_reading != null) {
-      _read('');
-      return;
-    }
-    final voice = VoiceNavigationService.currentState;
-    if (voice == VoiceInteractionState.listening) {
-      VoiceNavigationService.stopListening();
-      return;
-    }
-    if (voice == VoiceInteractionState.speaking) {
-      VoiceNavigationService.stopSpeaking();
-      return;
-    }
-    _openSiriVoiceSheet();
-  }
-
-  void _openSiriVoiceSheet() {
-    final screenName = _market ? 'market' : 'dashboard';
-    VoiceNavigationService.lastTranscriptNotifier.value = '';
-    VoiceNavigationService.lastResponseNotifier.value = '';
-    VoiceNavigationService.errorNotifier.value = null;
-
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetCtx) => _SiriVoiceSheet(
-        guide: _guide,
-        checkSoil: _checkSoil,
-        ml: context.l10n.isMalayalam,
-        screenName: screenName,
-        plantedCrop: _planted,
-        ref: ref,
-      ),
-    ).whenComplete(() {
-      if (VoiceNavigationService.isListening) {
-        VoiceNavigationService.stopListening();
-      }
-    });
-
-    VoiceNavigationService.startListening(
-      guide: _guide,
-      checkSoil: _checkSoil,
-      context: context,
-      ref: ref,
-      currentScreenName: screenName,
-      stayInOverlay: true,
-    );
+  Future<void> _toggleVoice() async {
+    if (_reading != null) await _read('');
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final market = _market;
+    final planting = await Navigator.push<String>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => AIAssistantScreen(
+                  voiceFirst: true,
+                  onTool: _openTool,
+                  onHarvest: _homePlotId == null
+                      ? null
+                      : () => _teach(context.l10n.isMalayalam),
+                  plantedCrop: _planted,
+                  fieldGuide: market
+                      ? null
+                      : () => _optionsKey.currentState?.conversationGuide(),
+                  checkSoil: market ? null : _checkSoil,
+                  screenSummary: () => market
+                      ? _prices.currentState?.summary
+                      : _optionsKey.currentState?.seasonalSummary,
+                )));
+    if (mounted && planting != null && !market) await _choosePlanting(planting);
   }
 
   Future<void> _fetchLiveWeather() async {
@@ -952,6 +940,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       _isWeatherLoading = false;
     });
     if (data != null && _homePlotId != null) {
+      if (_homePrefsKey != null &&
+          (!_isHomeCropLoading || _savedAt != null) &&
+          _homeDataStatus.isNotEmpty) {
+        _announceAdvice(_homePrefsKey!);
+      }
       await _store?.save('weather_$_homePlotId', {
         ...data.toJson(),
         'farmLat': place.latitude,
@@ -1133,6 +1126,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   children: [
                     const SizedBox(height: 2),
 
+                    FarmInvitation(ml: ml, onTap: _toggleVoice),
+                    FarmTiles([
+                      FarmTool.map,
+                      FarmTool.crops,
+                      FarmTool.profit,
+                      FarmTool.products,
+                      FarmTool.orders,
+                      FarmTool.services
+                    ], open: _openTool),
+                    const SizedBox(height: 14),
                     if (_savedAt != null || _weatherCached)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
@@ -1363,14 +1366,31 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           ]),
                         ),
                       ),
+                    if (_homePlotId != null)
+                      Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: OutlinedButton.icon(
+                              onPressed: () => _teach(ml),
+                              icon: const Icon(Icons.scale_outlined),
+                              label: Text(ml
+                                  ? 'വിളവ് രേഖപ്പെടുത്തുക'
+                                  : 'Record harvest'))),
                     _buildHomeIncomeSection(languageCode),
-                    DecisionEvidence(
-                      malayalam: ml,
-                      status: _homeDataStatus,
-                      price: _homeDataStatus['byCrop']
-                              ?[_activeHomeCrop?.cropId] ??
-                          const {},
-                    ),
+                    ExpansionTile(
+                        key: const PageStorageKey<String>(
+                            "dashboard-source-details"),
+                        title: Text(ml
+                            ? 'വിവരങ്ങളുടെ ഉറവിടവും പരിമിതികളും'
+                            : 'Sources and limitations'),
+                        children: [
+                          DecisionEvidence(
+                            malayalam: ml,
+                            status: _homeDataStatus,
+                            price: _homeDataStatus['byCrop']
+                                    ?[_activeHomeCrop?.cropId] ??
+                                const {},
+                          )
+                        ]),
                     if (_homeIsSowed && _homePrefsKey != null)
                       TextButton.icon(
                           onPressed: () => _finishCycle(ml),
@@ -1378,64 +1398,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           label: Text(ml
                               ? 'വിളവെടുപ്പ് പൂർത്തിയായി'
                               : 'Finish cycle without recording yield')),
-
-                    const SizedBox(height: 16),
-                    Material(
-                      color: Theme.of(context).cardColor,
-                      borderRadius: BorderRadius.circular(18),
-                      clipBehavior: Clip.antiAlias,
-                      child: Column(children: [
-                        ListTile(
-                          leading: Icon(Icons.map_outlined,
-                              color: Colors.green.shade800),
-                          title:
-                              Text(ml ? 'കൃഷിയിടത്തിന്റെ മാപ്പ്' : 'Farm map'),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () async {
-                            final result =
-                                await Navigator.push<FarmMapMeasurementResult>(
-                                    context,
-                                    MaterialPageRoute(
-                                        builder: (_) =>
-                                            const FarmMapMeasurementScreen(
-                                                saveDirectlyToBackend: true)));
-                            if (mounted && result?.savedToBackend == true) {
-                              await _loadHomeCropEstimate();
-                            }
-                          },
-                        ),
-                        _shortcut(Icons.grass, l10n.dashboardActionCrop,
-                            const CropAdvisoryScreen()),
-                        _shortcut(
-                            Icons.shopping_basket_outlined,
-                            l10n.dashboardActionProducts,
-                            const FarmerProductsScreen()),
-                        _shortcut(
-                            Icons.receipt_long_outlined,
-                            l10n.dashboardActionOrders,
-                            const FarmerOrdersScreen()),
-                        _shortcut(
-                            Icons.grid_view_rounded,
-                            l10n.dashboardViewAllServices,
-                            const AllServicesScreen()),
-                        _shortcut(
-                            Icons.forum_outlined,
-                            ml ? 'AI സഹായി (ചാറ്റ്)' : 'AI chat assistant',
-                            AIAssistantScreen(plantedCrop: _planted)),
-                      ]),
-                    ),
-
-                    if (_homePlotId != null)
-                      OutlinedButton.icon(
-                        onPressed: () => _teach(ml),
-                        icon: const Icon(Icons.grass_rounded),
-                        label: Text(
-                            ml ? 'വിളവ് രേഖപ്പെടുത്തുക' : 'Record harvest'),
-                      ),
-                    _shortcut(
-                        Icons.payments_outlined,
-                        ml ? 'ലാഭം കണക്കാക്കുക' : 'Profit planner',
-                        const ProfitIntelligenceScreen()),
                   ],
                 ),
               ),
@@ -1520,8 +1482,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 child: ValueListenableBuilder<VoiceInteractionState>(
                     valueListenable: VoiceNavigationService.stateNotifier,
                     builder: (_, voice, child) {
-                      final active = _reading != null ||
-                          voice == VoiceInteractionState.speaking ||
+                      final active = voice == VoiceInteractionState.speaking ||
                           voice == VoiceInteractionState.listening;
                       return FloatingActionButton(
                         heroTag: 'dashboard_voice_button',
@@ -1572,7 +1533,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       for (final id in (data['seasonal_candidates'] as List? ?? const [])
           .whereType<String>()) {
         final previous = outlook[id] as Map? ?? const {};
-        if ((previous['forecast_days'] ?? 0) > 0) continue;
+        if (previous['as_of'] == now.toIso8601String().split('T').first &&
+            previous['district'] == plot.location.district &&
+            (previous['forecast_days'] ?? 0) > 0) {
+          continue;
+        }
         final range = data['seasonal_details']?[id]?['temperature_range_c'] ??
             const {
               'banana': [16, 38],
@@ -1993,7 +1958,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 },
               ),
             ],
-            if (!hasOptions || _networkFailed || reasonText.isNotEmpty)
+            if (!hasOptions ||
+                _networkFailed ||
+                (reasonText.isNotEmpty &&
+                    recommendationStatus != "CROP_IDEAS_ONLY"))
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
@@ -2156,395 +2124,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     ]);
   }
 
-  Widget _shortcut(IconData icon, String title, Widget screen) {
-    return ListTile(
-      leading: Icon(icon, color: Colors.green.shade800),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: () =>
-          Navigator.push(context, MaterialPageRoute(builder: (_) => screen)),
-    );
-  }
-}
-
-class _SiriVoiceSheet extends StatelessWidget {
-  final bool ml;
-  final String screenName;
-  final String? plantedCrop;
-  final WidgetRef ref;
-
-  final Widget? Function(String) guide;
-  final Future<String?> Function() checkSoil;
-  const _SiriVoiceSheet({
-    required this.guide,
-    required this.checkSoil,
-    required this.ml,
-    required this.screenName,
-    required this.plantedCrop,
-    required this.ref,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<VoiceInteractionState>(
-      valueListenable: VoiceNavigationService.stateNotifier,
-      builder: (context, state, _) {
-        return ValueListenableBuilder<String>(
-          valueListenable: VoiceNavigationService.lastTranscriptNotifier,
-          builder: (context, transcript, _) {
-            return ValueListenableBuilder<String>(
-              valueListenable: VoiceNavigationService.lastResponseNotifier,
-              builder: (context, response, _) {
-                return ValueListenableBuilder<String?>(
-                  valueListenable: VoiceNavigationService.errorNotifier,
-                  builder: (context, error, _) {
-                    final isListening =
-                        state == VoiceInteractionState.listening;
-                    final isProcessing =
-                        state == VoiceInteractionState.processing;
-                    final isSpeaking = state == VoiceInteractionState.speaking;
-                    final isFailed = state == VoiceInteractionState.failed;
-
-                    final headline = isListening
-                        ? (ml ? 'കേൾക്കുന്നു… പറയൂ' : 'Listening… Speak now')
-                        : isProcessing
-                            ? (ml ? 'മറുപടി തയ്യാറാക്കുന്നു…' : 'Thinking…')
-                            : isSpeaking
-                                ? (ml ? 'സംസാരിക്കുന്നു…' : 'Speaking…')
-                                : isFailed
-                                    ? (ml
-                                        ? 'വ്യക്തമായില്ല, വീണ്ടും ശ്രമിക്കാം'
-                                        : 'Didn’t catch that')
-                                    : (ml
-                                        ? 'എന്താണ് സഹായം വേണ്ടത്?'
-                                        : 'How can I help?');
-
-                    final orbColor = isListening
-                        ? const Color(0xFF2E7D32)
-                        : isProcessing
-                            ? const Color(0xFFFFC107)
-                            : isSpeaking
-                                ? const Color(0xFF1E88E5)
-                                : const Color(0xFF1F4E37);
-
-                    return Container(
-                      padding: EdgeInsets.fromLTRB(
-                        20,
-                        12,
-                        20,
-                        20 + MediaQuery.of(context).viewInsets.bottom,
-                      ),
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: [Color(0xFF102219), Color(0xFF1A3A2B)],
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                        ),
-                        borderRadius:
-                            BorderRadius.vertical(top: Radius.circular(28)),
-                      ),
-                      child: SafeArea(
-                        top: false,
-                        child: SingleChildScrollView(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 40,
-                                height: 4,
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.25),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                              ),
-                              const SizedBox(height: 18),
-                              GestureDetector(
-                                onTap: () {
-                                  if (isListening) {
-                                    VoiceNavigationService.stopListening();
-                                  } else if (isSpeaking) {
-                                    VoiceNavigationService.stopSpeaking();
-                                  } else if (!isProcessing) {
-                                    VoiceNavigationService.startListening(
-                                      guide: guide,
-                                      checkSoil: checkSoil,
-                                      context: context,
-                                      ref: ref,
-                                      currentScreenName: screenName,
-                                      stayInOverlay: true,
-                                    );
-                                  }
-                                },
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 250),
-                                  width: isListening ? 82 : 72,
-                                  height: isListening ? 82 : 72,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: orbColor,
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: orbColor.withValues(alpha: 0.55),
-                                        blurRadius: isListening ? 24 : 12,
-                                        spreadRadius: isListening ? 4 : 1,
-                                      ),
-                                    ],
-                                    border: Border.all(
-                                      color:
-                                          Colors.white.withValues(alpha: 0.35),
-                                      width: 2,
-                                    ),
-                                  ),
-                                  child: Icon(
-                                    isListening
-                                        ? Icons.mic_rounded
-                                        : isProcessing
-                                            ? Icons.auto_awesome_rounded
-                                            : isSpeaking
-                                                ? Icons.stop_rounded
-                                                : Icons.mic_none_rounded,
-                                    color: isProcessing
-                                        ? const Color(0xFF12251D)
-                                        : Colors.white,
-                                    size: 34,
-                                  ),
-                                ),
-                              ),
-                              if (isListening)
-                                const SizedBox(height: 32, child: MicMeter()),
-                              const SizedBox(height: 14),
-                              Text(
-                                headline,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              if (transcript.isNotEmpty) ...[
-                                const SizedBox(height: 12),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 14, vertical: 10),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.10),
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  child: Text(
-                                    '“$transcript”',
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Color(0xFFCCF5E5),
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                              if (response.isNotEmpty) ...[
-                                const SizedBox(height: 10),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(14),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(16),
-                                  ),
-                                  child: Text(
-                                    response,
-                                    style: const TextStyle(
-                                      color: Color(0xFF12251D),
-                                      fontSize: 14.5,
-                                      height: 1.45,
-                                    ),
-                                  ),
-                                ),
-                              ] else if (error != null && error.isNotEmpty) ...[
-                                const SizedBox(height: 10),
-                                Text(
-                                  error,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    color: Color(0xFFFFD54F),
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 14),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                alignment: WrapAlignment.center,
-                                children: [
-                                  _voiceSuggestionChip(
-                                    context,
-                                    label: ml ? 'വിപണി' : 'Open market',
-                                    command: VoiceCommand.openMarket,
-                                  ),
-                                  _voiceSuggestionChip(
-                                    context,
-                                    label: ml ? 'കാലാവസ്ഥ' : 'Weather',
-                                    command: VoiceCommand.openWeather,
-                                  ),
-                                  _voiceSuggestionChip(
-                                    context,
-                                    label: ml ? 'കൃഷി മാപ്പ്' : 'Farm map',
-                                    command: VoiceCommand.openFarmMap,
-                                  ),
-                                  _voiceSuggestionChip(
-                                    context,
-                                    label: ml ? 'വിള നിർദേശം' : 'Best crop?',
-                                    command: VoiceCommand.askAdvisor,
-                                    transcript: ml
-                                        ? 'ഇപ്പോൾ എന്റെ കൃഷിയിടത്തിൽ ഏത് വിളയാണ് നല്ലത്?'
-                                        : 'Which crop is best to grow on my farm now?',
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 16),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: OutlinedButton.icon(
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor: Colors.white,
-                                        side: BorderSide(
-                                          color: Colors.white
-                                              .withValues(alpha: 0.35),
-                                        ),
-                                        minimumSize: const Size(0, 44),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius:
-                                              BorderRadius.circular(14),
-                                        ),
-                                      ),
-                                      onPressed: () {
-                                        Navigator.pop(context);
-                                        Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (_) => AIAssistantScreen(
-                                              plantedCrop: plantedCrop,
-                                              initialQuestion:
-                                                  transcript.isNotEmpty
-                                                      ? transcript
-                                                      : null,
-                                              initialAnswer: response.isNotEmpty
-                                                  ? response
-                                                  : null,
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                      icon: const Icon(
-                                          Icons.keyboard_alt_outlined,
-                                          size: 18),
-                                      label: Text(
-                                        ml ? 'ടൈപ്പ് ചെയ്യാം' : 'Type instead',
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: ElevatedButton.icon(
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor:
-                                            const Color(0xFFFFC107),
-                                        foregroundColor:
-                                            const Color(0xFF12251D),
-                                        minimumSize: const Size(0, 44),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius:
-                                              BorderRadius.circular(14),
-                                        ),
-                                        elevation: 0,
-                                      ),
-                                      onPressed: isProcessing
-                                          ? null
-                                          : () {
-                                              if (isListening) {
-                                                VoiceNavigationService
-                                                    .stopListening();
-                                              } else if (isSpeaking) {
-                                                VoiceNavigationService
-                                                    .stopSpeaking();
-                                              } else {
-                                                VoiceNavigationService
-                                                    .startListening(
-                                                  context: context,
-                                                  guide: guide,
-                                                  checkSoil: checkSoil,
-                                                  ref: ref,
-                                                  currentScreenName: screenName,
-                                                  stayInOverlay: true,
-                                                );
-                                              }
-                                            },
-                                      icon: Icon(
-                                        isListening || isSpeaking
-                                            ? Icons.stop_rounded
-                                            : Icons.mic_rounded,
-                                        size: 18,
-                                      ),
-                                      label: Text(
-                                        isListening || isSpeaking
-                                            ? (ml ? 'നിർത്തുക' : 'Stop')
-                                            : (ml ? 'വീണ്ടും ചോദിക്കൂ' : 'Ask'),
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.w800),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                );
-              },
-            );
-          },
-        );
-      },
-    );
-  }
-
-  Widget _voiceSuggestionChip(
-    BuildContext context, {
-    required String label,
-    required VoiceCommand command,
-    String? transcript,
-  }) {
-    return ActionChip(
-      backgroundColor: Colors.white.withValues(alpha: 0.12),
-      side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      label: Text(
-        label,
-        style: const TextStyle(
-          color: Color(0xFFEAF7F0),
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      onPressed: () {
-        if (transcript != null) {
-          VoiceNavigationService.lastTranscriptNotifier.value = transcript;
-        }
-        VoiceNavigationService.executeCommand(
-          context: context,
-          command: command,
-          transcript: transcript,
-          ref: ref,
-          currentScreenName: screenName,
-          stayInOverlay: true,
-        );
-      },
-    );
+  Future<void> _openTool(FarmTool tool) async {
+    if (!mounted) return;
+    if (_reading != null) await _read('');
+    if (!mounted) return;
+    final ml = context.l10n.isMalayalam;
+    final result = await Navigator.push<Object?>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => farmDestination(tool,
+                planted: _planted,
+                plotId: _homePlotId,
+                harvest: _homePlotId == null ? null : () => _teach(ml))));
+    if (mounted &&
+        (tool == FarmTool.services ||
+            result is FarmMapMeasurementResult && result.savedToBackend)) {
+      await _loadHomeCropEstimate();
+    }
   }
 }

@@ -48,6 +48,14 @@ from app.services.location_intelligence_service import resolve_location_agricult
 
 logger = logging.getLogger(__name__)
 _INTENSITY = json.loads((Path(__file__).parents[1] / "data" / "kerala_district_intensity.json").read_text(encoding="utf8"))
+_COST_HISTORY = json.loads((Path(__file__).parents[1] / "data" / "kerala_historical_cost_a.json").read_text(encoding="utf8"))
+
+
+def state_cost_history(state):
+    """Display only. State Cost A cannot fill plot expenses or budget checks."""
+    return _COST_HISTORY if state and state.strip().casefold() == "kerala" else None
+
+
 _NON_BLOCKING_TELEMETRY_GAPS = frozenset({"diesel", "omc_source", "agmarknet"})
 
 
@@ -435,6 +443,7 @@ async def auto_recommend_crops_endpoint(
         resolved_soil=loc_ctx["soil"] if selected and resolved_loc.get("nearest_reference_district_km") is None else None,
     )
     evidence["district_yield_history"] = district_yield_history(db, eff_state, eff_district)
+    evidence["state_cost_history"] = state_cost_history(eff_state)
     evidence["district_cropping_intensity"] = district_intensity(eff_state, eff_district)
     # The dashboard can have a grid sample even if the local resolver missed
     # its cache. Preserve higher-priority lab and survey evidence.
@@ -829,6 +838,7 @@ async def auto_recommend_crops_endpoint(
                 "last_updated_at": loc_ctx["market"]["last_updated_at"],
             },
             "district_yield_history": evidence["district_yield_history"],
+            "state_cost_history": evidence["state_cost_history"],
             "district_cropping_intensity": evidence["district_cropping_intensity"],
             "telemetry": telemetry,
             "missing_evidence": missing,

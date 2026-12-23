@@ -84,12 +84,16 @@ class AIService {
       ).timeout(const Duration(seconds: 20));
 
       if (response.statusCode == 200) {
-        return jsonDecode(utf8.decode(response.bodyBytes))['answer'] as String? ??
-            'No answer received.';
+        final answer = jsonDecode(utf8.decode(response.bodyBytes))['answer'];
+        if (answer is String && answer.trim().isNotEmpty) return answer.trim();
       }
     } catch (_) {}
 
-    return 'Unable to connect to Agry-Key AI. Please check your internet connection.';
+    return switch (language) {
+      'ml' || 'Malayalam' => 'ഇപ്പോൾ മറുപടി കിട്ടിയില്ല. കുറച്ചു കഴിഞ്ഞ് മൈക്ക് അമർത്തി വീണ്ടും ചോദിക്കൂ.',
+      'ta' || 'Tamil' => 'இப்போது பதில் கிடைக்கவில்லை. சிறிது நேரம் கழித்து மீண்டும் கேளுங்கள்.',
+      _ => 'I could not get an answer. Please try again in a moment.',
+    };
   }
 
   static Future<String> askFarmVoiceQuery({
@@ -135,8 +139,8 @@ class AIService {
       ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
-        return jsonDecode(utf8.decode(response.bodyBytes))['answer'] as String? ??
-            'No answer received.';
+        final answer = jsonDecode(utf8.decode(response.bodyBytes))['answer'];
+        if (answer is String && answer.trim().isNotEmpty) return answer.trim();
       }
     } catch (_) {}
 

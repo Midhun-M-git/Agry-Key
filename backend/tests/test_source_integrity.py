@@ -1,6 +1,6 @@
 from datetime import date
 
-from app.routers.decision import district_intensity
+from app.routers.decision import district_intensity, state_cost_history
 from app.intelligence.processing.validator import validate_cost_record
 from app.core.regions import district_registry
 from scripts.import_earas import prepare
@@ -23,6 +23,28 @@ def test_earas_palakkad_reconciliation():
     assert len(records) == 1
     assert records[0]["agricultural_year"] == "2022-23"
     assert records[0]["reported_yield_t_ha"] == 3.189
+
+
+def test_state_cost_history_is_separate_and_dated():
+    assert state_cost_history(None) is None
+    assert state_cost_history("Tamil Nadu") is None
+    data = state_cost_history("Kerala")
+    assert (data["year"], data["unit"], data["data_quality"]) == ("2022-23", "INR/ha", "HISTORICAL")
+    assert len(data["cost_a"]) == 18
+    assert data["cost_a"]["paddy"]["winter"] == 78792
+    assert data["cost_a"]["banana"] == {"annual": 243605}
+
+
+def test_metric_series_preserve_identity_and_reject_counts():
+    data = b"""Agriculture Year,District,Crop,Area,Area Unit,Production,Production Unit,Productivity,Productivity Unit
+2022-23,Palakkad,Pappaya,100,Hectare,600,MT,6000,Kg/ Hectare
+2022-23,Palakkad,Plantain,100,Hectare,700,MT,7000,Kg/ Hectare
+2022-23,Palakkad,Mango,100,Hectare,700,Million Nuts,7000,Nuts/ Hectare
+2022-23,Palakkad,Coconut,100,Hectare,700,Million Nuts,7000,Kg/ Hectare
+"""
+    rows = prepare(data, date(2025, 8, 18))
+    assert [r["crop_name"] for r in rows] == ["Papaya", "Plantain"]
+    assert ":Pappaya:" in rows[0]["source_record_id"]
 
 
 def test_legacy_registry_depth_requires_station_evidence():

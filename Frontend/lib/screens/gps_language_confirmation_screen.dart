@@ -1,3 +1,4 @@
+import '../widgets/voice_text_field.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geocoding/geocoding.dart';
@@ -86,7 +87,8 @@ class _GpsLanguageConfirmationScreenState
       if (position == null) {
         setState(() {
           _loadingGps = false;
-          _error = 'Check location services and permission, then retry GPS or search for your village.';
+          _error =
+              'Check location services and permission, then retry GPS or search for your village.';
         });
         return;
       }
@@ -110,43 +112,52 @@ class _GpsLanguageConfirmationScreenState
     double latitude,
     double longitude, {
     double? accuracy,
+    Map<String, dynamic>? selectedPlace,
   }) async {
-    String locality = '';
-    String district = '';
-    String state = '';
+    String locality = selectedPlace?['locality']?.toString() ?? '';
+    String district = selectedPlace?['district']?.toString() ?? '';
+    String state = selectedPlace?['state']?.toString() ?? '';
     String recommendedLanguage = 'en';
 
     // Android emulators commonly report a Silicon Valley test location. Do
     // not let a non-India fix overwrite the farmer's regional language or
     // send the first-run map to a location outside the supported service area.
-    if (latitude < 6.0 || latitude > 38.0 || longitude < 68.0 || longitude > 98.0) {
+    if (latitude < 6.0 ||
+        latitude > 38.0 ||
+        longitude < 68.0 ||
+        longitude > 98.0) {
       if (!mounted) return;
       setState(() {
         _loadingGps = false;
-        _error = 'GPS returned a location outside India. Search for your farm or set the emulator location to India.';
+        _error =
+            'GPS returned a location outside India. Search for your farm or set the emulator location to India.';
         _detected = null;
       });
       return;
     }
 
-    try {
-      final places = await placemarkFromCoordinates(latitude, longitude)
-          .timeout(const Duration(seconds: 3));
-      if (places.isNotEmpty) {
-        final place = places.first;
-        locality = place.locality?.trim() ?? '';
-        district = place.subAdministrativeArea?.trim() ?? '';
-        state = place.administrativeArea?.trim() ?? '';
+    if (selectedPlace == null) {
+      try {
+        final places = await placemarkFromCoordinates(latitude, longitude)
+            .timeout(const Duration(seconds: 3));
+        if (places.isNotEmpty) {
+          final place = places.first;
+          locality = place.locality?.trim() ?? '';
+          district = place.subAdministrativeArea?.trim() ?? '';
+          state = place.administrativeArea?.trim() ?? '';
+        }
+      } catch (_) {
+        debugPrint('[GpsLanguageStage] Device address lookup unavailable');
       }
-    } catch (_) {
-      debugPrint('[GpsLanguageStage] Device address lookup unavailable');
     }
-
     if (district.isEmpty || state.isEmpty) {
-      Future<Map<String, dynamic>> lookup(Future<Map<String, dynamic>> call) async {
+      Future<Map<String, dynamic>> lookup(
+          Future<Map<String, dynamic>> call) async {
         try {
           final data = await call.timeout(const Duration(seconds: 4));
-          if (data['success'] != false && data['is_fallback'] != true) return data;
+          if (data['success'] != false && data['is_fallback'] != true) {
+            return data;
+          }
         } catch (_) {
           debugPrint('[GpsLanguageStage] Regional lookup unavailable');
         }
@@ -154,8 +165,10 @@ class _GpsLanguageConfirmationScreenState
       }
 
       final results = await Future.wait([
-        lookup(ApiService.reverseGeocode(latitude: latitude, longitude: longitude)),
-        lookup(ApiService.detectLanguage(latitude: latitude, longitude: longitude)),
+        lookup(ApiService.reverseGeocode(
+            latitude: latitude, longitude: longitude)),
+        lookup(ApiService.detectLanguage(
+            latitude: latitude, longitude: longitude)),
       ]);
       for (final result in results) {
         if (locality.isEmpty) locality = (result['locality'] ?? '').toString();
@@ -545,13 +558,12 @@ class _GpsLanguageConfirmationScreenState
           ],
         ),
         if (_showSearch) ...[
-          TextField(
+          VoiceTextField(
             controller: _searchController,
-            decoration: const InputDecoration(
-              labelText: 'Village, town, or district',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(),
-            ),
+            hintText: Localizations.localeOf(context).languageCode == 'ml'
+                ? 'ഗ്രാമമോ പട്ടണമോ പറയൂ'
+                : 'Village, town, or district',
+            onVoiceSubmitted: (_) => _searchLocation(),
             onSubmitted: (_) => _searchLocation(),
           ),
           const SizedBox(height: 8),
@@ -604,6 +616,7 @@ class _GpsLanguageConfirmationScreenState
                             await _resolveCoordinates(
                               (place['latitude'] as num).toDouble(),
                               (place['longitude'] as num).toDouble(),
+                              selectedPlace: place,
                             );
                             if (mounted) {
                               setState(() => _searching = false);
@@ -648,12 +661,12 @@ class _GpsLanguageConfirmationScreenState
           ),
         ),
         const SizedBox(height: 12),
-        TextField(
+        VoiceTextField(
           controller: _searchController,
-          decoration: const InputDecoration(
-              labelText: 'Village, town, or district',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder()),
+          hintText: Localizations.localeOf(context).languageCode == 'ml'
+              ? 'ഗ്രാമമോ പട്ടണമോ പറയൂ'
+              : 'Village, town, or district',
+          onVoiceSubmitted: (_) => _searchLocation(),
           onSubmitted: (_) => _searchLocation(),
         ),
         const SizedBox(height: 8),

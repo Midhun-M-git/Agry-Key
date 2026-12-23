@@ -41,6 +41,27 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('appearance choice persists and closes the picker',
+      (tester) async {
+    final previous = AppState.selectedTheme;
+    addTearDown(() => AppState.selectedTheme = previous);
+    await show(tester, const SettingsScreen(), scale: 1);
+    await tester.ensureVisible(find.byIcon(Icons.palette_outlined));
+    await tester.tap(find.byIcon(Icons.palette_outlined));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Night Mode'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Night Mode'));
+    await tester.pump();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsScreen), findsOneWidget);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(AppTheme.preferenceKey), 'Night Mode');
+    expect(
+        AppTheme.selected(AppState.selectedTheme).brightness, Brightness.dark);
+  });
+
   test('old or unverified market rows cannot claim live prices', () {
     final row = <String, dynamic>{
       'crop': 'Banana',
@@ -127,6 +148,31 @@ void main() {
     await show(tester, const LoginScreen());
     expect(tester.takeException(), isNull);
   });
+  test('market voice keeps unknown queries intact', () {
+    expect(marketCropQuery('ഇന്ന് നെല്ലിന്റെ വില എത്ര?'), 'Paddy');
+    expect(marketCropQuery('തക്കാളിക്ക് ഇന്ന് എന്ത് വില'), 'Tomato');
+    expect(marketCropQuery('Ginger'), 'Ginger');
+    expect(marketCropQuery('തേങ്ങ അല്ല'), 'തേങ്ങ അല്ല');
+  });
+  testWidgets('guest can preview, reverse and confirm districts by icon',
+      (tester) async {
+    final saved = AppState.activeFarm;
+    addTearDown(() => AppState.activeFarm = saved);
+    AppState.activeFarm = const LocationState();
+    await show(tester, const MarketScreen(), scale: 1);
+    await tester.tap(find.byIcon(Icons.arrow_back_ios_new));
+    await tester.pump();
+    expect(find.text('Thiruvananthapuram'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.arrow_forward_ios));
+    await tester.pump();
+    expect(find.text('Palakkad'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byIcon(Icons.check));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    expect(AppState.activeFarm.district, isEmpty);
+  });
+
   testWidgets('guest can choose a district without changing the farm',
       (tester) async {
     final saved = AppState.activeFarm;

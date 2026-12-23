@@ -1,0 +1,80 @@
+{
+  "source": "https://www.ecostat.kerala.gov.in/dataset/66",
+  "sha256": "cf55de77efa2f1e84404858696e0ac4fad5ba12f1ec4bdfa95f1e83797d5ed3f",
+  "year": "2022-23",
+  "region": "Kerala",
+  "unit": "INR/ha",
+  "data_quality": "HISTORICAL",
+  "cost_a": {
+    "paddy": {
+      "autumn": 86182,
+      "winter": 78792,
+      "summer": 77261
+    },
+    "coconut": {
+      "annual": 102256
+    },
+    "arecanut": {
+      "annual": 149364
+    },
+    "tapioca": {
+      "annual": 147757
+    },
+    "banana": {
+      "annual": 243605
+    },
+    "pepper": {
+      "annual": 103532
+    },
+    "ginger": {
+      "annual": 210022
+    },
+    "turmeric": {
+      "annual": 161843
+    },
+    "pineapple": {
+      "annual": 271534
+    },
+    "bitter_gourd": {
+      "autumn": 162523,
+      "winter": 160013,
+      "summer": 154332
+    },
+    "cowpea": {
+      "autumn": 154339,
+      "winter": 157832,
+      "summer": 150616
+    },
+    "cardamom": {
+      "annual": 234664
+    },
+    "ash_gourd": {
+      "autumn": 85115,
+      "winter": 94700,
+      "summer": 93615
+    },
+    "cucumber": {
+      "autumn": 79768,
+      "winter": 103357,
+      "summer": 112311
+    },
+    "snake_gourd": {
+      "autumn": 135244,
+      "winter": 141033,
+      "summer": 121911
+    },
+    "ladiesfinger": {
+      "autumn": 115772,
+      "winter": 100577,
+      "summer": 113397
+    },
+    "cabbage": {
+      "summer": 42350
+    },
+    "tomato": {
+      "autumn": 146250,
+      "winter": 144979,
+      "summer": 183473
+    }
+  }
+}

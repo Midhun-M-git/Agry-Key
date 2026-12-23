@@ -1,0 +1,260 @@
+import 'package:flutter/material.dart';
+import '../services/mic_turn.dart';
+
+class FarmInvitation extends StatelessWidget {
+  final bool ml;
+  final VoidCallback onTap;
+  const FarmInvitation({super.key, required this.ml, required this.onTap});
+  @override
+  Widget build(BuildContext context) => Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Material(
+          color: const Color(0xff103f35),
+          borderRadius: BorderRadius.circular(30),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+              onTap: onTap,
+              child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Row(children: [
+                    const CircleAvatar(
+                        radius: 32,
+                        backgroundColor: Color(0xffd4f793),
+                        child: Icon(Icons.graphic_eq_rounded,
+                            size: 38, color: Color(0xff103f35))),
+                    const SizedBox(width: 16),
+                    Expanded(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                          Text(ml ? 'നമുക്ക് സംസാരിക്കാം' : 'Let’s talk',
+                              style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.bold)),
+                          Text(
+                              ml
+                                  ? 'ഇന്ന് പറമ്പിൽ എന്തൊക്കെയുണ്ട്?'
+                                  : 'What’s happening on your farm?',
+                              style: const TextStyle(
+                                  color: Color(0xffc9ebda), fontSize: 15)),
+                        ])),
+                    const Icon(Icons.mic_rounded, color: Colors.white, size: 28)
+                  ])))));
+}
+
+enum VoicePhase { listening, thinking, speaking, paused, connecting }
+
+class FarmVoice extends StatelessWidget {
+  final bool ml;
+  final VoicePhase phase;
+  final String caption, place;
+  final VoidCallback toggle, close, chat;
+  final VoidCallback? replay, settings, retry, tools;
+  const FarmVoice(
+      {super.key,
+      required this.ml,
+      required this.phase,
+      required this.caption,
+      required this.place,
+      required this.toggle,
+      required this.close,
+      required this.chat,
+      this.tools,
+      this.settings,
+      this.retry,
+      this.replay});
+  @override
+  Widget build(BuildContext context) {
+    final listening = phase == VoicePhase.listening;
+    final speaking = phase == VoicePhase.speaking;
+    String t(String en, String mal) => ml ? mal : en;
+    final label = switch (phase) {
+      VoicePhase.listening => t('I’m listening', 'ഞാൻ കേൾക്കുന്നുണ്ട്'),
+      VoicePhase.speaking => t('Tap to interrupt', 'ഇടയ്ക്ക് പറയാൻ തൊടൂ'),
+      VoicePhase.thinking => t('One moment…', 'ഒരു നിമിഷം…'),
+      VoicePhase.paused => t('Tap to talk', 'സംസാരിക്കാൻ തൊടൂ'),
+      VoicePhase.connecting => t('Getting ready…', 'തയ്യാറാകുന്നു…'),
+    };
+    final active = phase != VoicePhase.paused;
+    final action = listening || phase == VoicePhase.connecting
+        ? t('Pause', 'താൽക്കാലികമായി നിർത്തൂ')
+        : label;
+    final size = (MediaQuery.sizeOf(context).height * 0.26).clamp(102.0, 216.0);
+    return Scaffold(
+        backgroundColor: const Color(0xff092922),
+        body: DecoratedBox(
+            decoration: const BoxDecoration(
+                gradient: RadialGradient(
+                    center: Alignment(0, -0.32),
+                    radius: 0.92,
+                    colors: [Color(0xff205c50), Color(0xff092922)])),
+            child: SafeArea(
+                child: IconTheme(
+                    data: const IconThemeData(color: Colors.white),
+                    child: Column(children: [
+                      Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 8),
+                          child: Row(children: [
+                            IconButton(
+                                tooltip: t('Conversation', 'സംഭാഷണം'),
+                                onPressed: chat,
+                                icon: const Icon(
+                                    Icons.chat_bubble_outline_rounded)),
+                            Expanded(
+                                child: Text(
+                                    place.isEmpty
+                                        ? t('Farm companion',
+                                            'കൃഷിക്കൂട്ടുകാരൻ')
+                                        : place,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                        color: Color(0xffddf5e9),
+                                        fontSize: 17))),
+                            IconButton(
+                                tooltip: t('End conversation',
+                                    'സംഭാഷണം അവസാനിപ്പിക്കൂ'),
+                                onPressed: close,
+                                icon: const Icon(Icons.close_rounded, size: 30))
+                          ])),
+                      Expanded(
+                          child: LayoutBuilder(
+                              builder: (context, box) => SingleChildScrollView(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 22),
+                                  child: ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                          minHeight: box.maxHeight),
+                                      child: Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Semantics(
+                                                button: true,
+                                                label: action,
+                                                child: GestureDetector(
+                                                    onTap: toggle,
+                                                    child: TweenAnimationBuilder<
+                                                            double>(
+                                                        tween: Tween(
+                                                            end:
+                                                                active ? 1 : 0),
+                                                        duration: const Duration(
+                                                            milliseconds: 360),
+                                                        builder: (_, value, child) => ValueListenableBuilder<double>(
+                                                            valueListenable: MicTurn.level,
+                                                            builder: (_, level, child) => AnimatedContainer(
+                                                                duration: const Duration(milliseconds: 130),
+                                                                height: size,
+                                                                width: size,
+                                                                decoration: BoxDecoration(shape: BoxShape.circle, gradient: RadialGradient(center: const Alignment(-.38, -.55), radius: 1.12, colors: active ? const [Color(0xfffaffc9), Color(0xffb4eb93), Color(0xff49c8ab), Color(0xff226a61)] : const [Color(0xffa1bab2), Color(0xff44766b)]), boxShadow: [
+                                                                  BoxShadow(
+                                                                      color: const Color(
+                                                                          0x332edbb3),
+                                                                      blurRadius:
+                                                                          38,
+                                                                      spreadRadius: 12 *
+                                                                              value +
+                                                                          18 *
+                                                                              level),
+                                                                  BoxShadow(
+                                                                      color: const Color(
+                                                                          0x255dd6ac),
+                                                                      spreadRadius: 5 +
+                                                                          size *
+                                                                              .07 *
+                                                                              value +
+                                                                          16 *
+                                                                              level)
+                                                                ]),
+                                                                alignment: Alignment.center,
+                                                                child: phase == VoicePhase.thinking || phase == VoicePhase.connecting
+                                                                    ? const CircularProgressIndicator(color: Color(0xff154c3d))
+                                                                    : Icon(
+                                                                        speaking
+                                                                            ? Icons.graphic_eq_rounded
+                                                                            : listening
+                                                                                ? Icons.mic_rounded
+                                                                                : Icons.mic_none_rounded,
+                                                                        color: const Color(0xff144f3c),
+                                                                        size: size * .34)))))),
+                                            const SizedBox(height: 36),
+                                            Text(label,
+                                                textAlign: TextAlign.center,
+                                                style: const TextStyle(
+                                                    color: Color(0xffd4f793),
+                                                    fontWeight: FontWeight.w600,
+                                                    fontSize: 18)),
+                                            const SizedBox(height: 16),
+                                            Text(caption,
+                                                key: const Key('voice-caption'),
+                                                textAlign: TextAlign.center,
+                                                style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 21,
+                                                    height: 1.5)),
+                                            if (tools != null)
+                                              FilledButton.tonalIcon(
+                                                  onPressed: tools,
+                                                  icon: const Icon(
+                                                      Icons.grid_view_rounded),
+                                                  label: Text(t('All services',
+                                                      'എല്ലാ സേവനങ്ങളും'))),
+                                            if (settings != null)
+                                              FilledButton.tonalIcon(
+                                                  onPressed: settings,
+                                                  icon: const Icon(
+                                                      Icons.settings),
+                                                  label: Text(t(
+                                                      'Microphone settings',
+                                                      'മൈക്ക് ക്രമീകരണം'))),
+                                            if (retry != null)
+                                              FilledButton.tonalIcon(
+                                                  onPressed: retry,
+                                                  icon:
+                                                      const Icon(Icons.refresh),
+                                                  label: Text(t('Try again',
+                                                      'വീണ്ടും ശ്രമിക്കാം'))),
+                                            const SizedBox(height: 16)
+                                          ]))))),
+                      Padding(
+                          padding: const EdgeInsets.only(bottom: 24, top: 12),
+                          child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                              children: [
+                                IconButton.filledTonal(
+                                    tooltip: t('Replay', 'വീണ്ടും കേൾക്കാം'),
+                                    icon: const Icon(Icons.replay_rounded),
+                                    onPressed: replay,
+                                    iconSize: 28),
+                                IconButton.filled(
+                                    tooltip: action,
+                                    style: IconButton.styleFrom(
+                                        backgroundColor:
+                                            const Color(0xffd4f793),
+                                        foregroundColor:
+                                            const Color(0xff113f31),
+                                        minimumSize: const Size.square(74)),
+                                    icon: Icon(
+                                        listening ||
+                                                phase == VoicePhase.connecting
+                                            ? Icons.pause_rounded
+                                            : Icons.mic_rounded,
+                                        size: 36),
+                                    onPressed: toggle),
+                                IconButton.filled(
+                                    style: IconButton.styleFrom(
+                                        backgroundColor:
+                                            const Color(0xff933b34),
+                                        foregroundColor: Colors.white),
+                                    tooltip: t('End call', 'അവസാനിപ്പിക്കൂ'),
+                                    icon: const Icon(Icons.call_end_rounded),
+                                    onPressed: close,
+                                    iconSize: 28)
+                              ]))
+                    ])))));
+  }
+}

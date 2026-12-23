@@ -18,6 +18,14 @@ from app.intelligence.ingestion.production_ingestor import production_ingestor
 CATALOG = "https://www.ecostat.kerala.gov.in/dataset/28"
 EXPORT = "https://www.ecostat.kerala.gov.in/dataset-download/28"
 
+# Reviewed mass-based series. Coconut and Jack are reported in million nuts.
+METRIC_CROPS = frozenset({
+    "Paddy", "Banana", "Tapioca", "Ginger", "Plantain", "Cashew",
+    "Arecanut", "Pepper", "Rubber", "Cocoa", "Pineapple", "Pappaya",
+    "Mango", "Turmeric", "Cardamom", "Tea", "Coffee", "Cloves",
+    "Nutmeg", "Betel leaves",
+})
+
 
 def prepare(payload, version):
     rows = list(csv.DictReader(io.StringIO(payload.decode("utf-8-sig"))))
@@ -27,7 +35,7 @@ def prepare(payload, version):
     records = []
     for r in rows:
         district, crop, year = r["District"], r["Crop"], r["Agriculture Year"]
-        if crop not in {"Paddy", "Banana", "Tapioca", "Ginger"}:
+        if crop not in METRIC_CROPS:
             counts["outside_scope"] += 1
             continue
         if keys[district, crop, year] != 1 or not district or not re.fullmatch(r"\d{4}-\d{2}", year):
@@ -51,7 +59,8 @@ def prepare(payload, version):
             counts["inconsistent_yield"] += 1
             continue
         records.append(dict(
-            state="Kerala", district=district, crop_name=crop, agricultural_year=year,
+            state="Kerala", district=district, agricultural_year=year,
+            crop_name="Papaya" if crop == "Pappaya" else crop,
             season="ANNUAL", cultivated_area_ha=area, production_tonnes=production,
             reported_yield_t_ha=kg_ha / 1000, official_source=f"Kerala DES EARAS {CATALOG}",
             source_record_id=f"{digest[:16]}:{district}:{crop}:{year}",

@@ -106,29 +106,70 @@ class VoiceNavigationService {
     final t = transcript.toLowerCase().trim();
     if (t.isEmpty) return null;
 
-    // 1. Stop Speaking
-    if (t.contains("stop") ||
-        t.contains("quiet") ||
-        t.contains("mute") ||
-        t.contains("നിർത്തുക") ||
-        t.contains("മിണ്ടരുത്") ||
-        t.contains("പോതും") ||
-        t.contains("நிறுத்து") ||
-        t.contains("அமைதியாக இரு") ||
-        t.contains("रुको")) {
+    // Keep farming questions such as "how do I stop pests?" intact.
+    final command = t
+        .replaceAll(RegExp(r'[.!?,]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (RegExp(r'^(?:please )?(?:stop(?: speaking| talking| reading)?|quiet|mute|be quiet|silence)(?: quiet| please)?$')
+            .hasMatch(command) ||
+        const {
+          'നിർത്തുക',
+          'നിർത്തൂ',
+          'മിണ്ടരുത്',
+          'മതി',
+          'പോതും',
+          'நிறுத்து',
+          'அமைதியாக இரு',
+          'रुको'
+        }.contains(command)) {
       return VoiceCommand.stopSpeaking;
     }
-
-    // 2. Repeat
-    if (t.contains("repeat") ||
-        t.contains("say again") ||
-        t.contains("once more") ||
-        t.contains("വീണ്ടും പറയുക") ||
-        t.contains("ഒന്നുകൂടി പറയുക") ||
-        t.contains("വീണ്ടും") ||
-        t.contains("மீண்டும்") ||
-        t.contains("फिर से")) {
+    if (const {
+      'repeat',
+      'please repeat',
+      'repeat please',
+      'repeat that',
+      'say again',
+      'say that again',
+      'say again repeat',
+      'once more',
+      'വീണ്ടും പറയുക',
+      'വീണ്ടും പറയൂ',
+      'ഒന്നുകൂടി പറയുക',
+      'ഒന്നുകൂടി പറയൂ',
+      'വീണ്ടും',
+      'மீண்டும்',
+      'फिर से'
+    }.contains(command)) {
       return VoiceCommand.repeat;
+    }
+    if (RegExp(r'\b(stop|repeat|seed rate|application rate|interest rate|growth rate|how much fertilizer|should i sell|wait to sell)\b')
+            .hasMatch(t) ||
+        t.contains('വീണ്ടും') ||
+        t.contains('വിൽക്കണോ') ||
+        t.contains('നിർത്തണോ')) {
+      return VoiceCommand.askAdvisor;
+    }
+
+    if (RegExp(r'^(what|when|where|which|how|why|should|will|can i|is it|do i)\b')
+            .hasMatch(command) &&
+        RegExp(r'\b(price|prices|market|sell|plant|crop|weather|rain|spray|water|scheme|subsidy|profit|harvest|irrigate)\b')
+            .hasMatch(command)) {
+      return VoiceCommand.askAdvisor;
+    }
+    if (const [
+      'വില എത്ര',
+      'വിലയെത്ര',
+      'എത്ര വില',
+      'മഴ പെയ്യുമോ',
+      'നനയ്ക്കണോ',
+      'നടാമോ',
+      'എന്ത് കൃഷി',
+      'ലാഭമുണ്ടോ',
+      'കിട്ടുമോ'
+    ].any(command.contains)) {
+      return VoiceCommand.askAdvisor;
     }
 
     // 3. Read this screen
@@ -169,7 +210,7 @@ class VoiceNavigationService {
         t.contains("market") ||
         t.contains("mandi") ||
         t.contains("prices") ||
-        t.contains("rate") ||
+        RegExp(r'\brates?\b').hasMatch(t) ||
         t.contains("മാർക്കറ്റ്") ||
         t.contains("വിപണി") ||
         t.contains("ചന്ത") ||
@@ -777,38 +818,38 @@ class VoiceNavigationService {
     switch (screenName.toLowerCase()) {
       case 'market':
         return _tr(
-            "Agry-Key AI: Mandi market rates. Source: Agmarknet. Missing rates are labeled unavailable, never simulated.",
-            "അഗ്രി-കീ AI: വിപണി നിരക്കുകൾ. വിവരങ്ങളുടെ ഉറവിടം അഗ്മാർക്ക്നെറ്റ്. ലഭ്യമല്ലാത്ത വിലകൾ വ്യക്തമായി രേഖപ്പെടുത്തിയിട്ടുണ്ട്.",
+            "Check the date on Agmarknet prices. Confirm the price with your buyer before selling.",
+            "ഇവ അഗ്മാർക്ക്നെറ്റിലെ ചന്തവിലകളാണ്. തീയതി നോക്കൂ. വിൽക്കുന്നതിന് മുമ്പ് വാങ്ങുന്നയാളുമായി വില ഉറപ്പാക്കൂ.",
             "Agry-Key AI: சந்தை விலைகள். தகவல் மூலம் Agmarknet. இல்லாத விலைகள் கிடைக்கவில்லை என்று குறிக்கப்பட்டுள்ளது, கற்பனை செய்யப்படவில்லை.");
 
       case 'weather':
         return _tr(
-            "Agry-Key AI: Open-Meteo model forecast. This is a computer model output, not a direct ground sensor observation.",
-            "അഗ്രി-കീ AI: ഓപ്പൺ-മെറ്റിയോ മോഡൽ പ്രവചനം. ഇത് കമ്പ്യൂട്ടർ മോഡൽ അനുമാനമാണ്, നേരിട്ടുള്ള ഫീൽഡ് നിരീക്ഷണമല്ല.",
+            "Open-Meteo forecasts can differ from the rain in your field. Check local warnings before starting work.",
+            "ഇത് ഓപ്പൺ മെറ്റിയോയുടെ കാലാവസ്ഥാ പ്രവചനമാണ്. ഓരോ സ്ഥലത്തും മഴ മാറാം. പണി തുടങ്ങും മുമ്പ് നാട്ടിലെ മുന്നറിയിപ്പുകൾ ശ്രദ്ധിക്കൂ.",
             "Agry-Key AI: Open-Meteo மாதிரி முன்னறிவிப்பு. இது கணினி மாதிரி கணிப்பு, நேரடி நில அளவீடு அல்ல.");
 
       case 'schemes':
         return _tr(
-            "Agry-Key AI: Government welfare schemes. Verified schemes include official portal links.",
-            "അഗ്രി-കീ AI: കേന്ദ്ര-സംസ്ഥാന കർഷക ക്ഷേമ പദ്ധതികൾ. പരിശോധിച്ചുറപ്പിച്ച പദ്ധതികളിൽ ഔദ്യോഗിക പോർട്ടൽ ലിങ്കുകൾ ഉൾപ്പെടുത്തിയിട്ടുണ്ട്.",
+            "Ask the agriculture office to confirm which schemes you qualify for.",
+            "സർക്കാർ സഹായങ്ങൾ ഇവിടെ നോക്കാം. നിങ്ങൾക്ക് കിട്ടുമോ എന്ന് കൃഷിഭവനിൽ ചോദിച്ച് ഉറപ്പാക്കൂ.",
             "Agry-Key AI: அரசின் நலத்திட்டங்கள். சரிபார்க்கப்பட்ட திட்டங்களுக்கு அதிகாரப்பூர்வ இணைப்புகள் உள்ளன.");
 
       case 'crop_planner':
         return _tr(
-            "Agry-Key AI: Crop Income Planner calculates estimated net return from farmer-entered acreage and official mandi prices.",
-            "അഗ്രി-കീ AI: വിള വരുമാന പ്ലാനർ. കൃഷിഭൂമിയുടെ വിസ്തൃതിയും പ്രതീക്ഷിക്കുന്ന വിളവും നൽകി ചെലവും വരുമാനവും കണക്കുകൂട്ടാം.",
+            "Compare what you might earn after costs. Yields and prices can change. Profit is uncertain.",
+            "ചെലവ് കഴിച്ച് എത്ര കിട്ടിയേക്കാമെന്ന് നോക്കാം. വിളവും വിലയും മാറാം. ലാഭം ഉറപ്പില്ല.",
             "Agry-Key AI: வருமான திட்டமிடல்: விவசாயி உள்ளிட்ட நில அளவும் அதிகாரப்பூர்வ சந்தை விலையும் பயன்படுத்தி நிகர வருமானத்தைக் கணக்கிடும்.");
 
       case 'alerts':
         return _tr(
-            "Agry-Key AI: Active weather and crop advisories for your district.",
-            "അഗ്രി-കീ AI: നിങ്ങളുടെ ജില്ലയിലെ കാലാവസ്ഥാ മുന്നറിയിപ്പുകൾ.",
+            "Check the place and time on each warning. Follow the latest local advice.",
+            "മുന്നറിയിപ്പ് ഏത് സ്ഥലത്തേക്കാണെന്നും എപ്പോൾ വരെയാണെന്നും നോക്കൂ. നാട്ടിലെ ഉദ്യോഗസ്ഥരുടെ പുതിയ നിർദേശം പാലിക്കൂ.",
             "Agry-Key AI: உங்கள் மாவட்டத்திற்கான செயலில் உள்ள வானிலை மற்றும் பயிர் ஆலோசனைகள்.");
 
       default:
         return _tr(
-            "Agry-Key AI: Dashboard. Market, Schemes, Community, Weather, and Crop Income Planner are available.",
-            "അഗ്രി-കീ AI: പ്രധാന പേജ്. മാർക്കറ്റ്, പദ്ധതികൾ, കൂട്ടായ്മ, കാലാവസ്ഥ എന്നീ സേവനങ്ങൾ ലഭ്യമാണ്.",
+            "Tap the microphone. Ask about your crop, the weather or selling prices. Say repeat to hear it again.",
+            "മൈക്ക് അമർത്തൂ. വിളയെക്കുറിച്ചോ മഴയെക്കുറിച്ചോ വിലയെക്കുറിച്ചോ ചോദിക്കൂ. വീണ്ടും കേൾക്കാൻ ഒന്നുകൂടി പറയൂ എന്ന് പറയാം.",
             "Agry-Key AI: முகப்பு. சந்தை, திட்டங்கள், சமூகம், வானிலை, வருமான திட்டமிடல் ஆகிய சேவைகள் உள்ளன.");
     }
   }

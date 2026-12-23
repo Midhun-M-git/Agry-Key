@@ -1,10 +1,45 @@
+import '../utils/district_returns.dart';
+import 'district_returns_card.dart';
+import '../utils/seasonal_fit.dart';
 import '../utils/crop_guide.dart';
+import '../services/tts_service.dart';
 import '../screens/ai_assistant_screen.dart';
 import '../utils/crop_brief.dart';
 import 'crop_reason.dart';
 import 'package:flutter/material.dart';
 import '../services/planting_cycle.dart';
 import '../utils/decision_evidence_utils.dart';
+
+String? historicalCostNote(Map status, String id, String name, bool ml) {
+  final data = status['state_cost_history'];
+  if (status['plot_state'] != 'Kerala' ||
+      data is! Map ||
+      data['region'] != 'Kerala' ||
+      data['source'] != 'https://www.ecostat.kerala.gov.in/dataset/66' ||
+      data['data_quality'] != 'HISTORICAL' ||
+      data['unit'] != 'INR/ha' ||
+      data['year'] != '2022-23' ||
+      data['cost_a'] is! Map) {
+    return null;
+  }
+  final rows = data['cost_a'][id];
+  if (rows is! Map ||
+      rows.isEmpty ||
+      rows.values.any((v) => v is! int || v <= 0)) {
+    return null;
+  }
+  final amounts = rows.values
+      .map((v) => (v * 0.40468564224 / 100).round() * 100)
+      .toList()
+    ..sort();
+  final low = amounts.first;
+  final high = amounts.last;
+  final amount =
+      low == high ? '$low' : (ml ? '$low മുതൽ $high വരെ' : '$low to $high');
+  return ml
+      ? '$name. ഇത് പഴയ കണക്കാണ്. 2022 മുതൽ 2023 വരെയുള്ള കേരളത്തിലെ സർക്കാർ കണക്കിൽ ഒരേക്കറിന് ഏകദേശം $amount രൂപ ചെലവായി. എല്ലാ ചെലവും ഇതിൽ ഉൾപ്പെടില്ല. ഇന്നത്തെ ചെലവ് വേറെയാകാം.'
+      : '$name. This is an old Kerala government figure. In 2022 to 2023 the recorded cost was about $amount rupees per acre. It leaves out some expenses. Costs today may differ.';
+}
 
 class CropOptions extends StatefulWidget {
   final Map status;
@@ -26,7 +61,10 @@ class CropOptionsState extends State<CropOptions> {
   final _items = <CropGuideItem>[];
   final _cropIds = <String>[];
   String? _selectedId;
+  String? _firstChoice;
+  String get firstChoice => _firstChoice ?? '';
   String get seasonalSummary {
+    if (_firstChoice != null) return _firstChoice!;
     if (status['cache_expired'] == true) return '';
     final names = _items
         .where((item) => item.brief == null)
@@ -39,10 +77,15 @@ class CropOptionsState extends State<CropOptions> {
         : 'For this season, you could consider $names. I can’t confirm profit for these crops.';
   }
 
-  Widget? voiceGuide(String question) {
+  CropGuide? conversationGuide() {
     if (_items.isEmpty || !mounted) return null;
     final index = _cropIds.indexWhere((id) => id == _selectedId);
-    final guide = CropGuide(_items, ml, index < 0 ? 0 : index);
+    return CropGuide(_items, ml, index < 0 ? 0 : index);
+  }
+
+  Widget? voiceGuide(String question) {
+    final guide = conversationGuide();
+    if (guide == null) return null;
     return AIAssistantScreen(guide: guide, initialQuestion: question);
   }
 
@@ -52,6 +95,7 @@ class CropOptionsState extends State<CropOptions> {
   ValueChanged<String>? get onAsk => widget.onAsk;
   @override
   Widget build(BuildContext context) {
+    _firstChoice = null;
     _items.clear();
     _cropIds.clear();
 
@@ -119,6 +163,13 @@ class CropOptionsState extends State<CropOptions> {
                 if (legacy is List)
                   for (final id in legacy.whereType<String>()) {'crop_id': id}
               ];
+    final today = DateTime.now()
+        .toUtc()
+        .add(const Duration(hours: 5, minutes: 30))
+        .toIso8601String()
+        .split('T')
+        .first;
+    final fits = <String, SeasonalFit>{};
     if (!blocked) {
       for (final idea in candidates) {
         final id = idea['crop_id'];
@@ -140,10 +191,18 @@ class CropOptionsState extends State<CropOptions> {
         final temp = (weather is Map ? weather['temperature_c'] : null) ??
             status['recent_temperature'];
         final range = info['ph_range'];
-        final temperatures = info['temperature_range_c'];
+        final profile = seasonalProfiles[id];
+        final temperatures = info['temperature_range_c'] ??
+            (profile == null ? null : [profile.temp.$1, profile.temp.$2]);
         final label = ml ? (_names[id] ?? name) : name;
 
+        final fit = SeasonalFit.check(status, id, info, today);
+        if (fit != null) fits[id] = fit;
         cards.add(_option(label, id, const {}, [
+          if (profile?.irrigation == true && status['irrigation'] == false)
+            ml
+                ? 'ജലസേചനം ലഭ്യമല്ലെങ്കിൽ ഈ വിള ഒഴിവാക്കൂ.'
+                : 'Avoid this crop without irrigation.',
           if (window.trim().isEmpty)
             ml
                 ? 'നടീൽ സമയം പ്രാദേശിക കൃഷി ഓഫീസിൽ സ്ഥിരീകരിക്കുക.'
@@ -178,6 +237,66 @@ class CropOptionsState extends State<CropOptions> {
         ]));
       }
     }
+    final acres = blocked ? null : palakkadArea(status);
+    Widget returnsCard(String? focus) => DistrictReturnsCard(
+        acres: acres!,
+        ml: ml,
+        current: current,
+        focus: focus,
+        excluded: excluded is Map ? excluded : const {},
+        month: DateTime.parse(today).month);
+    if (count == 0 && fits.isNotEmpty) {
+      final best = (fits.values.toList()..sort((a, b) => a.compare(b))).first;
+      final index = _cropIds.indexOf(best.id);
+      final item = _items[index];
+      final reason = best.reason(ml, status['lab_ph'] != null);
+      final title = current?.trim().isNotEmpty == true
+          ? (ml
+              ? 'അടുത്ത വിളയായി ${item.name} പരിഗണിക്കാം'
+              : 'Consider ${item.name} for the next crop')
+          : (ml
+              ? '${item.name} ആദ്യം പരിഗണിക്കാം'
+              : 'Consider ${item.name} first');
+      final caution =
+          ml ? 'ലാഭം ഉറപ്പിച്ചിട്ടില്ല.' : 'Profit is still uncertain.';
+      final saved = status['snapshot_utc'] == null
+          ? ''
+          : (ml
+              ? 'സൂക്ഷിച്ച കൃഷിയിട വിവരങ്ങൾ അനുസരിച്ച്. '
+              : 'Using saved field information. ');
+      _firstChoice =
+          "$saved$title. $reason $caution ${item.history ?? ''}".trim();
+      _items.removeAt(index);
+      _items.insert(0, CropGuideItem(item.name, null, reason, item.history));
+      _cropIds.insert(0, _cropIds.removeAt(index));
+      final details = cards.removeAt(index);
+      cards.insert(
+          0,
+          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(title,
+                key: const Key('first-crop-choice'),
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    color: const Color(0xff165b31),
+                    fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            Text(reason),
+            const SizedBox(height: 6),
+            Text(caution),
+            FilledButton.icon(
+                onPressed: () => TTSService.speak(_firstChoice ?? '',
+                    language: ml ? 'ml' : 'en'),
+                icon: const Icon(Icons.volume_up),
+                label: Text(ml ? 'കാരണം കേൾക്കാം' : 'Hear why')),
+            if (acres != null) returnsCard(best.id),
+            details,
+            if (cards.isNotEmpty)
+              Text(
+                  ml
+                      ? 'നടീൽ കാലം ചേരുന്ന മറ്റു വിളകൾ'
+                      : 'Other crops in season',
+                  style: Theme.of(context).textTheme.titleMedium),
+          ]));
+    }
     Widget heading(String title) => Semantics(
         header: true,
         child: Padding(
@@ -188,6 +307,9 @@ class CropOptionsState extends State<CropOptions> {
       if (status['checked_on'] != null)
         Text(
             '${ml ? 'സൂക്ഷിച്ച വിവരം · പരിശോധിച്ചത്' : 'Saved advice · checked on'} ${status['checked_on']} · ${status['cache_expired'] == true ? (ml ? 'പഴയത്. പുതുക്കുക.' : 'Stale. Refresh before use.') : (ml ? '24 മണിക്കൂറിനുള്ളിൽ' : 'Within 24 hours')}'),
+      if (_firstChoice != null) ...cards,
+      if (_firstChoice == null && count == 0 && acres != null)
+        returnsCard(null),
       if (cards.isNotEmpty)
         FilledButton.icon(
             style: FilledButton.styleFrom(minimumSize: const Size(0, 56)),
@@ -201,38 +323,44 @@ class CropOptionsState extends State<CropOptions> {
                     context, MaterialPageRoute(builder: (_) => screen));
               }
             }),
-      heading(
-          ml ? 'ചെലവും പ്രതീക്ഷിക്കുന്ന ലാഭവും' : 'Costs and estimated profit'),
-      if (blocked)
-        Text(ml
-            ? 'ഒരു കൃഷിയിടം തിരഞ്ഞെടുത്ത് സ്ഥലവും വിസ്തീർണവും ഉറപ്പാക്കുക.'
-            : 'Confirm one plot, its location and area to see alternatives.')
-      else if (count == 0)
-        Text(ml
-            ? 'ലാഭം താരതമ്യം ചെയ്യാൻ ഇപ്പോൾ കഴിയില്ല. വിളവ്, വിൽപ്പനവില, ആകെ ചെലവ് എന്നിവ പരിശോധിക്കുക.'
-            : 'We can’t compare profits yet. Check the expected harvest, selling price and total costs.')
-      else if (count == 1)
-        Text(ml
-            ? 'ഒരു വിളയ്ക്ക് മാത്രമേ ലാഭം കണക്കാക്കാൻ കഴിഞ്ഞുള്ളൂ.'
-            : 'We could estimate profit for only one crop.'),
-      if (count > 0 && risk != null)
-        Text(
-            '${ml ? 'വിളകൾ തിരഞ്ഞെടുത്തതിലെ മുൻഗണന' : 'How crops are ordered'} · $risk'),
-      ...cards.take(count),
-      heading(ml
-          ? 'ഈ സീസണിൽ പരിഗണിക്കാവുന്ന വിളകൾ'
-          : 'Crops to consider this season'),
-      if (cards.length == count)
-        Text(ml
-            ? 'മറ്റ് വിളകൾക്ക് വിവരങ്ങൾ പോരാ. സ്ഥലവും സീസണും പരിശോധിക്കുക.'
-            : 'No other crop is confirmed for this planting season. Check your location and season.')
-      else
-        Text(ml
-            ? 'നടീൽ കലണ്ടർ മാത്രം നോക്കിയുള്ള നിർദേശങ്ങളാണിവ. ലാഭം ഉറപ്പിച്ചിട്ടില്ല. മണ്ണും വെള്ളവും അനുയോജ്യമാണോ എന്ന് കൃഷി ഓഫീസറോട് ചോദിക്കുക.'
-            : 'These crops match the planting calendar only. We can’t confirm profit. Ask your local agricultural officer to check soil and water needs.'),
-      ...cards.skip(count),
+      if (count == 0 && _firstChoice == null && !blocked && cards.isNotEmpty)
+        ...cards,
+      if (_firstChoice == null) ...[
+        heading(ml
+            ? 'ചെലവും പ്രതീക്ഷിക്കുന്ന ലാഭവും'
+            : 'Costs and estimated profit'),
+        if (blocked)
+          Text(ml
+              ? 'ഒരു കൃഷിയിടം തിരഞ്ഞെടുത്ത് സ്ഥലവും വിസ്തീർണവും ഉറപ്പാക്കുക.'
+              : 'Confirm one plot, its location and area to see alternatives.')
+        else if (count == 0)
+          Text(ml
+              ? 'ലാഭം താരതമ്യം ചെയ്യാൻ ഇപ്പോൾ കഴിയില്ല. വിളവ്, വിൽപ്പനവില, ആകെ ചെലവ് എന്നിവ പരിശോധിക്കുക.'
+              : 'We can’t compare profits yet. Check the expected harvest, selling price and total costs.')
+        else if (count == 1)
+          Text(ml
+              ? 'ഒരു വിളയ്ക്ക് മാത്രമേ ലാഭം കണക്കാക്കാൻ കഴിഞ്ഞുള്ളൂ.'
+              : 'We could estimate profit for only one crop.'),
+        if (count > 0 && risk != null)
+          Text(
+              '${ml ? 'വിളകൾ തിരഞ്ഞെടുത്തതിലെ മുൻഗണന' : 'How crops are ordered'} · $risk'),
+        ...cards.take(count),
+        heading(ml
+            ? 'ഈ സീസണിൽ പരിഗണിക്കാവുന്ന വിളകൾ'
+            : 'Crops to consider this season'),
+        if (cards.length == count)
+          Text(ml
+              ? 'മറ്റ് വിളകൾക്ക് വിവരങ്ങൾ പോരാ. സ്ഥലവും സീസണും പരിശോധിക്കുക.'
+              : 'No other crop is confirmed for this planting season. Check your location and season.')
+        else
+          Text(ml
+              ? 'നടീൽ കലണ്ടർ മാത്രം നോക്കിയുള്ള നിർദേശങ്ങളാണിവ. ലാഭം ഉറപ്പിച്ചിട്ടില്ല. മണ്ണും വെള്ളവും അനുയോജ്യമാണോ എന്ന് കൃഷി ഓഫീസറോട് ചോദിക്കുക.'
+              : 'These crops match the planting calendar only. We can’t confirm profit. Ask your local agricultural officer to check soil and water needs.'),
+        if (count > 0) ...cards.skip(count),
+      ],
       if (excluded is Map && excluded.isNotEmpty)
         ExpansionTile(
+            key: const PageStorageKey<String>("excluded-crop-reasons"),
             title: Text(ml
                 ? 'മറ്റു വിളകൾ ഒഴിവാക്കിയ കാരണം'
                 : 'Why other crops were excluded'),
@@ -246,6 +374,11 @@ class CropOptionsState extends State<CropOptions> {
   }
 
   Widget _option(String name, String id, Map row, List<String> reasons) {
+    final history = row.isEmpty &&
+            !(palakkadArea(status) != null &&
+                palakkadReturns.any((r) => r.id == id))
+        ? historicalCostNote(status, id, name, ml)
+        : null;
     final brief = row.isEmpty
         ? null
         : CropBrief(
@@ -266,7 +399,8 @@ class CropOptionsState extends State<CropOptions> {
             cost: row['total_cultivation_cost_inr'],
             earnings: row['expected_net_profit_inr']);
     _cropIds.add(id);
-    _items.add(CropGuideItem(name, brief, reasons.firstOrNull ?? ''));
+    _items.add(CropGuideItem(name, brief, reasons.firstOrNull ?? '',
+        brief == null ? spokenHistory(id, palakkadArea(status), ml) : null));
     return Card(
         key: ValueKey(id),
         color: const Color(0xfff2f8f3),
@@ -279,6 +413,14 @@ class CropOptionsState extends State<CropOptions> {
                     _Earnings(brief)
                   else
                     Text(name, style: Theme.of(context).textTheme.titleLarge),
+                  if (history != null)
+                    TextButton.icon(
+                      onPressed: () =>
+                          TTSService.speak(history, language: ml ? 'ml' : 'en'),
+                      icon: const Icon(Icons.volume_up),
+                      label:
+                          Text(ml ? 'പഴയ ചെലവ് കേൾക്കാം' : 'Hear past costs'),
+                    ),
                   ExpansionTile(
                       key: PageStorageKey('details-$id'),
                       tilePadding: EdgeInsets.zero,
@@ -290,6 +432,7 @@ class CropOptionsState extends State<CropOptions> {
                       title: Text(ml ? 'വിശദാംശങ്ങൾ' : 'Details'),
                       children: [
                         for (final reason in reasons) Text(reason),
+                        if (history != null) Text(history),
                         if (brief != null)
                           CropReason(
                               name: name,

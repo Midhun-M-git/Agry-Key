@@ -64,6 +64,7 @@ class ChatTurn(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    voice_mode: bool = False
     farm_conversation: bool = False
     reply_style: Literal["auto", "brief", "detail"] = "auto"
     question: str = Field(min_length=1, max_length=12000)
@@ -304,6 +305,24 @@ def _conversation_fallback(request: ChatRequest) -> str:
     """Continue the current topic without manufacturing local observations."""
     previous = [turn.text for turn in request.history if turn.role == "user"]
     topic = request.question.lower()
+    if request.voice_mode:
+        ml = request.language.lower() in {"ml", "malayalam", "മലയാളം"}
+        if topic.strip(" .!?") in {"hello", "hi", "hey", "ഹലോ", "നമസ്കാരം"}:
+            return "നമസ്കാരം! ഇന്ന് എന്തൊക്കെയുണ്ട്?" if ml else "Hello! What’s on your mind today?"
+        if topic.strip(" .!?") in {"thanks", "thank you", "നന്ദി", "ശരി നന്ദി"}:
+            return "സന്തോഷം. വേറെ എന്തെങ്കിലും ഉണ്ടെങ്കിൽ പറഞ്ഞോളൂ." if ml else "You’re welcome. I’m here if you need anything else."
+        if any(word in topic for word in ("worried", "scared", "afraid", "പേടി", "വിഷമം")):
+            return ("അത് വിഷമമുള്ള കാര്യമാണ്. ഇപ്പോൾ ഏറ്റവും കൂടുതൽ ബുദ്ധിമുട്ടിക്കുന്നത് എന്താണ്?" if ml else
+                    "That sounds hard. What part is worrying you most right now?")
+        # A new topic takes priority over a short follow-up to the last one.
+        if any(word in topic for word in ("leaf", "leaves", "yellow", "ഇല")):
+            return ("ഒരു ചെടിയിലാണോ അതോ പലയിടത്തും ഉണ്ടോ?" if ml else
+                    "Is it just one plant, or are you seeing it across the field?")
+        if previous and any(word in previous[-1].lower() for word in ("leaf", "leaves", "yellow", "ഇല")) and topic.strip(" .!?") in {
+            "one", "just one", "one plant", "many", "many plants", "all of them", "ഒന്ന്", "ഒരു ചെടി", "പലതിലും", "പലയിടത്തും"
+        }:
+            return ("ആദ്യം മാറ്റം കണ്ടത് പുതിയ ഇലകളിലാണോ പഴയ ഇലകളിലാണോ?" if ml else
+                    "Did you first notice the change on the new leaves or the older ones?")
     if len(topic.split()) < 6 and previous:
         topic += " " + previous[-1].lower()
     ml = request.language.lower() in {"ml", "malayalam", "മലയാളം"}
@@ -396,6 +415,16 @@ async def chat_with_ai(request: ChatRequest, db: Session = Depends(get_db)):
             "detail": "Explain the reasoning step by step in up to five simple sentences.",
         }[request.reply_style]
     )
+    if request.voice_mode:
+        system_message += (
+            " This is a live spoken conversation. Accept incomplete phrases and mixed Malayalam and English. "
+            "Resolve short replies against the last question. Honor corrections and topic changes immediately. "
+            "Avoid repeating greetings, instructions or facts the farmer has already given. "
+            "For an expressed worry, acknowledge the specific concern briefly before offering help. "
+            "If a word may have been misheard and changes the advice, check that one detail. "
+            "Never pretend to be human. Avoid markdown, menus and routine closing questions. "
+            "Use ordinary spoken units. Never turn historical figures from the chat into expected earnings."
+        )
     payload: Dict[str, Any] = {
         "current_question": request.question,
         "district": request.district,

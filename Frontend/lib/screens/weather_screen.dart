@@ -1,3 +1,4 @@
+import '../services/api_service.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -69,11 +70,41 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
       var lat = _data?.latitude;
       var lng = _data?.longitude;
       if (query != null) {
-        final matches = await locationFromAddress(query)
-            .timeout(const Duration(seconds: 6));
+        List<Location> matches;
+        try {
+          matches = await locationFromAddress(query)
+              .timeout(const Duration(seconds: 6));
+        } on Exception {
+          matches = const [];
+        }
         if (!mounted || request != _request) return;
-        lat = matches.first.latitude;
-        lng = matches.first.longitude;
+        if (matches.isNotEmpty) {
+          lat = matches.first.latitude;
+          lng = matches.first.longitude;
+        } else {
+          final places = await ApiService.searchPlaces(query);
+          if (!mounted || request != _request) return;
+          if (places.isEmpty) throw StateError('Location unavailable');
+          final chosen = places.length == 1
+              ? places.single
+              : await showModalBottomSheet<Map<String, dynamic>>(
+                  context: context,
+                  builder: (sheet) => ListView(shrinkWrap: true, children: [
+                    for (final item in places)
+                      ListTile(
+                          title: Text(item['formatted_address'].toString()),
+                          onTap: () => Navigator.pop(sheet, item)),
+                  ]),
+                );
+          if (!mounted || request != _request || chosen == null) return;
+          lat = (chosen['latitude'] as num).toDouble();
+          lng = (chosen['longitude'] as num).toDouble();
+          query = [chosen['locality'], chosen['district'], chosen['state']]
+              .whereType<String>()
+              .where((s) => s.isNotEmpty)
+              .toSet()
+              .join(', ');
+        }
       }
       final result = await WeatherService.fetchWeather(lat: lat, lng: lng);
       if (!mounted || request != _request) return;
@@ -169,6 +200,7 @@ class _WeatherScreenState extends ConsumerState<WeatherScreen> {
                     child: VoiceTextField(
                         controller: _search,
                         hintText: l.actionSearch,
+                        onVoiceSubmitted: (value) => _load(query: value.trim()),
                         onSubmitted: (value) {
                           if (value.trim().isNotEmpty) {
                             _load(query: value.trim());

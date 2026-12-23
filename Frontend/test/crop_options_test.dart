@@ -6,6 +6,38 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('old Kerala costs stay labelled and never cross state or crop',
+      (tester) async {
+    final status = <String, dynamic>{
+      'plot_state': 'Kerala',
+      'state_cost_history': {
+        'source': 'https://www.ecostat.kerala.gov.in/dataset/66',
+        'region': 'Kerala',
+        'data_quality': 'HISTORICAL',
+        'year': '2022-23',
+        'unit': 'INR/ha',
+        'cost_a': {
+          'banana': {'annual': 243605},
+          'paddy': {'autumn': 86182, 'winter': 78792, 'summer': 77261},
+        },
+      },
+    };
+    expect(historicalCostNote(status, 'banana', 'Banana', false),
+        contains('98600 rupees per acre'));
+    expect(historicalCostNote(status, 'paddy', 'നെല്ല്', true),
+        contains('31300 മുതൽ 34900 വരെ'));
+    expect(historicalCostNote(status, 'plantain', 'Plantain', false), isNull);
+    status['telemetry'] = {
+      'seasonal_candidates': ['banana']
+    };
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SingleChildScrollView(child: CropOptions(status: status)))));
+    expect(find.text('Hear past costs'), findsOneWidget);
+    status['plot_state'] = 'Tamil Nadu';
+    expect(historicalCostNote(status, 'banana', 'Banana', false), isNull);
+  });
+
   Future<void> show(WidgetTester tester, Map status, {bool ml = false}) =>
       tester.pumpWidget(MaterialApp(
           home: Scaffold(
