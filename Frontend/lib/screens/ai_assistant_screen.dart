@@ -6,8 +6,6 @@ import '../services/planting_cycle.dart';
 import '../utils/soil_voice.dart';
 import '../services/mic_turn.dart';
 import '../services/cloud_speech.dart';
-import '../services/live_call.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import '../utils/crop_guide.dart';
 import '../utils/plot_budget.dart';
 import '../utils/reply_style.dart';
@@ -96,12 +94,9 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   String? _notice;
   bool _micUnavailable = false;
   bool _cloudBusy = false;
-  LiveCall? _live;
-  String _liveCaption = '';
-  bool _connected = false;
-  bool _answering = false;
   final _offers = <int>[];
-  late final _budget = PlotBudget(AppState.language == 'Malayalam' || AppState.language == 'ml');
+  late final _budget =
+      PlotBudget(AppState.language == 'Malayalam' || AppState.language == 'ml');
   bool _comparing = false;
   CropGuide? _field;
   bool isListening = false;
@@ -185,9 +180,6 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   }
 
   void _endVoice() {
-    _live?.close();
-    _live = null;
-    _liveCaption = '';
     _comparing = false;
     _budget.clear();
     _offers.clear();
@@ -217,7 +209,6 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   @override
   void dispose() {
-    _live?.close();
     _turn?.close();
     _generation++;
     WidgetsBinding.instance.removeObserver(this);
@@ -304,7 +295,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       // Recover a question only from this listening session. Never execute
       // a tool request from an unfinished recognition result.
       bool recoverQuestion() {
-        if (_comparing || _budget.active ||
+        if (_comparing ||
+            _budget.active ||
             !_voiceView ||
             _talking ||
             !isListening ||
@@ -444,73 +436,6 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     await speech.cancel();
     if (mounted) setState(() => isListening = false);
   }
-
-  Future<void> _startLive() async {
-    if (_live != null || _cloudBusy || _isLoading) return;
-    _pauseVoice();
-    final id = _micSession;
-    await TTSService.stop();
-    if (!mounted || id != _micSession) return;
-    final allowed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-                title: Text(
-                    L10n.get('Start live voice?', 'ലൈവ് സംഭാഷണം തുടങ്ങണോ?')),
-                content: Text(L10n.get(
-                    'Gemini receives your microphone audio continuously, including while it speaks, and a summary of your field and crop. You can interrupt by speaking. End the call to stop sharing. Up to 9 minutes.',
-                    'കൃഷിയിടത്തിന്റെയും വിളയുടെയും സംഗ്രഹവും സംഭാഷണത്തിലുടനീളം മൈക്കിലെ ശബ്ദവും Gemini-ക്ക് അയയ്ക്കും. മറുപടിക്കിടയിലും സംസാരിക്കാം. നിർത്താൻ കോൾ അവസാനിപ്പിക്കൂ. പരമാവധി 9 മിനിറ്റ്.')),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: Text(L10n.get('Cancel', 'വേണ്ട'))),
-                  FilledButton(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: Text(L10n.get('Start call', 'സംസാരിക്കാം'))),
-                ]));
-    if (!mounted ||
-        id != _micSession ||
-        allowed != true ||
-        ModalRoute.of(context)?.isCurrent != true) {
-      return;
-    }
-    late final LiveCall call;
-    call = LiveCall((caption, answering) {
-      if (!mounted || _live != call) return;
-      setState(() {
-        _connected = true;
-        _liveCaption = caption;
-        _answering = answering;
-      });
-    }, () {
-      if (!mounted || _live != call) return;
-      setState(() {
-        _live = null;
-        _liveCaption = '';
-        _notice = L10n.get('Live voice ended. Tap the mic for regular voice.',
-            'ലൈവ് സംഭാഷണം അവസാനിച്ചു. സാധാരണ സംഭാഷണത്തിന് മൈക്ക് തൊടൂ.');
-      });
-    });
-    setState(() {
-      _live = call;
-      _connected = _answering = false;
-      _liveCaption = '';
-      _notice = null;
-    });
-    await call.start(
-        _languageCode(AppState.language),
-        [
-          if (widget.plantedCrop != null) 'Crop: ${widget.plantedCrop}',
-          if (widget.fieldStatus != null) widget.fieldStatus!(),
-        ].join(' '));
-  }
-
-  String _languageCode(String language) =>
-      supportedLanguages
-          .where(
-              (item) => item.code == language || item.englishName == language)
-          .map((item) => item.code)
-          .firstOrNull ??
-      'en';
 
   Future<void> _repeatOnline() async {
     if (_cloudBusy || isListening || _isLoading) return;
@@ -994,7 +919,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           ),
         ),
       );
-      if (!mounted || !_budget.active || value == null || value.trim().isEmpty) return;
+      if (!mounted || !_budget.active || value == null || value.trim().isEmpty)
+        return;
       input = value.trim();
     }
     setState(() {
@@ -1142,37 +1068,6 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     final planted = widget.plantedCrop?.trim();
 
     if (_voiceView) {
-      if (_live != null) {
-        return Scaffold(
-            backgroundColor: const Color(0xff092922),
-            body: SafeArea(
-                child: Column(children: [
-              const SizedBox(height: 24),
-              const Icon(Icons.graphic_eq, color: Colors.greenAccent, size: 60),
-              Text(
-                  !_connected
-                      ? L10n.get('Connecting…', 'ബന്ധിപ്പിക്കുന്നു…')
-                      : _answering
-                          ? L10n.get('Live · Speak to interrupt',
-                              'ലൈവ് · ഇടയ്ക്ക് സംസാരിക്കാം')
-                          : L10n.get('Live · Listening', 'ലൈവ് · കേൾക്കുന്നു'),
-                  style: const TextStyle(color: Colors.white, fontSize: 18)),
-              Expanded(
-                  child: SingleChildScrollView(
-                      reverse: true,
-                      padding: const EdgeInsets.all(24),
-                      child: Text(_liveCaption,
-                          style: const TextStyle(
-                              color: Colors.white, fontSize: 23)))),
-              FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                      backgroundColor: Colors.red.shade800),
-                  onPressed: _endVoice,
-                  icon: const Icon(Icons.call_end),
-                  label: Text(L10n.get('End call', 'കോൾ അവസാനിപ്പിക്കൂ'))),
-              const SizedBox(height: 32),
-            ])));
-      }
       final last = _messages.last['text'] as String;
       final phase = _talking
           ? VoicePhase.speaking
@@ -1188,13 +1083,6 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           builder: (_, draft, child) => FarmVoice(
               ml: AppState.language == 'Malayalam' || AppState.language == 'ml',
               place: farmDistrict,
-              live: !kIsWeb &&
-                      defaultTargetPlatform == TargetPlatform.android &&
-                      !_isLoading &&
-                      !_cloudBusy &&
-                      !TTSService.isMuted
-                  ? _startLive
-                  : null,
               phase: phase,
               online: phase == VoicePhase.paused &&
                       _notice != null &&
@@ -1210,7 +1098,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                               'ഇന്ന് എന്താണ് പറയാനുള്ളത്?')
                           : last),
               budget: phase == VoicePhase.paused && !_cloudBusy && !_isLoading
-                  ? _budgetTap : null,
+                  ? _budgetTap
+                  : null,
               entering: _budget.active,
               tools: phase == VoicePhase.paused
                   ? () {
