@@ -122,7 +122,7 @@ class EdgeKnowledgeService {
 
   Future<EdgeKnowledgePack?> loadLocalPack(String state) async {
     try {
-      final file = await _packFile(state);
+      final file = await _packFile(state).timeout(const Duration(milliseconds: 500));
       if (!await file.exists()) return null;
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map<String, dynamic>) return null;

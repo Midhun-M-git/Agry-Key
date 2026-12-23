@@ -56,7 +56,7 @@ class LLMClient:
         if system_message:
             messages.insert(0, {"role": "system", "content": system_message})
         try:
-            response = self._http_client.post(
+            response = httpx.post(
                 f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {token}"},
                 json={"model": model, "messages": messages, "temperature": 0.45, "max_tokens": 384},

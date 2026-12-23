@@ -17,7 +17,7 @@ os.environ["SECRET_KEY"] = "hermetic-test-secret-key-32-chars-minimum-2026"
 os.environ["SMS_API_KEY"] = "mock_test_key"
 os.environ["HUGGINGFACE_API_KEY"] = "mock_hf_test_key"
 os.environ["DL_FORECAST_SERVICE_URL"] = "https://agry-key-dl-space.hf.space/api/predict"
-os.environ["DL_FORECAST_SERVICE_TOKEN"] = "secret-service-token-123"
+os.environ["DL_FORECAST_SERVICE_TOKEN"] = "test-dl-service-token"
 
 # 2. Prevent ordinary tests from inheriting developer/production DATABASE_URL.
 # Only accept an explicit local/CI test Postgres URL via CI_TEST_DATABASE_URL.

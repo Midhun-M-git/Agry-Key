@@ -119,4 +119,11 @@ def test_knowledge_pack_includes_only_verified_data_and_marks_prices_offline():
         assert p_resp.json()["sha256"] == pack["sha256"]
     finally:
         db.rollback()
+        db.query(MarketPriceTrend).filter(
+            MarketPriceTrend.dedupe_key == f"kp-valid-{suffix}"
+        ).delete(synchronize_session=False)
+        db.query(Scheme).filter(
+            Scheme.code.in_([f"KP_VERIFIED_{suffix}", f"KP_UNVERIFIED_{suffix}"])
+        ).delete(synchronize_session=False)
+        db.commit()
         db.close()

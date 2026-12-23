@@ -77,9 +77,9 @@ void main() {
     };
     expect(MarketPrice.fromJson(row).isLive, isFalse);
     expect(MarketPrice.fromJson(row).description(ml: false),
-        'Banana, Nendran, Grade A');
+        'Banana · Nendran · Grade A');
     expect(MarketPrice.fromJson(row).description(ml: true),
-        'Banana, Nendran, ഗ്രേഡ് A');
+        'Banana · Nendran · ഗ്രേഡ് A');
     row['observation_date'] = DateTime.now()
         .toUtc()
         .add(const Duration(hours: 5, minutes: 30))

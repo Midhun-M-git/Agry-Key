@@ -9,6 +9,8 @@ import threading
 from typing import Any, Callable, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import func
+
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.intelligence.constants import DISTRICT_CENTROIDS, DataQuality, ValidationStatus

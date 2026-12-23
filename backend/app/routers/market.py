@@ -264,14 +264,15 @@ def get_mandi_prices(
     district: Optional[str] = Query(default=None, description="Filter by district name"),
     crop: Optional[str] = Query(default=None, description="Filter by crop/commodity name"),
     state: Optional[str] = Query(default=None, description="Filter by state name"),
-    limit: Optional[int] = Query(default=None, ge=1, le=1000, description="Maximum number of rows to return"),
     db: Session = Depends(get_db),
+    limit: Optional[int] = Query(default=None, ge=1, le=1000, description="Maximum number of rows to return"),
 ) -> List[Dict[str, Any]]:
     """
     Returns latest APMC mandi prices per commodity/mandi filtered by district, state, or crop.
     Excludes REJECTED and demo_seed records, and preserves honest LIVE/HISTORICAL/STALE labels.
     """
-    entries = _latest_market_entries(db, district=district, state=state, crop=crop, limit=limit)
+    limit_value = limit if isinstance(limit, int) else None
+    entries = _latest_market_entries(db, district=district, state=state, crop=crop, limit=limit_value)
     if entries:
         return entries
 
