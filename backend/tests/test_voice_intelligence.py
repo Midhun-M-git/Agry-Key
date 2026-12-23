@@ -90,5 +90,38 @@ def test_answer_voice_query_detects_malayalam_question():
         result = answer_voice_query(db=db, question="വില എത്ര்கு?")
         assert result["language"] == "ml"
         assert result["answer"]
+        assert result["why"]
+        assert result["curious_followup"]
+        assert result["confidence_label"] in (
+            "LIVE_VERIFIED",
+            "HISTORICAL_REFERENCE",
+            "LIMITED_EVIDENCE",
+        )
+        assert isinstance(result["sources"], list)
+    finally:
+        db.close()
+
+
+def test_explainability_never_invents_sources_and_asks_curious_followup():
+    db = SessionLocal()
+    try:
+        with patch(
+            "app.services.voice_intelligence_service.agmarknet_fetcher.fetch_live_mandi_prices",
+            return_value=[],
+        ):
+            result = answer_voice_query(
+                db=db,
+                question="will it rain tomorrow?",
+                district="Palakkad",
+                state="Kerala",
+                language="en",
+            )
+        assert result["why"]
+        assert "spray" in result["curious_followup"].lower() or "irrigate" in result["curious_followup"].lower()
+        assert result["confidence_label"] in (
+            "LIVE_VERIFIED",
+            "HISTORICAL_REFERENCE",
+            "LIMITED_EVIDENCE",
+        )
     finally:
         db.close()

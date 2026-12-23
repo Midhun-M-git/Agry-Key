@@ -167,15 +167,19 @@ def like_post(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Like a post; repeated requests from one user are idempotent."""
+    """Toggle like on a post for the authenticated user."""
     _get_post(post_id, db)
     existing = (
         db.query(PostLike)
         .filter(PostLike.post_id == post_id, PostLike.user_id == current_user.id)
         .first()
     )
-    if not existing:
+    if existing:
+        db.delete(existing)
+        liked = False
+    else:
         db.add(PostLike(post_id=post_id, user_id=current_user.id))
-        db.commit()
+        liked = True
+    db.commit()
     like_count = db.query(func.count(PostLike.id)).filter(PostLike.post_id == post_id).scalar() or 0
-    return LikeResponse(liked=True, like_count=int(like_count))
+    return LikeResponse(liked=liked, like_count=int(like_count))

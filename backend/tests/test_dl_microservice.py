@@ -31,7 +31,7 @@ def test_dl_predict_with_valid_token(dl_client):
     res = dl_client.post(
         "/api/predict",
         json={"district": "Palakkad", "commodity": "Paddy"},
-        headers={"Authorization": "Bearer secret-service-token-123"},
+        headers={"Authorization": "Bearer test-dl-service-token"},
     )
     assert res.status_code == 200
     data = res.json()
@@ -56,7 +56,7 @@ def test_dl_predict_general_fallback_commodity(dl_client):
     res = dl_client.post(
         "/api/predict",
         json={"district": "Coimbatore", "commodity": "Dragonfruit"},
-        headers={"Authorization": "Bearer secret-service-token-123"},
+        headers={"Authorization": "Bearer test-dl-service-token"},
     )
     assert res.status_code == 200
     data = res.json()
@@ -84,7 +84,7 @@ def test_dl_custom_token_rejects_alternate_defaults(dl_client, monkeypatch):
     res_default = dl_client.post(
         "/api/predict",
         json={"district": "Palakkad", "commodity": "Paddy"},
-        headers={"Authorization": "Bearer secret-service-token-123"},
+        headers={"Authorization": "Bearer test-dl-service-token"},
     )
     assert res_default.status_code == 401
 

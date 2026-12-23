@@ -334,7 +334,7 @@ class _MarketTripCardState extends State<MarketTripCard> {
                         label: Text(tr(
                             'Another selling point', 'മറ്റൊരു വിൽപ്പന സ്ഥലം'))),
                   ],
-                  Text('© OpenStreetMap contributors · Photon · OSRM',
+                  Text('Map data: © OpenStreetMap contributors',
                       style: small),
                 ])));
   }

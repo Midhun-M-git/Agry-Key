@@ -146,7 +146,15 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     user_id = payload.get("sub")
-    user = db.query(User).filter(User.id == int(user_id)).first()
+    try:
+        parsed_user_id = int(user_id)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication credentials",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    user = db.query(User).filter(User.id == parsed_user_id).first()
     if not user or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -280,8 +288,21 @@ def refresh_token(
         )
 
     user_id = payload.get("sub")
-    access_token = create_access_token(subject=user_id)
-    new_refresh_token = create_refresh_token(subject=user_id)
+    try:
+        parsed_user_id = int(user_id)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid refresh token",
+        )
+    user = db.query(User).filter(User.id == parsed_user_id).first()
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found or inactive",
+        )
+    access_token = create_access_token(subject=user.id)
+    new_refresh_token = create_refresh_token(subject=user.id)
 
     return TokenResponse(
         access_token=access_token,
@@ -519,7 +540,7 @@ async def verify_otp(req: OTPVerifyRequest, db: Session = Depends(get_db)):
         user = User(
             phone_number=normalized_phone,
             role=UserRole.FARMER,
-            preferred_language="ta",
+            preferred_language="en",
             is_active=True,
         )
         db.add(user)

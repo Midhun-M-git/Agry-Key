@@ -72,12 +72,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       default:
         if (rawRole.trim().isNotEmpty) return rawRole.trim();
         if (occupation.trim().isNotEmpty) return occupation.trim();
-        return L10n.get(
-          'Role Not Selected',
-          'പങ്ക് തിരഞ്ഞെടുത്തിട്ടില്ല',
-          'भूमिका चयनित नहीं',
-          'பங்கு தேர்ந்தெடுக்கப்படவில்லை',
-        );
+        return L10n.get('Farmer', 'കർഷകൻ', 'किसान', 'விவசாயி');
     }
   }
 
@@ -85,10 +80,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     SavedFarmProfile? savedFarm,
     LocationState locState,
   ) {
-    final farmJoin = [savedFarm?.village, savedFarm?.district, savedFarm?.state]
-        .where((v) => v != null && v.trim().isNotEmpty)
-        .map((v) => v!.trim())
-        .toList();
+    final farmJoin = <String>[];
+    for (final raw in [savedFarm?.village, savedFarm?.district, savedFarm?.state]) {
+      final part = raw?.trim() ?? '';
+      if (part.isNotEmpty &&
+          !farmJoin.any((existing) => existing.toLowerCase() == part.toLowerCase())) {
+        farmJoin.add(part);
+      }
+    }
     if (farmJoin.isNotEmpty) {
       return farmJoin.join(', ');
     }

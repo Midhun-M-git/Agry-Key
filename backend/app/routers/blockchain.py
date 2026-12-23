@@ -1,6 +1,6 @@
 """Cryptographic Blockchain Anti-Fraud, QR Verification, and Produce Registries router."""
 
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.models.blockchain import BlockchainLedgerBlock
 from app.models.user import FarmerProfile, User, UserRole
-from app.routers.auth import get_current_user
+from app.routers.auth import get_current_user, get_optional_user
 from app.schemas.blockchain import (
     FertilizerVerifyRequest,
     FertilizerVerifyResponse,
@@ -148,12 +148,41 @@ def record_sale(
     return ProduceRecordSaleResponse(**result)
 
 
+_REDACTED_LEDGER_KEYS = {
+    "order_id",
+    "razorpay_payment_id",
+    "razorpay_order_id",
+    "amount",
+    "sale_price_total",
+    "buyer_id",
+    "seller_id",
+    "farmer_id",
+    "buyer_details",
+    "phone",
+    "phone_number",
+}
+
+
+def _redact_payload_for_public(payload: Any) -> Any:
+    """Strip PII and commercial amounts from public ledger responses."""
+    if isinstance(payload, dict):
+        return {
+            k: "[REDACTED]" if k in _REDACTED_LEDGER_KEYS else _redact_payload_for_public(v)
+            for k, v in payload.items()
+        }
+    if isinstance(payload, list):
+        return [_redact_payload_for_public(item) for item in payload]
+    return payload
+
+
 @router.get("/ledger", response_model=List[LedgerBlockResponse])
 def get_ledger_blocks(
     limit: int = Query(default=50, ge=1, le=200),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: Session = Depends(get_db),
 ):
-    """Returns the immutable audit trail of blockchain ledger blocks."""
+    """Returns the immutable audit trail of blockchain ledger blocks (redacts PII for non-admin callers)."""
+    is_admin = current_user is not None and current_user.role == UserRole.ADMIN
     blocks = (
         db.query(BlockchainLedgerBlock)
         .order_by(BlockchainLedgerBlock.block_index.desc())
@@ -165,7 +194,7 @@ def get_ledger_blocks(
             block_index=b.block_index,
             timestamp=b.timestamp,
             transaction_type=b.transaction_type,
-            data_payload=b.data_payload,
+            data_payload=b.data_payload if is_admin else _redact_payload_for_public(b.data_payload),
             previous_hash=b.previous_hash,
             block_hash=b.block_hash,
         )

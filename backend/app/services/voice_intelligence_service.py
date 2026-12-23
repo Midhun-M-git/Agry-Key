@@ -657,6 +657,109 @@ def _fallback_answer(intent: str, facts: Dict[str, Any], lang: str) -> str:
     return text
 
 
+def _build_explainability_and_curiosity(
+    *,
+    intent: str,
+    facts: Dict[str, Any],
+    data_quality: str,
+    lang: str,
+    district: str,
+    crop: Optional[str],
+) -> Dict[str, Any]:
+    """Build transparent evidence explanation, source citations, and a curious follow-up.
+
+    Never fabricates sources or confidence: labels are strictly derived from the
+    grounded facts already fetched for this turn.
+    """
+    is_ml = lang == "ml"
+    sources: List[str] = []
+    seen_sources = set()
+
+    def _add_source(val: Any) -> None:
+        if not isinstance(val, str):
+            return
+        cleaned = val.strip()
+        if cleaned and cleaned.lower() not in seen_sources:
+            seen_sources.add(cleaned.lower())
+            sources.append(cleaned)
+
+    is_live_seen = False
+    prices = facts.get("prices") if isinstance(facts, dict) else None
+    if isinstance(prices, list):
+        for row in prices:
+            if isinstance(row, dict):
+                _add_source(row.get("official_source") or row.get("source"))
+                if row.get("is_live") is True:
+                    is_live_seen = True
+
+    if isinstance(facts, dict):
+        _add_source(facts.get("source"))
+        if facts.get("is_live") is True:
+            is_live_seen = True
+
+    if data_quality != "ok" or (isinstance(facts, dict) and facts.get("available") is False):
+        confidence_label = "LIMITED_EVIDENCE"
+        why = (
+            "ഇപ്പോൾ ഈ വിവരത്തിന് മതിയായ ഉറപ്പുള്ള രേഖകൾ ലഭ്യമല്ല."
+            if is_ml
+            else "Limited verified evidence is available for this question right now."
+        )
+    elif is_live_seen:
+        confidence_label = "LIVE_VERIFIED"
+        why = (
+            f"{district or 'ഈ പ്രദേശ'}ത്തെ തത്സമയ വിവരങ്ങളുടെ അടിസ്ഥാനത്തിലാണ് ഈ മറുപടി."
+            if is_ml
+            else f"Based on live verified observations for {district or 'your area'}."
+        )
+    else:
+        confidence_label = "HISTORICAL_REFERENCE"
+        why = (
+            f"{district or 'ഈ പ്രദേശ'}ത്തെ സംരക്ഷിച്ച പഴയ രേഖകളുടെ അടിസ്ഥാനത്തിലാണ് ഈ മറുപടി."
+            if is_ml
+            else f"Based on stored historical observations for {district or 'your area'}."
+        )
+
+    followup_map_en = {
+        "market_price": "Want to compare this with a nearby mandi or check transport cost from your plot?",
+        "price_forecast": "Would you like to compare another crop that may pay better for your plot size?",
+        "weather": "Are you planning to spray, fertilize, or irrigate today?",
+        "best_crop": "Have you done a recent soil test, and what is your water source — well, canal, or rainfed?",
+        "land_suitability": "Have you planted this plot already, or are you still choosing the variety?",
+        "scheme": "Are you looking for crop support, dairy, poultry, or equipment subsidies?",
+    }
+    followup_map_ml = {
+        "market_price": "അടുത്തുള്ള മറ്റൊരു മണ്ടിയിലെ വിലയുമായി താരതമ്യം ചെയ്യണോ, അതോ യാത്രാച്ചെലവ് നോക്കണോ?",
+        "price_forecast": "നിങ്ങളുടെ കൃഷിയിടത്തിന് ഇതിലും ലാഭകരമായ മറ്റൊരു വിള നോക്കണോ?",
+        "weather": "ഇന്ന് മരുന്ന് തളിക്കാനോ നനയ്ക്കാനോ വളമിടാനോ പ്ലാനുണ്ടോ?",
+        "best_crop": "അടുത്തിടെ മണ്ണുപരിശോധന നടത്തിയിട്ടുണ്ടോ? വെള്ളത്തിന് കിണറാണോ, തോടാണോ, മഴയാണോ ആശ്രയം?",
+        "land_suitability": "ഈ സ്ഥലത്ത് വിള നട്ടിട്ടുണ്ടോ, അതോ ഇനം തിരഞ്ഞെടുക്കുകയാണോ?",
+        "scheme": "വിള സഹായമാണോ, ക്ഷീര-കോഴി വളർത്തൽ സഹായമാണോ, അതോ ഉപകരണ സബ്‌സിഡിയാണോ വേണ്ടത്?",
+    }
+    if not district:
+        curious_followup = (
+            "ഏത് ജില്ലയിലോ ഗ്രാമത്തിലോ ആണ് നിങ്ങളുടെ കൃഷിയിടം?"
+            if is_ml
+            else "Which district or village is your farm in so I can check local data for you?"
+        )
+    elif is_ml:
+        curious_followup = followup_map_ml.get(
+            intent,
+            f"{crop + ' സംബന്ധിച്ച് ' if crop else ''}നിങ്ങളുടെ കൃഷിയിടത്തിൽ ഇന്ന് ഏറ്റവും വലിയ ആവശ്യം എന്താണ്?",
+        )
+    else:
+        curious_followup = followup_map_en.get(
+            intent,
+            f"What is the biggest thing on your mind for your farm{' with ' + crop if crop else ''} today?",
+        )
+
+    return {
+        "why": why,
+        "sources": sources,
+        "confidence_label": confidence_label,
+        "curious_followup": curious_followup,
+    }
+
+
 def answer_voice_query(
     db: Session,
     question: str,
@@ -666,7 +769,7 @@ def answer_voice_query(
     latitude: Optional[float] = None,
     longitude: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Answer any free-form farmer question with grounded data + LLM phrasing."""
+    """Answer any free-form farmer question with grounded data, explainability, and curious follow-ups."""
     grounded = gather_grounding_facts(
         db=db,
         question=question,
@@ -682,20 +785,35 @@ def answer_voice_query(
     facts = grounded["facts"]
     facts_compact = grounded["facts_compact"]
 
+    explain = _build_explainability_and_curiosity(
+        intent=intent,
+        facts=facts,
+        data_quality=grounded["data_quality"],
+        lang=lang,
+        district=district,
+        crop=crop,
+    )
+
     system = (
-        "You are Agry-Key, a voice assistant for Indian farmers. "
+        "You are Agry-Key, a warm, curious, trustworthy farming companion — speak naturally like a "
+        "smart village friend in a live voice conversation. "
         + _FACT_LABELS.get(lang, _FACT_LABELS["en"]) + " "
-        "Use ONLY the provided data facts. If data is missing or unavailable, say so honestly and "
-        "suggest the relevant app screen. Distinguish historical stored observations (is_live=false) "
-        "from live readings and state the observation_date when present. Keep the answer under 90 words, "
-        "conversational, and easy to hear aloud. Never invent prices, yields, or schemes. Use only the "
-        "supplied farm location for local advice. If missing, ask the farmer to confirm their farm location."
+        "Briefly explain WHY (the exact observation or condition behind your answer), keep answers short "
+        "(2–3 natural spoken sentences, under 75 words), and end with one curious, practical follow-up "
+        "question that helps you learn the farmer's real plot context (soil test, water source, variety, "
+        "planting stage, or selling plan). "
+        "GROUNDING LAW: Use ONLY the provided data facts. If data is missing or unavailable, say so "
+        "honestly and offer to open the right app screen (like Prices, Weather, Crop Planner, or Schemes). "
+        "Distinguish historical stored observations (is_live=false) from live readings and mention the "
+        "observation_date when present. Never invent prices, yields, or schemes. Use only the supplied "
+        "farm location; if missing, politely ask which district or village they farm in."
     )
     prompt = (
         f"Farmer question: {question}\n"
         f"Farm location: {district or 'unknown'}, {state or 'unknown'}\n"
         f"Intent: {intent}\n"
         f"Detected crop: {crop or 'none'}\n"
+        f"Evidence basis: {explain['confidence_label']}\n"
         f"Data facts (JSON): {json.dumps(facts_compact, default=str)[:3000]}"
     )
 
@@ -709,4 +827,8 @@ def answer_voice_query(
         "language": lang,
         "crop": crop,
         "data_quality": grounded["data_quality"],
+        "why": explain["why"],
+        "sources": explain["sources"],
+        "confidence_label": explain["confidence_label"],
+        "curious_followup": explain["curious_followup"],
     }

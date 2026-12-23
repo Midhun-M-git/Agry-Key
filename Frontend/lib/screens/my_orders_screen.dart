@@ -114,7 +114,7 @@ class _MyOrdersScreenState extends ConsumerState<MyOrdersScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
-        backgroundColor: Colors.green,
+        backgroundColor: const Color(0xFF163F26),
         foregroundColor: Colors.white,
         title: Text(
           widget.isFarmerView

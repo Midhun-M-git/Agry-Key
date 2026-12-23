@@ -59,12 +59,14 @@ class ApiService {
   static Future<Map<String, dynamic>> Function(Map<String, dynamic> payload)?
       mockSaveFarmOnboarding;
 
-  static http.Client _client() => clientOverride ?? http.Client();
+  static http.Client? _sharedClient;
+
+  static http.Client _client() =>
+      clientOverride ?? (_sharedClient ??= http.Client());
 
   static void _closeIfOwned(http.Client client) {
-    if (clientOverride == null) {
-      client.close();
-    }
+    // Shared keep-alive client is intentionally reused across requests to avoid
+    // repeated TLS handshakes on slow rural mobile networks.
   }
 
   /// Core HTTP client interceptor handling configurable timeouts and automated JWT token refresh on 401.

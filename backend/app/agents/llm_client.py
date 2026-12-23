@@ -26,6 +26,7 @@ class LLMClient:
         self.model_id = model_id or settings.GEMINI_CHAT_MODEL
         self.max_retries = max(1, max_retries)
         self.api_key = settings.GEMINI_API_KEY.strip()
+        self._http_client = httpx.Client(timeout=httpx.Timeout(10.0, connect=3.0))
         self.model = None
 
         if not self.uses_cloudflare and self._has_configured_gemini_key():
@@ -33,7 +34,7 @@ class LLMClient:
                 genai.configure(api_key=self.api_key)
                 self.model = genai.GenerativeModel(model_name=self.model_id)
             except Exception as e:
-                print(f"[LLM-Client] Gemini configuration warning: {e}")
+                logging.getLogger(__name__).warning("Gemini configuration warning: %s", type(e).__name__)
 
     @property
     def uses_cloudflare(self) -> bool:
@@ -58,8 +59,8 @@ class LLMClient:
             response = httpx.post(
                 f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {token}"},
-                json={"model": model, "messages": messages, "temperature": 0.3, "max_tokens": 512},
-                timeout=httpx.Timeout(18, connect=4),
+                json={"model": model, "messages": messages, "temperature": 0.45, "max_tokens": 384},
+                timeout=httpx.Timeout(10, connect=3),
             )
             response.raise_for_status()
             answer = response.json()["choices"][0]["message"]["content"]

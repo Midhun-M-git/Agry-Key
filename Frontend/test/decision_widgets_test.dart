@@ -325,7 +325,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.textContaining('Farm Area Incomplete'), findsOneWidget);
+    expect(find.textContaining('Farm area missing'), findsOneWidget);
     expect(find.text('Farm Area *'), findsOneWidget);
   });
 

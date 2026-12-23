@@ -27,8 +27,27 @@ class _ProfitIntelligenceScreenState
   bool _loadingFarm = true;
   String? _farmError;
 
+  static String _defaultSeasonForDate(DateTime now) {
+    // Kerala / South India rough agricultural calendar:
+    // Jun-Sep: Kharif (Virippu), Oct-Feb: Rabi (Mundakan), Mar-May: Summer (Puncha)
+    if (now.month >= 6 && now.month <= 9) return 'Kharif';
+    if (now.month >= 3 && now.month <= 5) return 'Summer';
+    return 'Rabi';
+  }
+
+  static String _formatArea(dynamic value) {
+    final n = value is num ? value : num.tryParse(value?.toString() ?? '');
+    if (n == null || !n.isFinite) return '?';
+    return n.toStringAsFixed(2);
+  }
+
+  static String _titleCase(String value) {
+    if (value.isEmpty) return value;
+    return value[0].toUpperCase() + value.substring(1).toLowerCase();
+  }
+
   int? _selectedPlotId;
-  String _season = 'Kharif';
+  late String _season = _defaultSeasonForDate(DateTime.now());
   String _riskTolerance = 'MEDIUM';
   final _budgetController = TextEditingController();
 
@@ -273,7 +292,11 @@ class _ProfitIntelligenceScreenState
   Widget build(BuildContext context) {
     final farm = _farm;
     return Scaffold(
-      appBar: AppBar(title: const Text('Profit Intelligence')),
+      appBar: AppBar(
+        title: const Text('Profit Intelligence'),
+        backgroundColor: const Color(0xFF163F26),
+        foregroundColor: Colors.white,
+      ),
       body: _loadingFarm
           ? const Center(child: CircularProgressIndicator())
           : farm == null
@@ -329,14 +352,14 @@ class _ProfitIntelligenceScreenState
                 items: farm.plots
                     .map((p) => DropdownMenuItem(
                           value: p.id,
-                          child: Text('${p.plotName} (${p.acreage ?? '?'} ac)'),
+                          child: Text('${p.plotName} (${_formatArea(p.acreage)} ac)'),
                         ))
                     .toList(),
                 onChanged: (v) => setState(() => _selectedPlotId = v),
               )
             else
               Text(
-                'Area: ${farm.totalAcreage ?? '?'} acres (from saved farm profile)',
+                'Area: ${_formatArea(farm.totalAcreage)} acres (all ${farm.plots.length == 1 ? 'plot' : '${farm.plots.length} plots'})',
                 style: const TextStyle(fontSize: 13),
               ),
             const SizedBox(height: 12),
@@ -366,7 +389,7 @@ class _ProfitIntelligenceScreenState
                       isDense: true,
                     ),
                     items: _riskLevels
-                        .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                        .map((s) => DropdownMenuItem(value: s, child: Text(_titleCase(s))))
                         .toList(),
                     onChanged: (v) =>
                         setState(() => _riskTolerance = v ?? _riskTolerance),
@@ -725,7 +748,7 @@ class _ProfitIntelligenceScreenState
               ),
             ),
             subtitle: Text(
-              '$date • ${p['area_value'] ?? '?'} ${p['area_unit'] ?? ''} • ${p['season'] ?? ''}',
+              '$date • ${_formatArea(p['area_value'])} ${p['area_unit'] ?? ''} • ${p['season'] ?? ''}',
               style: const TextStyle(fontSize: 12),
             ),
             trailing: Container(
@@ -736,9 +759,11 @@ class _ProfitIntelligenceScreenState
                 border: Border.all(color: const Color(0xFFDCE9DF)),
               ),
               child: Text(
-                '₹${(p['budget_inr'] as num?)?.toStringAsFixed(0) ?? '-'}',
+                (p['budget_inr'] as num?) != null
+                    ? '₹${(p['budget_inr'] as num).toStringAsFixed(0)}'
+                    : 'No budget',
                 style: const TextStyle(
-                  fontSize: 12,
+                  fontSize: 11,
                   fontWeight: FontWeight.w700,
                   color: Color(0xFF1B5E20),
                 ),

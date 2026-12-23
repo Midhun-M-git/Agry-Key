@@ -186,7 +186,18 @@ class AllServicesScreen extends ConsumerWidget {
                             'Hold any picture to hear its name.',
                             'പേര് കേൾക്കാൻ ചിത്രത്തിൽ അമർത്തിപ്പിടിക്കൂ.',
                             'नाम सुनने के लिए चित्र दबाए रखें।',
-                            'பெயரைக் கேட்க படத்தை அழுத்திப் பிடிக்கவும்.')))
+                            'பெயரைக் கேட்க படத்தை அழுத்திப் பிடிக்கவும்.'))),
+                    IconButton(
+                      tooltip: L10n.get('Listen', 'കേൾക്കുക', 'सुनें', 'கேள்'),
+                      icon: const Icon(Icons.volume_up_rounded,
+                          color: Color(0xff163f26)),
+                      onPressed: () => TTSService.speak(L10n.get(
+                        'Hold any picture to hear its name.',
+                        'പേര് കേൾക്കാൻ ഏത് ചിത്രത്തിലും അമർത്തിപ്പിടിക്കൂ.',
+                        'नाम सुनने के लिए किसी भी चित्र को दबाए रखें।',
+                        'பெயரைக் கேட்க எந்தப் படத்தையும் அழுத்திப் பிடிக்கவும்.',
+                      )),
+                    ),
                   ])),
               group(
                   L10n.get(

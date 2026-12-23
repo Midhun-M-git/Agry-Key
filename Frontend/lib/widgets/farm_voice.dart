@@ -120,6 +120,26 @@ class FarmVoice extends StatelessWidget {
                                 onPressed: close,
                                 icon: const Icon(Icons.close_rounded, size: 30))
                           ])),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.25)),
+                          ),
+                          child: Text(
+                            ml ? 'മലയാളം · Voice' : 'English · Voice',
+                            style: const TextStyle(
+                                color: Color(0xffd4f793),
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
                       Expanded(
                           child: LayoutBuilder(
                               builder: (context, box) => SingleChildScrollView(
@@ -218,7 +238,26 @@ class FarmVoice extends StatelessWidget {
                                                       const Icon(Icons.refresh),
                                                   label: Text(t('Try again',
                                                       'വീണ്ടും ശ്രമിക്കാം'))),
-                                            const SizedBox(height: 16)
+                                            const SizedBox(height: 16),
+                                            if (phase == VoicePhase.listening ||
+                                                phase == VoicePhase.paused)
+                                              Padding(
+                                                padding: const EdgeInsets.only(
+                                                    bottom: 12),
+                                                child: Text(
+                                                  t(
+                                                    'Try: “Paddy price?” · “Open prices” · “Weather”',
+                                                    'ചോദിക്കാം: “നെല്ല് വില?” · “വിലകൾ തുറക്കൂ” · “കാലാവസ്ഥ”',
+                                                  ),
+                                                  textAlign: TextAlign.center,
+                                                  style: TextStyle(
+                                                    color: Colors.white
+                                                        .withValues(
+                                                            alpha: 0.72),
+                                                    fontSize: 13,
+                                                  ),
+                                                ),
+                                              ),
                                           ]))))),
                       Padding(
                           padding: const EdgeInsets.only(bottom: 24, top: 12),
@@ -227,6 +266,15 @@ class FarmVoice extends StatelessWidget {
                               children: [
                                 IconButton.filledTonal(
                                     tooltip: t('Replay', 'വീണ്ടും കേൾക്കാം'),
+                                    style: IconButton.styleFrom(
+                                      backgroundColor:
+                                          Colors.white.withValues(alpha: 0.16),
+                                      foregroundColor: Colors.white,
+                                      disabledBackgroundColor:
+                                          Colors.white.withValues(alpha: 0.08),
+                                      disabledForegroundColor:
+                                          Colors.white.withValues(alpha: 0.38),
+                                    ),
                                     icon: const Icon(Icons.replay_rounded),
                                     onPressed: replay,
                                     iconSize: 28),

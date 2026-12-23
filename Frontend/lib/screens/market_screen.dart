@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/app_state.dart';
 import '../l10n/app_localizations.dart';
+import '../services/edge_knowledge_service.dart';
 import '../services/market_service.dart';
 import '../services/farm_location.dart';
 import '../services/api_service.dart';
@@ -274,6 +275,35 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
         if (!mounted || request != _request || farm != _farm) return;
         if (saved.isNotEmpty) {
           setState(() => prices = saved..sort(_comparePrices));
+        } else {
+          final pack = await EdgeKnowledgeService().loadLocalPack(state);
+          if (!mounted || request != _request || farm != _farm) return;
+          if (pack != null && pack.districtPricePriors.isNotEmpty) {
+            final dLow = district.trim().toLowerCase();
+            final cLow = (crop ?? activeCrop).trim().toLowerCase();
+            final offlineRows = pack.districtPricePriors
+                .where((r) =>
+                    (r['district'] ?? '').toString().trim().toLowerCase() == dLow &&
+                    (cLow.isEmpty ||
+                        (r['crop'] ?? '').toString().toLowerCase().contains(cLow)))
+                .map((r) => MarketPrice(
+                      crop: (r['crop'] ?? 'Unknown crop').toString(),
+                      variety: r['variety']?.toString(),
+                      grade: r['grade']?.toString(),
+                      price: (r['modal_price'] as num?)?.toDouble() ?? 0,
+                      unit: (r['unit'] ?? 'quintal').toString(),
+                      mandi: r['mandi']?.toString(),
+                      source: r['official_source']?.toString(),
+                      observationDate: r['observation_date']?.toString(),
+                      isLive: false,
+                    ))
+                .where((p) => p.price > 0)
+                .toList()
+              ..sort(_comparePrices);
+            if (offlineRows.isNotEmpty) {
+              setState(() => prices = offlineRows);
+            }
+          }
         }
       }
       var result = district.trim().isEmpty
@@ -403,9 +433,10 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                                   color: Colors.deepOrange)
                             ]),
                             Text([
-                              location,
                               if (rates['geographic_resolution'] == 'STATE')
-                                AppState.activeFarm.state,
+                                '${AppState.activeFarm.state} (${ml ? "സംസ്ഥാന നിരക്ക്" : "State rate"})'
+                              else
+                                location,
                               if (rates['source'] != null)
                                 rates['source'].toString(),
                               if (rates['effective_date'] != null)
@@ -540,6 +571,40 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
     );
   }
 
+  IconData _cropIconFor(String crop) {
+    final c = crop.toLowerCase();
+    if (c.contains('paddy') ||
+        c.contains('rice') ||
+        c.contains('wheat') ||
+        c.contains('maize') ||
+        c.contains('ragi') ||
+        c.contains('millet')) {
+      return Icons.grass_rounded;
+    }
+    if (c.contains('banana') ||
+        c.contains('mango') ||
+        c.contains('orange') ||
+        c.contains('apple') ||
+        c.contains('lemon') ||
+        c.contains('lime') ||
+        c.contains('pineapple') ||
+        c.contains('papaya') ||
+        c.contains('coconut') ||
+        c.contains('copra')) {
+      return Icons.local_florist_rounded;
+    }
+    if (c.contains('pepper') ||
+        c.contains('ginger') ||
+        c.contains('turmeric') ||
+        c.contains('cardamom') ||
+        c.contains('chilli') ||
+        c.contains('spice') ||
+        c.contains('clove')) {
+      return Icons.spa_rounded;
+    }
+    return Icons.eco_rounded;
+  }
+
   Widget _marketCard(MarketPrice marketPrice, AppLocalizations l10n) {
     final change = marketPrice.changePercent;
     final changeText = change == null
@@ -562,9 +627,12 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
           children: [
             Row(
               children: [
-                const CircleAvatar(
-                  backgroundColor: Color(0xFFE8F5E9),
-                  child: Icon(Icons.agriculture, color: Colors.green),
+                CircleAvatar(
+                  backgroundColor: const Color(0xFFE8F5E9),
+                  child: Icon(
+                    _cropIconFor(marketPrice.crop),
+                    color: const Color(0xFF1B5E20),
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -587,17 +655,35 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  changeText,
-                  style: TextStyle(
-                    color: (marketPrice.changePercent ?? 0) >= 0
-                        ? Colors.green
-                        : Colors.red,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
-                  ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: l10n.isMalayalam ? 'വില കേൾക്കുക' : 'Listen to price',
+                  icon: const Icon(Icons.volume_up_rounded,
+                      color: Color(0xFF1B5E20)),
+                  onPressed: () {
+                    final unitLower = marketPrice.unit.toLowerCase();
+                    final perKg = unitLower.contains('quintal')
+                        ? (marketPrice.price / 100).round()
+                        : unitLower.contains('tonne')
+                            ? (marketPrice.price / 1000).round()
+                            : null;
+                    final spoken = l10n.isMalayalam
+                        ? '${marketPrice.description(ml: true)}. ${perKg != null ? "കിലോയ്ക്ക് $perKg രൂപ" : "${marketPrice.price.round()} രൂപ"}.'
+                        : '${marketPrice.description(ml: false)}. ${perKg != null ? "$perKg rupees per kilogram" : "${marketPrice.price.round()} rupees per ${marketPrice.unit}"}.';
+                    TTSService.speak(spoken);
+                  },
                 ),
+                if (changeText != '—')
+                  Text(
+                    changeText,
+                    style: TextStyle(
+                      color: (marketPrice.changePercent ?? 0) >= 0
+                          ? Colors.green
+                          : Colors.red,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 15,
+                    ),
+                  ),
               ],
             ),
             const SizedBox(height: 8),
@@ -607,10 +693,11 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                    '₹${marketPrice.price.toStringAsFixed(2)} / ${marketPrice.unit}',
+                    '₹${marketPrice.price.toStringAsFixed(marketPrice.price % 1 == 0 ? 0 : 2).replaceAllMapped(RegExp(r'(\d)(?=(\d{2})+\d(?:\.|$))'), (m) => '${m[1]},')} / ${marketPrice.unit}'
+                    '${marketPrice.unit.toLowerCase().contains('quintal') ? ' (₹${(marketPrice.price / 100).toStringAsFixed(0)}/kg)' : marketPrice.unit.toLowerCase().contains('tonne') ? ' (₹${(marketPrice.price / 1000).toStringAsFixed(0)}/kg)' : ''}',
                     style: const TextStyle(
                         fontWeight: FontWeight.bold,
-                        fontSize: 18,
+                        fontSize: 17,
                         color: Color(0xFF1B5E20))),
                 Container(
                   padding:
@@ -629,7 +716,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                   child: Text(
                     marketPrice.isLive
                         ? (l10n.isMalayalam ? 'തത്സമയം' : 'LIVE')
-                        : (l10n.isMalayalam ? 'റഫറൻസ്' : 'REFERENCE'),
+                        : (l10n.isMalayalam ? 'മണ്ടി നിരക്ക്' : 'MANDI REPORT'),
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.bold,

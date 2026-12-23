@@ -120,7 +120,7 @@ class TTSService {
       if (lang == 'Malayalam') {
         greeting = "ശബ്ദം ഓണാക്കി. ഞാൻ സഹായിക്കാം.";
       } else if (lang == 'Hindi') {
-        greeting = "ആവാസ് ചാലു ഹൈ. ഞാൻ സഹായത്തിന് തയ്യാറാണ്.";
+        greeting = "आवाज़ चालू है। मैं मदद के लिए तैयार हूँ।";
       } else if (lang == 'Tamil') {
         greeting = "ஒலி இயக்கப்பட்டது. நான் உங்களுக்கு உதவ தயார்.";
       }

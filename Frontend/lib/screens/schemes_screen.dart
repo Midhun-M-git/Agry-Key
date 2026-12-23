@@ -365,7 +365,7 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFF5FAF5),
       appBar: AppBar(
-        backgroundColor: Colors.green,
+        backgroundColor: const Color(0xFF163F26),
         foregroundColor: Colors.white,
         title: Text(
           l10n.schemesTitle,
@@ -382,28 +382,29 @@ class _SchemesScreenState extends ConsumerState<SchemesScreen> {
       ),
       body: Column(
         children: [
-          // Filter Chips
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Row(
-              children: [
-                _buildFilterChip(
-                    l10n.isMalayalam ? 'എല്ലാം' : 'All Sectors', null),
-                _buildFilterChip(l10n.isMalayalam ? 'വിളകൾ' : 'Crops', 'CROP'),
-                _buildFilterChip(
-                    l10n.isMalayalam
-                        ? 'ക്ഷീരം & കന്നുകാലി'
-                        : 'Dairy & Livestock',
-                    'LIVESTOCK'),
-                _buildFilterChip(
-                    l10n.isMalayalam ? 'കോഴിവളർത്തൽ' : 'Poultry', 'POULTRY'),
-                _buildFilterChip(
-                    l10n.isMalayalam ? 'മത്സ്യബന്ധനം' : 'Fisheries',
-                    'AQUACULTURE'),
-              ],
+          // Filter Chips (hide when no schemes exist so empty state is clean)
+          if (_isLoading || _schemes.isNotEmpty)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                children: [
+                  _buildFilterChip(
+                      l10n.isMalayalam ? 'എല്ലാം' : 'All Sectors', null),
+                  _buildFilterChip(l10n.isMalayalam ? 'വിളകൾ' : 'Crops', 'CROP'),
+                  _buildFilterChip(
+                      l10n.isMalayalam
+                          ? 'ക്ഷീരം & കന്നുകാലി'
+                          : 'Dairy & Livestock',
+                      'LIVESTOCK'),
+                  _buildFilterChip(
+                      l10n.isMalayalam ? 'കോഴിവളർത്തൽ' : 'Poultry', 'POULTRY'),
+                  _buildFilterChip(
+                      l10n.isMalayalam ? 'മത്സ്യബന്ധനം' : 'Fisheries',
+                      'AQUACULTURE'),
+                ],
+              ),
             ),
-          ),
           Expanded(
             child: _isLoading
                 ? LoadingWidget(
