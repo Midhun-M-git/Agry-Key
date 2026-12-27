@@ -626,8 +626,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     await tester
-        .ensureVisible(find.text('Recommend crops for this farm'));
-    await tester.tap(find.text('Recommend crops for this farm'));
+        .ensureVisible(find.text('Compare crops for this land'));
+    await tester.tap(find.text('Compare crops for this land'));
     await tester.runAsync(() async {
       await Future.delayed(const Duration(milliseconds: 50));
     });
@@ -671,8 +671,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     await tester
-        .ensureVisible(find.text('Recommend crops for this farm'));
-    await tester.tap(find.text('Recommend crops for this farm'));
+        .ensureVisible(find.text('Compare crops for this land'));
+    await tester.tap(find.text('Compare crops for this land'));
     await tester.runAsync(() async {
       await Future.delayed(const Duration(milliseconds: 50));
     });
@@ -718,8 +718,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    await tester.ensureVisible(find.text('Recommend crops for this farm'));
-    await tester.tap(find.text('Recommend crops for this farm'));
+    await tester.ensureVisible(find.text('Compare crops for this land'));
+    await tester.tap(find.text('Compare crops for this land'));
     await tester.runAsync(() async {
       await Future.delayed(const Duration(milliseconds: 50));
     });

@@ -168,7 +168,8 @@ void main() {
     expect(find.text('Palakkad'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
     await tester.tap(find.byIcon(Icons.check));
-    await tester.pumpAndSettle();
+    // The search field is available while prices are still loading.
+    await tester.pump();
     expect(find.byType(TextField), findsOneWidget);
     expect(AppState.activeFarm.district, isEmpty);
   });
@@ -184,7 +185,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Palakkad').last);
     await tester.tap(find.text('Palakkad').last);
-    await tester.pumpAndSettle();
+    // The search field is available while prices are still loading.
+    await tester.pump();
     expect(find.byType(TextField), findsOneWidget);
     expect(AppState.activeFarm.district, isEmpty);
   });

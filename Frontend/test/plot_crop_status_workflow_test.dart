@@ -261,6 +261,7 @@ void main() {
     final spoken = <String>[];
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isLanguageAvailable') return true;
       if (call.method == 'speak') spoken.add(call.arguments.toString());
       return 1;
     });
