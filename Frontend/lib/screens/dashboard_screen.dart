@@ -1,3 +1,4 @@
+import '../utils/field_evidence.dart';
 import '../utils/crop_mix.dart';
 import '../utils/farm_tool.dart';
 import '../widgets/farm_voice.dart';
@@ -74,7 +75,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           : 'I’m still checking your field.';
     }
     final version = _adviceVersion;
-    await _loadHomeCropEstimate();
+    await _loadHomeCropEstimate(remoteSoil: true);
     if (!mounted || _market || (key != null && key != _homePrefsKey)) {
       return null;
     }
@@ -233,7 +234,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final result = snap['result'] as Map<String, dynamic>;
       final saved = tryParseTimestamp(snap['time']);
       final savedAge = saved == null ? null : DateTime.now().difference(saved);
-      final fresh = savedAge != null &&
+      final fresh = snap['irrigation'] == _water(snap['id']) &&
+          savedAge != null &&
           !savedAge.isNegative &&
           savedAge < const Duration(hours: 24);
       final kb = fresh
@@ -471,7 +473,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     unawaited(_syncEdgeKnowledgePack());
   }
 
-  Future<void> _loadHomeCropEstimate() async {
+  bool? _water(int? id) => id == null
+      ? null
+      : confirmedWater(_store?.read('water_$id'), DateTime.now());
+  bool _waterChanged = false;
+  Future<void> _loadHomeCropEstimate({bool remoteSoil = false}) async {
     if (!mounted || _refreshing) return;
     final ml = context.l10n.isMalayalam;
     _refreshing = true;
@@ -580,11 +586,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       });
       unawaited(_syncEdgeKnowledgePack());
       final pid = _homePlotId;
+      final water = _water(pid);
       if (pid != null) {
         _homeDataStatus = {
           ..._homeDataStatus,
           'plot_soil': plot?.soilType,
-          'irrigation': profile.irrigationAvailableInferred,
+          'irrigation': water,
         };
       }
       if (pid != null) unawaited(_cacheCatalog(pid));
@@ -594,6 +601,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       try {
         result = await ref.read(decisionServiceProvider).autoRecommendCrops(
               backgroundRefresh: true,
+              remoteSoil: remoteSoil,
               plotId: _homePlotId,
               originalCrop: _planted,
               latitude: latitude,
@@ -605,7 +613,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               locationSource: plot?.measurementSource ?? 'SAVED_FARM_PROFILE',
               farmArea: areaAcres,
               areaUnit: 'acres',
-              irrigationAvailable: profile.irrigationAvailableInferred,
+              irrigationAvailable: water,
             );
       } catch (e) {
         debugPrint('Crop service unavailable');
@@ -624,10 +632,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           _plantingRevision != plantingRevision) {
         return;
       }
+      if (water != _water(pid)) return;
       final dataStatus = comparisonStatus(result);
       final lab = profile.latestSoilHealthCard;
       dataStatus['plot_soil'] = plot?.soilType;
-      dataStatus['irrigation'] = profile.irrigationAvailableInferred;
+      dataStatus['irrigation'] = water;
       if (lab?.plotId == pid &&
           pid != null &&
           lab?.issueDate != null &&
@@ -717,6 +726,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       debugPrint('[Dashboard] Farm estimate load failed: $e');
     } finally {
       _refreshing = false;
+      if (mounted && _waterChanged) {
+        _waterChanged = false;
+        unawaited(_loadHomeCropEstimate());
+      }
       _fetchingAdvice = false;
       if (mounted) {
         setState(() => _isHomeCropLoading = false);
@@ -1664,7 +1677,109 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final farmProfile = ref.watch(savedFarmProfileProvider).asData?.value;
     final weights = localMix(farmProfile?.plots ?? const []);
     final mal = languageCode == 'ml';
+    final id = _homePlotId;
+    final water = _water(id);
+    final note = plot == null
+        ? ''
+        : surveyNote(plot.location.state, plot.location.district, mal);
+    final question = mal
+        ? 'മഴയില്ലെങ്കിലും ഈ സ്ഥലത്ത് വിളയ്ക്ക് ആവശ്യമായ വെള്ളം നൽകാൻ കഴിയുമോ?'
+        : 'Can you irrigate this plot throughout the crop when it does not rain?';
+    final soil = planning['telemetry'];
+    final screening =
+        soil is Map ? soil['screening_soil'] ?? soil['soilgrids'] : null;
+    final ph =
+        planning['lab_ph'] ?? (screening is Map ? screening['ph_level'] : null);
+    final soilMessage = ph is num && ph.isFinite && ph > 0 && ph <= 14
+        ? (planning['lab_ph'] != null
+            ? (mal ? 'പരിശോധിച്ച പി എച്ച് $ph' : 'Tested pH $ph')
+            : (mal
+                ? 'ഏകദേശ പി എച്ച് $ph. മണ്ണ് പരിശോധിച്ച് ഉറപ്പാക്കൂ.'
+                : 'Estimated pH $ph. Confirm with a soil test.'))
+        : (mal
+            ? 'ഈ സ്ഥലത്തെ പി എച്ച് ലഭ്യമല്ല. കൃഷിഭവനിൽ മണ്ണ് പരിശോധിക്കൂ.'
+            : 'Plot pH unavailable. Ask the local agriculture office for a soil test.');
+    Future<void> answer(bool? value) async {
+      final store = _store;
+      if (store == null || id == null) return;
+      final ok = await store.save('water_$id',
+          {'at': DateTime.now().toUtc().toIso8601String(), 'water': value});
+      if (!mounted || _homePlotId != id) return;
+      if (!ok) {
+        _read(mal ? 'വീണ്ടും ശ്രമിക്കുക' : 'Could not save. Try again.');
+        return;
+      }
+      setState(() {
+        _homeDataStatus = {
+          ..._homeDataStatus,
+          'irrigation': value,
+          'byCrop': {}
+        };
+        _homeKnowledgeBase = null;
+      });
+      if (_refreshing) {
+        _waterChanged = true;
+      } else {
+        await _loadHomeCropEstimate();
+      }
+    }
+
     Widget options() => Column(children: [
+          if (id != null && plot != null && _store != null)
+            Card(
+                color: Colors.white,
+                child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(children: [
+                            Expanded(
+                                child: Text(question,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium)),
+                            IconButton(
+                                tooltip: mal ? 'കേൾക്കാം' : 'Listen',
+                                icon: const Icon(Icons.volume_up),
+                                onPressed: () =>
+                                    _read('$question $soilMessage $note'))
+                          ]),
+                          Wrap(spacing: 8, children: [
+                            for (final v in <bool?>[true, false, null])
+                              ChoiceChip(
+                                  avatar: Icon(
+                                      v == true
+                                          ? Icons.water_drop
+                                          : v == false
+                                              ? Icons.water_drop_outlined
+                                              : Icons.help_outline,
+                                      size: 18),
+                                  label: Text(v == true
+                                      ? (mal ? 'കഴിയും' : 'Yes')
+                                      : v == false
+                                          ? (mal ? 'കഴിയില്ല' : 'No')
+                                          : (mal ? 'അറിയില്ല' : 'Unsure')),
+                                  selected: v == water,
+                                  onSelected: (_) => answer(v))
+                          ]),
+                          if (water != null)
+                            Text(mal
+                                ? 'ഈ മറുപടി 30 ദിവസം ഉപയോഗിക്കും.'
+                                : 'We use this answer for 30 days.'),
+                          Text(soilMessage),
+                          if (note.isNotEmpty)
+                            ExpansionTile(
+                                tilePadding: EdgeInsets.zero,
+                                title: Text(mal
+                                    ? 'ജില്ലയിലെ മണ്ണും വെള്ളവും'
+                                    : 'District soil and irrigation'),
+                                children: [
+                                  Text(note),
+                                  const Text(
+                                      'Kerala Soil Fertility • Kerala DES 2024–25, Table 13')
+                                ]),
+                        ]))),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
             child: CropOptions(

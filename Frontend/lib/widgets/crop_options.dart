@@ -109,6 +109,9 @@ class CropOptionsState extends State<CropOptions> {
     final seen = <String>{};
     final rows = <String, Map>{};
     final verified = status['byCrop'];
+    bool lacksWater(String id) =>
+        status['irrigation'] == false &&
+        seasonalProfiles[canonicalCrop(id)]?.irrigation == true;
     final gaps = status['missing_evidence'];
     final excluded = telemetry['excluded'];
     String exclusion(Object? reason) => switch (reason) {
@@ -140,7 +143,9 @@ class CropOptionsState extends State<CropOptions> {
             !seen.add(canonicalCrop(id))) {
           continue;
         }
-        if (excluded is Map && excluded.containsKey(id)) continue;
+        if (lacksWater(id) || (excluded is Map && excluded.containsKey(id))) {
+          continue;
+        }
         rows[id] = row;
         cards.add(_option(ml ? _names[id] ?? name : name, id, row, [
           if (row['main_risks'] is List)
@@ -181,6 +186,7 @@ class CropOptionsState extends State<CropOptions> {
       for (final idea in candidates) {
         final id = idea['crop_id'];
         if (id is! String || canonicalCrop(id).isEmpty) continue;
+        if (lacksWater(id)) continue;
         if (excluded is Map && excluded.containsKey(id)) continue;
         final info = details is Map && details[id] is Map
             ? details[id] as Map

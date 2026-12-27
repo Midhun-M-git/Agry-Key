@@ -117,6 +117,8 @@ void main() {
       expect(req.url.path, '/api/v1/decision/auto-recommend');
       final body = jsonDecode(req.body) as Map<String, dynamic>;
       expect(body['budget_inr'], 25000.0);
+      expect(body['allow_remote_soil'], true);
+      expect(body['irrigation_available'], false);
       expect(body['risk_preference'], 'CONSERVATIVE');
       expect(body['farmer_costs_by_crop'], {
         'paddy': [
@@ -131,6 +133,9 @@ void main() {
     });
 
     final result = await service.autoRecommendCrops(
+      plotId: 5,
+      remoteSoil: true,
+      irrigationAvailable: false,
       district: 'Palakkad',
       state: 'Kerala',
       budgetInr: 25000.0,

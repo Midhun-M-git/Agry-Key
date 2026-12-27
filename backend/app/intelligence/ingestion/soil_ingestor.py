@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from app.intelligence.ingestion.soilgrids_coverage import fetch_coverage
+from app.intelligence.ingestion.local_topsoil import surface_means
 from sqlalchemy.orm import Session
 
 from app.core.regions import district_registry
@@ -79,7 +80,14 @@ class SoilGridsAdapter(BaseSourceAdapter):
     def fetch_point(self, latitude: float, longitude: float, depth: str = "0-5cm") -> Optional[Dict[str, Any]]:
         if not is_valid_coordinates(latitude, longitude):
             return None
-        return fetch_coverage(round(latitude, 4), round(longitude, 4), depth, self.timeout_seconds)
+        lat, lon = round(latitude, 4), round(longitude, 4)
+        local = surface_means(lat, lon) if depth == "0-5cm" else {}
+        if len(local) == 5:
+            return {"properties": {"layers": [
+                {"name": name, "depths": [{"label": depth, "values": {"mean": value}}]}
+                for name, value in local.items()
+            ]}}
+        return fetch_coverage(lat, lon, depth, self.timeout_seconds)
 
     def parse_record(self, raw: Dict[str, Any], fetched_at: datetime) -> Dict[str, Any]:
         layers = raw.get("properties", {}).get("layers", []) or []

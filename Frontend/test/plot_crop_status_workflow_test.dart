@@ -97,6 +97,7 @@ class _FakeWorkflowDecisionService extends DecisionService {
   @override
   Future<Map<String, dynamic>> autoRecommendCrops({
     bool backgroundRefresh = false,
+    bool remoteSoil = false,
     int? plotId,
     double? latitude,
     double? longitude,

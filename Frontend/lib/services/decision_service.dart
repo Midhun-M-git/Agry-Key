@@ -225,6 +225,7 @@ class DecisionService {
   /// Runs location-driven automatic agricultural data lookup and profit-ranked crop recommendation.
   Future<Map<String, dynamic>> autoRecommendCrops({
     bool backgroundRefresh = false,
+    bool remoteSoil = false,
     int? plotId,
     double? latitude,
     double? longitude,
@@ -244,6 +245,7 @@ class DecisionService {
     Map<String, List<FarmerCostItemInput>>? farmerCostsByCrop,
   }) async {
     final body = <String, dynamic>{
+      if (remoteSoil && plotId != null) 'allow_remote_soil': true,
       if (plotId != null) 'plot_id': plotId,
       'location_source': locationSource,
       'area_unit': areaUnit,
