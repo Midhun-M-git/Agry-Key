@@ -472,16 +472,8 @@ void main() {
     expect(find.text('I already planted'), findsOneWidget);
     expect(find.textContaining('Using your saved plot'), findsOneWidget);
     expect(find.text('Weather: unknown'), findsNothing);
-    final compare = find.text('Compare your own figures');
-    await tester.ensureVisible(compare);
-    await tester.tap(compare);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(tester.takeException(), isNull);
-    expect(find.byType(ChoiceChip), findsWidgets);
-    await tester.tap(compare);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Compare your own figures'), findsNothing);
+    expect(find.byKey(const Key('compact-choice')), findsOneWidget);
     await tester.ensureVisible(find.text('I already planted'));
     await tester.tap(find.text('I already planted'));
     await tester.pump(const Duration(milliseconds: 500));

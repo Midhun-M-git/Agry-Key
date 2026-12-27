@@ -43,8 +43,7 @@ import '../services/update_service.dart';
 import '../services/tts_service.dart';
 import '../services/voice_navigation_service.dart';
 import '../services/token_service.dart';
-import '../widgets/front_page_income_card.dart';
-import '../widgets/crop_video_backdrop.dart';
+import '../utils/plot_outlook.dart';
 import '../widgets/weather_alert_banner.dart';
 import '../widgets/weather_video_banner.dart';
 
@@ -105,6 +104,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         return;
       }
       final ml = context.l10n.isMalayalam;
+      if (_planted != null) {
+        _announcedAdvicePlot = key;
+        _read([
+          _planted!,
+          sellingStep(_planted!, ml),
+          if (!_weatherCached)
+            rainOutlook(_weatherData?.upcoming(DateTime.now()) ?? [],
+                DateTime.now(), ml),
+          priceOutlook(_homeDataStatus, _planted!, DateTime.now(), ml)
+        ].whereType<String>().join('. '));
+        return;
+      }
       final choice = _optionsKey.currentState?.firstChoice ?? '';
       if (choice.isNotEmpty) {
         _announcedAdvicePlot = key;
@@ -205,7 +216,165 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   bool _refreshing = false;
   bool _fetchingAdvice = false;
   int _plantingRevision = 0;
-  CropVideoScene? _manualCrop;
+  int? _chosenPlot;
+  SavedFarmProfile? _plotProfile;
+  int _loadVersion = 0;
+  Iterable<Plot> _plots(SavedFarmProfile profile) => profile.plots.where((p) =>
+      p.id != null &&
+      p.farmerConfirmed &&
+      SavedFarmProfile.validCoordinates(p.latitude, p.longitude));
+  Plot? _chosen(SavedFarmProfile profile) =>
+      _plots(profile).where((p) => p.id == _chosenPlot).firstOrNull ??
+      profile.primaryPlot;
+  LocationState get _place {
+    final profile = _plotProfile;
+    if (profile == null) return AppState.activeFarm;
+    final plot = _chosen(profile);
+    return plot == null
+        ? AppState.activeFarm
+        : LocationState(
+            state: profile.state ?? '',
+            district: profile.district ?? '',
+            latitude: plot.latitude!,
+            longitude: plot.longitude!);
+  }
+
+  void _switchPlot(int? id) {
+    if (id == null || id == _homePlotId || _savingPlanting) return;
+    if (_reading != null) unawaited(_read(''));
+    setState(() {
+      _chosenPlot = id;
+      _loadVersion++;
+      _weatherRequest++;
+      _refreshing = false;
+      _fetchingAdvice = false;
+      _refreshPending = false;
+      _homeMeasuredPlot = null;
+      _homeKnowledgeBase = null;
+      _homeDataStatus = {};
+      _homePlotId = null;
+      _weatherData = null;
+      _savedAt = null;
+      _announcedAdvicePlot = null;
+      _restorePlanting(null, null);
+    });
+    unawaited(_loadHomeCropEstimate(known: _plotProfile));
+  }
+
+  Widget _plotPicker(bool ml) {
+    final profile = _plotProfile;
+    if (profile == null) return const SizedBox.shrink();
+    final plots = _plots(profile).toList();
+    if (plots.isEmpty) return const SizedBox.shrink();
+    return Row(children: [
+      const Icon(Icons.landscape_outlined),
+      const SizedBox(width: 10),
+      Expanded(
+          child: DropdownButton<int>(
+              key: const Key('home-plot-picker'),
+              isExpanded: true,
+              value: _chosen(profile)?.id,
+              items: [
+                for (final p in plots)
+                  DropdownMenuItem(
+                      value: p.id,
+                      child: Text(
+                          p.plotName.trim().isEmpty
+                              ? 'Plot ${p.id}'
+                              : p.plotName,
+                          overflow: TextOverflow.ellipsis))
+              ],
+              onChanged: _savingPlanting ? null : _switchPlot)),
+      IconButton(
+          tooltip: ml ? 'പുതുക്കൂ' : 'Refresh',
+          onPressed: _refreshing ? null : () => _loadHomeCropEstimate(),
+          icon: const Icon(Icons.refresh))
+    ]);
+  }
+
+  Widget _decisionCard(bool ml, Widget Function() options) {
+    final id = _homePlotId;
+    final crop = _planted;
+    final now = DateTime.now();
+    final rain = _weatherCached
+        ? null
+        : rainOutlook(_weatherData?.upcoming(now) ?? [], now, ml,
+            planted: crop != null);
+    if (id == null || _homeMeasuredPlot == null) {
+      if (_refreshing || _isHomeCropLoading) {
+        return const LinearProgressIndicator();
+      }
+      return TextButton.icon(
+          onPressed: () => _openTool(FarmTool.map),
+          icon: const Icon(Icons.map_outlined),
+          label: Text(ml ? 'കൃഷിയിടം തിരഞ്ഞെടുക്കൂ' : 'Choose a plot'));
+    }
+    final forecast =
+        crop == null ? null : priceOutlook(_homeDataStatus, crop, now, ml);
+    final sale = crop == null ? '' : sellingStep(crop, ml);
+    final price = forecast ??
+        (ml
+            ? 'വില പ്രവചിക്കാൻ വിവരങ്ങൾ പോരാ.'
+            : 'No verified price forecast yet.');
+    return Card(
+        color: Colors.white,
+        child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_refreshing) const LinearProgressIndicator(),
+                  if (_savedAt != null || _networkFailed)
+                    Text(ml
+                        ? 'സൂക്ഷിച്ച വിവരം • പുതുക്കൂ'
+                        : 'Using your saved plot • refresh to check'),
+                  if (crop != null) ...[
+                    Text(ml ? 'നട്ട വിള • $crop' : 'Growing $crop',
+                        style: Theme.of(context).textTheme.titleLarge),
+                    Text(sale, style: Theme.of(context).textTheme.titleMedium),
+                    if (rain != null) Text(rain),
+                    Text(price),
+                    FilledButton.icon(
+                        icon: const Icon(Icons.volume_up),
+                        label: Text(ml ? 'കേൾക്കാം' : 'Listen'),
+                        onPressed: () => _read([
+                              crop,
+                              sale,
+                              if (rain != null) rain,
+                              price
+                            ].join('. '))),
+                    OutlinedButton.icon(
+                        icon: const Icon(Icons.storefront),
+                        label: Text(ml ? 'വിപണി വില' : 'Check market prices'),
+                        onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => MarketScreen(
+                                    initialCrop: crop,
+                                    plotId: id,
+                                    area: _homeMeasuredPlot?.areaAcres,
+                                    fuel: _homeDataStatus['fuel'])))),
+                    ExpansionTile(
+                        key: PageStorageKey('next-$id'),
+                        title: Text(ml ? 'അടുത്ത വിള' : 'Plan the next crop'),
+                        children: [options()]),
+                  ] else ...[
+                    if (rain != null) Text(rain),
+                    if (_refreshing &&
+                        _homeDataStatus['telemetry'] == null &&
+                        _homeDataStatus['byCrop'] == null)
+                      Text(ml ? 'വിളകൾ പരിശോധിക്കുന്നു…' : 'Checking crops…')
+                    else
+                      options(),
+                    if (_cropSowed == false ||
+                        (_networkFailed && _homePrefsKey != null))
+                      TextButton.icon(
+                          onPressed: _savingPlanting ? null : _choosePlanting,
+                          icon: const Icon(Icons.grass),
+                          label: Text(ml ? 'വിള നട്ടോ?' : 'I already planted')),
+                  ],
+                ])));
+  }
 
   Future<void> _restore() async {
     _store = await FarmStore.open();
@@ -414,6 +583,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         final profile = await resolveFarmProfile(session.farmPayload);
         if (!mounted) return;
         AppState.useFarm(profile);
+        _plotProfile = profile;
         if (_homeMeasuredPlot != null &&
             (_homePlotId != profile.primaryPlot?.id ||
                 _homeMeasuredPlot!.areaAcres !=
@@ -463,9 +633,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         debugPrint('Saved farm location could not be restored');
       }
     }
-    final savedCrop =
-        session.mainCrop.isEmpty ? session.userCrop : session.mainCrop;
-    _manualCrop ??= resolveCropVideoScene(null, savedCrop);
 
     unawaited(_fetchLiveWeather());
     _loadHomeCropEstimate();
@@ -475,11 +642,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   bool? _water(int? id) => id == null
       ? null
       : confirmedWater(_store?.read('water_$id'), DateTime.now());
-  bool _waterChanged = false;
-  Future<void> _loadHomeCropEstimate({bool remoteSoil = false}) async {
+  bool _refreshPending = false;
+  Future<void> _loadHomeCropEstimate(
+      {bool remoteSoil = false, SavedFarmProfile? known}) async {
     if (!mounted || _refreshing) return;
     final ml = context.l10n.isMalayalam;
     _refreshing = true;
+    final version = ++_loadVersion;
     final keepStatus = _networkFailed && _homeCropMessage != null;
     _networkFailed = false;
     setState(() {
@@ -489,18 +658,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     try {
       final profile =
-          await ref.read(savedFarmProfileProvider.notifier).refresh();
-      if (!mounted) return;
+          known ?? await ref.read(savedFarmProfileProvider.notifier).refresh();
+      if (!mounted || version != _loadVersion) return;
 
       if (profile == null) {
+        _plotProfile = null;
+        _chosenPlot = null;
         _homePlotId = null;
         _savedAt = null;
         _homeDataStatus = {};
         _restorePlanting(null, null);
         await _store?.prefs.remove(_store!.key('home'));
-        if (!mounted) return;
+        if (!mounted || version != _loadVersion) return;
         if (!_isWeatherLoading && _weatherData == null) _fetchLiveWeather();
-        if (!mounted) return;
+        if (!mounted || version != _loadVersion) return;
         setState(() {
           _homeKnowledgeBase = null;
           _homeMeasuredPlot = null;
@@ -512,7 +683,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         return;
       }
 
-      final plot = profile.primaryPlot;
+      _plotProfile = profile;
+      final plot = _chosen(profile);
       final profileKey = plot == null
           ? null
           : 'agrykey_home_sowed_${profile.farmerProfileId}_${plot.id}';
@@ -523,10 +695,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (_homePlotId != plot?.id ||
           (_homeMeasuredPlot != null &&
               (_homeMeasuredPlot!.areaAcres != areaAcres ||
-                  _homeMeasuredPlot!.lat != AppState.activeFarm.latitude ||
-                  _homeMeasuredPlot!.lng != AppState.activeFarm.longitude ||
-                  _homeMeasuredPlot!.location.district !=
-                      AppState.activeFarm.district))) {
+                  _homeMeasuredPlot!.lat != _place.latitude ||
+                  _homeMeasuredPlot!.lng != _place.longitude ||
+                  _homeMeasuredPlot!.location.district != _place.district))) {
         _weatherData = null;
         _weatherFarm = null;
         _weatherCached = false;
@@ -538,11 +709,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _savedAt = null;
         await _store?.prefs.remove(_store!.key('home'));
       }
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() => _restorePlanting(profileKey, reported, plot?.cropSowed));
       _fetchLiveWeather();
       if (areaAcres == null || areaAcres <= 0) {
-        if (!mounted) return;
+        if (!mounted || version != _loadVersion) return;
         setState(() {
           _homeKnowledgeBase = null;
           _homeMeasuredPlot = null;
@@ -554,7 +725,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         return;
       }
 
-      final farm = AppState.activeFarm;
+      final farm = _place;
       final district =
           farm.district.trim().isEmpty ? profile.district ?? '' : farm.district;
       final state =
@@ -578,7 +749,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         location: location,
       );
 
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         _homeMeasuredPlot = measuredPlot;
         _homePlotId = plot?.farmerConfirmed == true ? plot?.id : null;
@@ -616,7 +787,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             );
       } catch (e) {
         debugPrint('Crop service unavailable');
-        if (!mounted) return;
+        if (!mounted || version != _loadVersion) return;
         if (e is ApiException &&
             (e.isNetworkError || (e.statusCode ?? 0) >= 500)) {
           _deferRefresh();
@@ -627,6 +798,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         return;
       }
       if (!mounted ||
+          version != _loadVersion ||
           _homePrefsKey != profileKey ||
           _plantingRevision != plantingRevision) {
         return;
@@ -679,6 +851,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         });
       }
       if (!mounted ||
+          version != _loadVersion ||
           _homePrefsKey != profileKey ||
           _plantingRevision != plantingRevision) {
         return;
@@ -701,7 +874,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       });
       if (pid != null && profileKey != null) _announceAdvice(profileKey);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       if (e is ApiException &&
           (e.isNetworkError || (e.statusCode ?? 0) >= 500)) {
         _deferRefresh();
@@ -724,14 +897,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       });
       debugPrint('[Dashboard] Farm estimate load failed: $e');
     } finally {
-      _refreshing = false;
-      if (mounted && _waterChanged) {
-        _waterChanged = false;
-        unawaited(_loadHomeCropEstimate());
-      }
-      _fetchingAdvice = false;
-      if (mounted) {
-        setState(() => _isHomeCropLoading = false);
+      if (version == _loadVersion) {
+        _refreshing = false;
+        if (mounted && _refreshPending) {
+          _refreshPending = false;
+          unawaited(_loadHomeCropEstimate());
+        }
+        _fetchingAdvice = false;
+        if (mounted) {
+          setState(() => _isHomeCropLoading = false);
+        }
       }
     }
   }
@@ -882,6 +1057,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           'cropSowed': saved.cropSowed
         });
       }
+      if (!mounted || key != _homePrefsKey) return;
+      _announcedAdvicePlot = null;
+      if (_refreshing) {
+        _refreshPending = true;
+      } else {
+        unawaited(_loadHomeCropEstimate());
+      }
     } catch (_) {
       if (!mounted || key != _homePrefsKey) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -889,10 +1071,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     } finally {
       if (mounted) setState(() => _savingPlanting = false);
     }
-  }
-
-  void _selectHomeCrop(CropIncomePrediction crop) {
-    if (!_homeIsSowed) setState(() => _activeHomeCrop = crop);
   }
 
   void _speakDashboardGreeting(WeatherData weather) {
@@ -959,7 +1137,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   Future<void> _fetchLiveWeather() async {
     if (!mounted) return;
-    final place = AppState.activeFarm;
+    final place = _place;
     final request = ++_weatherRequest;
     _weatherRefresh?.cancel();
     final previous = _weatherFarm;
@@ -1186,6 +1364,66 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    _plotPicker(ml),
+                    if (_homePlotId != null &&
+                        _homePrefsKey != null &&
+                        _cropSowed == null &&
+                        !_homeIsSowed &&
+                        !_networkFailed)
+                      SizedBox(
+                        width: double.infinity,
+                        child: Card(
+                          key: const Key('plot_crop_status_prompt_card'),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  ml
+                                      ? 'ഈ സ്ഥലത്ത് വിള നട്ടിട്ടുണ്ടോ?'
+                                      : 'Have you planted this plot?',
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 15),
+                                ),
+                                const SizedBox(height: 10),
+                                Row(children: [
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                        key: const Key('plot_not_grown_btn'),
+                                        onPressed: _savingPlanting ||
+                                                (_refreshing &&
+                                                    !_fetchingAdvice)
+                                            ? null
+                                            : () => _savePlanting(
+                                                _homePrefsKey!, null),
+                                        icon: const Icon(Icons.close_rounded,
+                                            size: 18),
+                                        label: Text(ml ? 'ഇല്ല' : 'Not yet')),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: FilledButton.icon(
+                                        key:
+                                            const Key('plot_already_grown_btn'),
+                                        onPressed: _savingPlanting ||
+                                                (_refreshing &&
+                                                    !_fetchingAdvice)
+                                            ? null
+                                            : _choosePlanting,
+                                        icon: const Icon(Icons.spa_rounded,
+                                            size: 18),
+                                        label: Text(
+                                            ml ? 'നട്ടു' : 'Yes, select crop')),
+                                  ),
+                                ]),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    _buildHomeIncomeSection(languageCode),
                     const SizedBox(height: 2),
 
                     FarmInvitation(ml: ml, onTap: _toggleVoice),
@@ -1394,64 +1632,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       ),
                     ],
                     const SizedBox(height: 16),
-                    if (_homePlotId != null &&
-                        _homePrefsKey != null &&
-                        _cropSowed == null &&
-                        !_homeIsSowed &&
-                        !_networkFailed)
-                      SizedBox(
-                        width: double.infinity,
-                        child: Card(
-                          key: const Key('plot_crop_status_prompt_card'),
-                          child: Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Text(
-                                  ml
-                                      ? 'ഈ സ്ഥലത്ത് വിള നട്ടിട്ടുണ്ടോ?'
-                                      : 'Have you planted this plot?',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 15),
-                                ),
-                                const SizedBox(height: 10),
-                                Row(children: [
-                                  Expanded(
-                                    child: OutlinedButton.icon(
-                                        key: const Key('plot_not_grown_btn'),
-                                        onPressed: _savingPlanting ||
-                                                (_refreshing &&
-                                                    !_fetchingAdvice)
-                                            ? null
-                                            : () => _savePlanting(
-                                                _homePrefsKey!, null),
-                                        icon: const Icon(Icons.close_rounded,
-                                            size: 18),
-                                        label: Text(ml ? 'ഇല്ല' : 'Not yet')),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: FilledButton.icon(
-                                        key:
-                                            const Key('plot_already_grown_btn'),
-                                        onPressed: _savingPlanting ||
-                                                (_refreshing &&
-                                                    !_fetchingAdvice)
-                                            ? null
-                                            : _choosePlanting,
-                                        icon: const Icon(Icons.spa_rounded,
-                                            size: 18),
-                                        label: Text(
-                                            ml ? 'നട്ടു' : 'Yes, select crop')),
-                                  ),
-                                ]),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
+
                     if (_homePlotId != null)
                       Padding(
                           padding: const EdgeInsets.only(bottom: 12),
@@ -1461,11 +1642,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                               label: Text(ml
                                   ? 'വിളവ് രേഖപ്പെടുത്തുക'
                                   : 'Record harvest'))),
-                    _buildHomeIncomeSection(languageCode),
+
                     if (_reference != null &&
                         _reference!.state == AppState.activeFarm.state.trim() &&
                         _reference!.cropProfiles.isNotEmpty)
                       ExpansionTile(
+                          key: PageStorageKey('calendar'),
                           title: Text(ml ? 'നടീൽ കലണ്ടർ' : 'Planting calendar'),
                           children: [
                             Text(_reference!.generatedAt.split('T').first),
@@ -1716,7 +1898,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _homeKnowledgeBase = null;
       });
       if (_refreshing) {
-        _waterChanged = true;
+        _refreshPending = true;
       } else {
         await _loadHomeCropEstimate();
       }
@@ -1854,6 +2036,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                 ? 'ഈ മറുപടി 30 ദിവസം ഉപയോഗിക്കും.'
                                 : 'We use this answer for 30 days.'),
                           ExpansionTile(
+                              key: PageStorageKey('soil-$id'),
                               tilePadding: EdgeInsets.zero,
                               title: Text(
                                   mal ? 'മണ്ണിന്റെ വിവരം' : 'Soil details'),
@@ -1930,469 +2113,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   }
                 })
         ]);
-    final knowledgeBase = _homeKnowledgeBase;
-    final crop = _activeHomeCrop;
-    if (knowledgeBase != null && plot != null && crop != null) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          FrontPageIncomeCard(
-            langCode: languageCode,
-            plot: plot,
-            kb: knowledgeBase,
-            activeCrop: crop,
-            isSowed: _homeIsSowed,
-            onSelectCrop: _selectHomeCrop,
-            onPlant: _homePrefsKey == null ? null : _choosePlanting,
-            onSpeakText: (text) {
-              _read(text);
-            },
-          ),
-          options(),
-          const SizedBox(height: 8),
-          if (_homeDataStatus['soil'] is Map &&
-              _homeDataStatus['soil']['source_classification'] ==
-                  'SOILGRIDS_SPATIAL_ESTIMATE')
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                languageCode == 'ml'
-                    ? 'പ്രാദേശിക മണ്ണ്, വിപണി വിവരങ്ങളുടെ അടിസ്ഥാനത്തിലുള്ള അനുമാന കണക്ക് (SoilGrids v2.0, CC BY 4.0).'
-                    : 'Estimated using regional weather & SoilGrids v2.0 (CC BY 4.0) soil data.',
-                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade600),
-              ),
-            ),
-          ExpansionTile(
-            key: const PageStorageKey<String>('compare-farm-figures'),
-            title: Text(languageCode == 'ml'
-                ? 'നിങ്ങളുടെ കണക്ക്'
-                : 'Compare your own figures'),
-            children: [
-              ManualIncomePlan(
-                  key: ValueKey(_store?.owner),
-                  ml: languageCode == 'ml',
-                  store: _store,
-                  initialCrop:
-                      resolveCropVideoScene(crop.cropId, crop.cropNameEn),
-                  onRead: _read)
-            ],
-          ),
-          const SizedBox(height: 12),
-        ],
-      );
-    }
-
-    final ml = languageCode == 'ml';
-    final hasOptions = plot != null &&
-        (planning['telemetry']?['seasonal_candidates'] is List ||
-            (planning['byCrop'] is Map &&
-                (planning['byCrop'] as Map).isNotEmpty));
-    final recommendationStatus =
-        (_homeDataStatus['recommendation_status'] ?? '').toString();
-
-    List<String> evidenceKeys(String key) {
-      final raw = _homeDataStatus[key];
-      if (raw is! List) return const [];
-      return raw.map((value) => value.toString()).toSet().toList();
-    }
-
-    String evidenceLabel(String key) {
-      if (ml) {
-        switch (key) {
-          case 'price_forecast':
-            return 'പരിശോധിച്ച വില പ്രവചനം';
-          case 'yield_forecast':
-            return 'പരിശോധിച്ച വിളവ് മാതൃക';
-          case 'cost_coverage':
-            return 'പൂർണ്ണ കൃഷിച്ചെലവ് വിവരങ്ങൾ';
-          case 'soil_ph':
-            return 'മണ്ണിന്റെ pH';
-          case 'clay':
-            return 'കളിമണ്ണിന്റെ അളവ്';
-          case 'organic_carbon':
-            return 'മണ്ണിലെ ജൈവ കാർബൺ';
-          case 'temperature':
-            return 'താപനില വിവരം';
-          case 'moisture':
-            return 'മണ്ണിലെ ഈർപ്പം';
-          case 'et0':
-            return 'കാലാവസ്ഥ അനുസരിച്ചുള്ള ജലനഷ്ടം';
-          case 'rainfall':
-            return 'മഴവിവരം';
-          case 'area':
-            return 'കൃഷിയിട വിസ്തീർണം';
-          case 'location':
-            return 'സ്ഥല വിവരം';
-          case 'plot_selection':
-            return 'ഒരു കൃഷിയിടം തിരഞ്ഞെടുക്കുക';
-          default:
-            return key.replaceAll('_', ' ');
-        }
-      }
-      switch (key) {
-        case 'price_forecast':
-          return 'validated price forecast';
-        case 'yield_forecast':
-          return 'a checked estimate of harvest quantity';
-        case 'cost_coverage':
-          return 'complete cultivation costs';
-        case 'evidence_coverage':
-          return 'sufficient evidence coverage';
-        case 'financial_data':
-          return 'complete financial inputs';
-        case 'positive_net_return':
-          return 'positive net return';
-        case 'downside_scenario':
-          return 'conservative return estimate';
-        case 'soil_ph':
-          return 'soil pH';
-        case 'clay':
-          return 'clay percentage';
-        case 'organic_carbon':
-          return 'soil organic carbon';
-        case 'temperature':
-          return 'current temperature';
-        case 'moisture':
-          return 'soil moisture';
-        case 'et0':
-          return 'estimated water loss from weather';
-        case 'rainfall':
-          return 'rainfall';
-        case 'budget_match':
-          return 'a budget-compatible scenario';
-        case 'location':
-          return 'a resolved farm location';
-        case 'area':
-          return 'confirmed plot area';
-        case 'plot_selection':
-          return 'one selected plot';
-        case 'sowing_window':
-          return 'a supported planting window';
-        case 'crop_match':
-        case 'no_seasonal_candidate':
-          return 'a crop matching the season and known conditions';
-        case 'agmarknet':
-          return 'a current local mandi observation';
-        case 'diesel':
-        case 'omc_source':
-          return 'official same-day diesel data';
-        case 'financial_validation':
-        case 'no_financially_validated_candidate':
-          return 'a crop passing all financial checks';
-        default:
-          return key.replaceAll('_', ' ');
-      }
-    }
-
-    final financialGaps = evidenceKeys('financial_missing_evidence');
-    final agronomicGaps = evidenceKeys('agronomic_missing_evidence');
-    final contextGaps = evidenceKeys('blocking_missing_evidence');
-    final reasonKeys = financialGaps.isNotEmpty
-        ? financialGaps
-        : agronomicGaps.isNotEmpty
-            ? agronomicGaps
-            : contextGaps.isNotEmpty
-                ? contextGaps
-                : evidenceKeys('missing_evidence');
-    final reasonText = reasonKeys.map(evidenceLabel).join(', ');
-
-    final statusText = _isHomeCropLoading
-        ? (ml
-            ? 'നിങ്ങളുടെ കൃഷിയിടം പരിശോധിക്കുന്നു…'
-            : 'Checking your farm outlook…')
-        : _networkFailed
-            ? (_homeCropMessage ??
-                (ml
-                    ? 'ഇപ്പോൾ സെർവറുമായി ബന്ധപ്പെടാനായില്ല. വീണ്ടും ശ്രമിക്കാം.'
-                    : 'Couldn’t reach the server right now. Tap refresh to try again.'))
-            : _homeMeasuredPlot == null
-                ? (ml
-                    ? 'കൃത്യമായ ലാഭ കണക്കിനായി നിങ്ങളുടെ കൃഷിയിടത്തിന്റെ വിവരങ്ങൾ ചേർക്കുക.'
-                    : 'Add your farm location and plot size to unlock profit estimates.')
-                : recommendationStatus == 'CROP_IDEAS_ONLY'
-                    ? (ml
-                        ? 'ഈ സീസണിൽ നടാവുന്ന വിളകളാണിവ. ലാഭം ഇപ്പോൾ കണക്കാക്കാനാവില്ല. ${reasonText.isEmpty ? '' : 'ഇനി വേണ്ട വിവരങ്ങൾ ഇവയാണ്. $reasonText.'}'
-                        : 'These crops fit the season. We can’t estimate profit yet. ${reasonText.isEmpty ? '' : 'We still need $reasonText.'}')
-                    : recommendationStatus == 'BUDGET_CONSTRAINED'
-                        ? (ml
-                            ? 'പരിശോധിച്ച കണക്ക് നൽകിയ ബജറ്റിനുള്ളിൽ പൊരുത്തപ്പെടുന്നില്ല അല്ലെങ്കിൽ നിക്ഷേപ തുക ലഭ്യമല്ല.'
-                            : 'No verified scenario fits the entered budget, or its investment requirement is unavailable.')
-                        : recommendationStatus == 'LOCATION_REQUIRED'
-                            ? (ml
-                                ? 'വിള വിവരം ലഭിക്കാൻ കൃഷിയിടത്തിന്റെ സ്ഥലം സ്ഥിരീകരിക്കുക.'
-                                : 'Confirm the farm location before showing crop ideas.')
-                            : recommendationStatus == 'NO_SEASONAL_CANDIDATE'
-                                ? (ml
-                                    ? 'നിലവിലെ സീസണും ലഭ്യമായ കൃഷി വിവരങ്ങളും പൊരുത്തപ്പെടുന്ന വിള കണ്ടെത്തിയില്ല.'
-                                    : 'No catalog crop matched the current season and known conditions.')
-                                : recommendationStatus ==
-                                        'INSUFFICIENT_AGRONOMIC_EVIDENCE'
-                                    ? (ml
-                                        ? 'മണ്ണ് അല്ലെങ്കിൽ കാലാവസ്ഥാ വിവരങ്ങൾ അപൂർണ്ണമാണ്; വിളയുടെ പൊരുത്തം സ്ഥിരീകരിച്ചിട്ടില്ല.'
-                                        : 'Soil or weather evidence is incomplete; crop suitability has not been confirmed.')
-                                    : (ml
-                                        ? 'ലാഭ പ്രവചനത്തിന് പ്രാദേശിക ചെലവും പരിശോധിച്ച വിലയും വിളവ് വിവരങ്ങളും ആവശ്യമാണ്.'
-                                        : 'A profit estimate requires validated local price, yield, and cost evidence.');
-
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Container(
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [Color(0xFF12251D), Color(0xFF1B4332)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          borderRadius: BorderRadius.circular(24),
-          boxShadow: [
-            BoxShadow(
-              color: const Color(0xFF12251D).withValues(alpha: 0.18),
-              blurRadius: 16,
-              offset: const Offset(0, 8),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Flexible(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.spa_rounded,
-                            size: 14, color: Color(0xFFCCF5E5)),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            ml ? 'കൃഷി വിവരങ്ങൾ' : 'FARM FORECAST',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0xFFCCF5E5),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.6,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  tooltip: ml
-                      ? '\u0d2a\u0d41\u0d24\u0d41\u0d15\u0d4d\u0d15\u0d41\u0d15'
-                      : 'Refresh crop suggestion',
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.white.withValues(alpha: 0.12),
-                  ),
-                  icon: _isHomeCropLoading
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white))
-                      : const Icon(Icons.refresh_rounded, color: Colors.white),
-                  onPressed: _isHomeCropLoading ? null : _loadHomeCropEstimate,
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Text(
-              _planted == null
-                  ? (ml ? 'വിള നിർദേശം' : 'Crop suggestion')
-                  : (ml ? 'നട്ട വിള: $_planted' : 'Planted: $_planted'),
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.2,
-              ),
-            ),
-            const SizedBox(height: 10),
-            if (plot != null)
-              Container(
-                key: const Key('dashboard-crop-options'),
-                decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(16)),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: options(),
-              ),
-            if (!hasOptions ||
-                _networkFailed ||
-                (reasonText.isNotEmpty &&
-                    recommendationStatus != "CROP_IDEAS_ONLY"))
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.14),
-                  ),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      _isHomeCropLoading
-                          ? Icons.sync_rounded
-                          : Icons.info_outline_rounded,
-                      size: 18,
-                      color: const Color(0xFFFFC107),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        hasOptions && _networkFailed && _homePlotId != null
-                            ? (ml
-                                ? 'പുതുക്കാനായില്ല. സൂക്ഷിച്ച വിവരങ്ങൾ കാണിക്കുന്നു.'
-                                : 'Using your saved plot. Refresh to check live conditions.')
-                            : statusText,
-                        style: const TextStyle(
-                          color: Color(0xFFEAF7F0),
-                          fontSize: 13.5,
-                          height: 1.38,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: BorderSide(
-                          color: Colors.white.withValues(alpha: 0.45)),
-                      minimumSize: const Size(0, 42),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => AIAssistantScreen(
-                          plantedCrop: _planted,
-                        ),
-                      ),
-                    ),
-                    icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-                    label: Text(
-                      ml ? 'AI ഉപദേശം' : 'Ask AI',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: BorderSide(
-                          color: Colors.white.withValues(alpha: 0.45)),
-                      minimumSize: const Size(0, 42),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    onPressed: () => setState(() => _market = true),
-                    icon: const Icon(Icons.currency_rupee_rounded, size: 17),
-                    label: Text(
-                      ml ? 'വിലകൾ' : 'Prices',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (_homePrefsKey != null) ...[
-              const SizedBox(height: 10),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFFC107),
-                  foregroundColor: const Color(0xFF12251D),
-                  minimumSize: const Size(double.infinity, 46),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  elevation: 0,
-                ),
-                onPressed: _choosePlanting,
-                icon: const Icon(Icons.grass_rounded, size: 20),
-                label: Text(
-                  _homeIsSowed
-                      ? (ml ? 'നട്ട വിള തിരുത്തുക' : 'Correct planted crop')
-                      : (ml ? 'ഇതിനകം നട്ടു' : 'I already planted'),
-                  style: const TextStyle(fontWeight: FontWeight.w800),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-      const SizedBox(height: 10),
-      Container(
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFDCE9DF)),
-        ),
-        child: Material(
-          type: MaterialType.transparency,
-          borderRadius: BorderRadius.circular(18),
-          clipBehavior: Clip.antiAlias,
-          child: ExpansionTile(
-              key: const PageStorageKey<String>('compare-farm-figures'),
-              shape: const Border(),
-              collapsedShape: const Border(),
-              leading: Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE8F5E9),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(Icons.calculate_outlined,
-                    color: Color(0xFF1B5E20), size: 20),
-              ),
-              title: Text(
-                ml ? 'സ്വന്തം കണക്ക്' : 'Compare your own figures',
-                style: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF12251D),
-                ),
-              ),
-              children: [
-                ManualIncomePlan(
-                    key: ValueKey(_store?.owner),
-                    ml: ml,
-                    store: _store,
-                    initialCrop: _manualCrop,
-                    onRead: _read)
-              ]),
-        ),
-      )
-    ]);
+    return _decisionCard(mal, options);
   }
 
   Future<void> _openTool(FarmTool tool) async {

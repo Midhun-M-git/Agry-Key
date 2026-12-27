@@ -1,4 +1,5 @@
 import '../utils/crop_mix.dart';
+import '../utils/plot_outlook.dart';
 import '../utils/district_returns.dart';
 import 'district_returns_card.dart';
 import '../utils/seasonal_fit.dart';
@@ -321,8 +322,8 @@ class CropOptionsState extends State<CropOptions> {
               ? 'സൂക്ഷിച്ച കൃഷിയിട വിവരങ്ങൾ അനുസരിച്ച്. '
               : 'Using saved field information. ');
       final nextStep = ml
-          ? 'നടുന്നതിന് മുമ്പ് വാങ്ങുന്നവരോട് കിലോയ്ക്ക് എത്ര രൂപ കിട്ടുമെന്ന് ചോദിക്കൂ. വിളവിന്റെ വിലയിൽ നിന്ന് കൂലി, വളം, വെള്ളം, വണ്ടിക്കൂലി എന്നിവ കുറച്ച് നോക്കൂ.'
-          : 'Before planting, ask a buyer for the price per kg. Subtract labour, fertiliser, water and transport costs from the harvest value.';
+          ? 'നടുന്നതിന് മുമ്പ് വാങ്ങുന്നവരോട് ഏത് ഇനത്തിനാണ് ആവശ്യക്കാരുള്ളതെന്ന് ചോദിക്കൂ.'
+          : 'Before planting, ask local buyers which variety they want.';
       _firstChoice =
           "$saved$title. $caution $reason $comparison $nextStep".trim();
       _items.removeAt(index);
@@ -495,7 +496,15 @@ class CropOptionsState extends State<CropOptions> {
                     ? 'നടും മുമ്പ് മണ്ണ് പരിശോധിക്കൂ.'
                     : 'Test soil before planting.')
                 : '';
-    final spoken = '$title. $hint. $check';
+    final outlook = picked
+        ? priceOutlook(status, eligible.first, DateTime.now(), ml)
+        : null;
+    final spoken = [
+      title,
+      hint,
+      if (check.isNotEmpty) check,
+      if (outlook != null) outlook
+    ].join('. ');
     summaryForHome = spoken.trim();
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(title,
@@ -503,6 +512,7 @@ class CropOptionsState extends State<CropOptions> {
           style: Theme.of(context).textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.bold, color: const Color(0xff165b31))),
       Text(hint),
+      if (outlook != null) Text(outlook),
       if (check.isNotEmpty) Text(check),
       const SizedBox(height: 8),
       FilledButton.icon(
@@ -514,6 +524,7 @@ class CropOptionsState extends State<CropOptions> {
           label: Text(ml ? 'കേൾക്കാം' : 'Listen')),
       if (picked && widget.onMarket != null) marketLink(name),
       ExpansionTile(
+          key: PageStorageKey('why-${status["plot_id"]}-$name'),
           tilePadding: EdgeInsets.zero,
           title: Text(ml ? 'കാരണവും മറ്റു വിളകളും' : 'Why and other crops'),
           children: [expandedAdvice])

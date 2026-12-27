@@ -28,6 +28,9 @@ class _FakeWorkflowDecisionService extends DecisionService {
   String? storedCurrentCrop;
   int cropStatusUpdateCalls = 0;
   bool missingClay = false;
+  bool twoPlots = false;
+  int? requestedPlot;
+  double? requestedLatitude;
   int adviceCalls = 0;
 
   _FakeWorkflowDecisionService({
@@ -43,6 +46,7 @@ class _FakeWorkflowDecisionService extends DecisionService {
       latitude: 10.5276,
       longitude: 76.2144,
       plots: [
+        if(twoPlots) Plot(id:9,plotName:'South plot',acreage:1,latitude:10.55,longitude:76.25,farmerConfirmed:true,cropSowed:true,currentCrop:'Banana'),
         Plot(
           id: 11,
           plotName: 'Home Plot',
@@ -117,6 +121,8 @@ class _FakeWorkflowDecisionService extends DecisionService {
     Map<String, List<FarmerCostItemInput>>? farmerCostsByCrop,
   }) async {
     adviceCalls++;
+    requestedPlot=plotId;
+    requestedLatitude=latitude;
     if (pausedAdvice != null) {
       expect(backgroundRefresh, isTrue);
       await pausedAdvice!.future;
@@ -313,6 +319,25 @@ void main() {
     });
   });
 
+  testWidgets('switching plots changes advice and coordinates without entering costs', (tester) async {
+    await _withExpectedMockFallbackLogsSuppressed(() async {
+      final service=_FakeWorkflowDecisionService(storedCropSowed:false)..twoPlots=true;
+      await tester.pumpWidget(_wrapApp(const DashboardScreen(),service));
+      await tester.pumpAndSettle();
+      expect(service.requestedPlot,11);
+      expect(find.byKey(const Key('compact-choice')),findsOneWidget);
+      await tester.tap(find.byKey(const Key('home-plot-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('South plot').last);
+      await tester.pumpAndSettle();
+      expect(service.requestedPlot,9);
+      expect(service.requestedLatitude,10.55);
+      expect(find.text('Growing Banana'),findsOneWidget);
+      expect(find.textContaining('Sort bunches'),findsOneWidget);
+      expect(find.byType(ManualIncomePlan),findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
   testWidgets('Slow advice cannot block or undo a planting update', (tester) async {
     await _withExpectedMockFallbackLogsSuppressed(() async {
       final service = _FakeWorkflowDecisionService()..pausedAdvice = Completer<void>();
@@ -386,6 +411,11 @@ void main() {
 
       expect(service.storedCropSowed, isTrue);
       expect(service.storedCurrentCrop, 'Paddy');
+      expect(find.text('Growing Paddy'),findsOneWidget);
+      expect(find.textContaining('grain moisture'), findsOneWidget);
+      expect(find.byType(ManualIncomePlan),findsNothing);
+      await tester.tap(find.text('Plan the next crop'));
+      await tester.pumpAndSettle();
       expect(find.text('Crops to consider this season'), findsNothing);
       final more = find.text('Why and other crops');
       await tester.ensureVisible(more);
