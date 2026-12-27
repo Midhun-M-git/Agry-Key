@@ -44,6 +44,8 @@ import '../services/tts_service.dart';
 import '../services/voice_navigation_service.dart';
 import '../services/token_service.dart';
 import '../utils/plot_outlook.dart';
+import '../utils/plot_dialogue.dart';
+import '../services/market_service.dart' show MarketService;
 import '../widgets/weather_alert_banner.dart';
 import '../widgets/weather_video_banner.dart';
 
@@ -335,6 +337,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     if (rain != null) Text(rain),
                     Text(price),
                     FilledButton.icon(
+                        icon: const Icon(Icons.mic),
+                        label: Text(
+                            ml ? 'കേൾക്കാം, സംസാരിക്കാം' : 'Listen and talk'),
+                        onPressed: () => _toggleVoice(discuss: true)),
+                    TextButton.icon(
                         icon: const Icon(Icons.volume_up),
                         label: Text(ml ? 'കേൾക്കാം' : 'Listen'),
                         onPressed: () => _read([
@@ -1109,15 +1116,55 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     ].join('. '));
   }
 
-  Future<void> _toggleVoice() async {
+  Future<void> _toggleVoice({bool discuss = false}) async {
     if (_reading != null) await _read('');
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final market = _market;
+    final plotId = _homePlotId;
+    final ml = context.l10n.isMalayalam;
+    final dialogue = market || plotId == null
+        ? null
+        : PlotDialogue(
+            () {
+              final options = _optionsKey.currentState;
+              final now = DateTime.now();
+              final same = mounted && plotId == _homePlotId;
+              final crop = _planted ?? options?.suggestedCrop;
+              return (
+                planted: same ? _planted : null,
+                suggested: same ? options?.suggestedCrop : null,
+                summary: same ? options?.summaryForHome ?? '' : '',
+                reason: same ? options?.suggestedReason : null,
+                rain: !same || _weatherCached
+                    ? null
+                    : rainOutlook(_weatherData?.upcoming(now) ?? [], now, ml,
+                        planted: _planted != null),
+                price: !same || crop == null
+                    ? null
+                    : priceOutlook(_homeDataStatus, crop, now, ml),
+              );
+            },
+            ml,
+            quote: (crop) async {
+              if (!mounted || plotId != _homePlotId) return null;
+              final location = _place;
+              if (location.state.isEmpty || location.district.isEmpty) {
+                return null;
+              }
+              final commodity = marketCropQuery(crop);
+              final quotes = await const MarketService().fetchMandiPrices(
+                  location.district, commodity,
+                  state: location.state);
+              return verifiedQuote(quotes, commodity, ml);
+            });
     final planting = await Navigator.push<String>(
         context,
         MaterialPageRoute(
             builder: (_) => AIAssistantScreen(
                   voiceFirst: true,
+                  plotDialogue: dialogue,
+                  startReview: discuss,
+                  voiceLocation: _place,
                   onTool: _openTool,
                   onHarvest: _homePlotId == null
                       ? null
@@ -1961,6 +2008,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               key: _optionsKey,
               compact: true,
               onListen: _read,
+              onDiscuss: () => _toggleVoice(discuss: true),
               onMarket: (name) => Navigator.push(
                   context,
                   MaterialPageRoute(

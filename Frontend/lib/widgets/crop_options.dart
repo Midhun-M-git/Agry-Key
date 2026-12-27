@@ -46,6 +46,7 @@ String? historicalCostNote(Map status, String id, String name, bool ml) {
 class CropOptions extends StatefulWidget {
   final bool compact;
   final ValueChanged<String>? onListen;
+  final VoidCallback? onDiscuss;
   final Map status;
   final String? current;
   final bool ml;
@@ -58,6 +59,7 @@ class CropOptions extends StatefulWidget {
       this.ml = false,
       this.compact = false,
       this.onListen,
+      this.onDiscuss,
       this.onMarket,
       this.onAsk});
 
@@ -71,6 +73,8 @@ class CropOptionsState extends State<CropOptions> {
   String? _selectedId;
   String? _firstChoice;
   String summaryForHome = '';
+  String? suggestedCrop;
+  String? suggestedReason;
   String _financialAdvice = '';
   String get firstChoice => _firstChoice ?? _financialAdvice;
   String get seasonalSummary {
@@ -506,6 +510,9 @@ class CropOptionsState extends State<CropOptions> {
       if (outlook != null) outlook
     ].join('. ');
     summaryForHome = spoken.trim();
+    suggestedCrop = picked ? name : null;
+    suggestedReason =
+        !picked ? null : (_items.first.brief?.why ?? _items.first.check);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(title,
           key: const Key('compact-choice'),
@@ -515,13 +522,20 @@ class CropOptionsState extends State<CropOptions> {
       if (outlook != null) Text(outlook),
       if (check.isNotEmpty) Text(check),
       const SizedBox(height: 8),
-      FilledButton.icon(
-          style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-          onPressed: () => widget.onListen != null
-              ? widget.onListen!(spoken)
-              : TTSService.speak(spoken, language: ml ? 'ml' : 'en'),
-          icon: const Icon(Icons.volume_up),
-          label: Text(ml ? 'കേൾക്കാം' : 'Listen')),
+      if (widget.onDiscuss != null)
+        FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+            onPressed: widget.onDiscuss,
+            icon: const Icon(Icons.mic),
+            label: Text(ml ? 'കേൾക്കാം, സംസാരിക്കാം' : 'Listen and talk'))
+      else
+        FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+            onPressed: () => widget.onListen != null
+                ? widget.onListen!(spoken)
+                : TTSService.speak(spoken, language: ml ? 'ml' : 'en'),
+            icon: const Icon(Icons.volume_up),
+            label: Text(ml ? 'കേൾക്കാം' : 'Listen')),
       if (picked && widget.onMarket != null) marketLink(name),
       ExpansionTile(
           key: PageStorageKey('why-${status["plot_id"]}-$name'),

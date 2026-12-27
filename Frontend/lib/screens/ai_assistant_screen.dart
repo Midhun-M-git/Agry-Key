@@ -9,6 +9,7 @@ import '../services/cloud_speech.dart';
 import '../utils/crop_guide.dart';
 import '../utils/plot_budget.dart';
 import '../utils/reply_style.dart';
+import '../utils/plot_dialogue.dart';
 import '../services/voice_navigation_service.dart';
 import '../utils/farm_intent.dart';
 import '../utils/crop_brief.dart';
@@ -51,6 +52,9 @@ bool usableChatReply(Object? value, String question) {
 }
 
 class AIAssistantScreen extends ConsumerStatefulWidget {
+  final PlotDialogue? plotDialogue;
+  final LocationState? voiceLocation;
+  final bool startReview;
   final bool voiceFirst;
   final VoidCallback? onHarvest;
   final Future<void> Function(FarmTool)? onTool;
@@ -68,6 +72,9 @@ class AIAssistantScreen extends ConsumerStatefulWidget {
       {super.key,
       this.client,
       this.voiceFirst = false,
+      this.plotDialogue,
+      this.voiceLocation,
+      this.startReview = false,
       this.onTool,
       this.onHarvest,
       this.checkSoil,
@@ -149,7 +156,17 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       _handsFree = true;
       _speak = !TTSService.isMuted;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _handsFree && _generation == 0) startListening();
+        if (!mounted || !_handsFree || _generation != 0) return;
+        final intro = widget.startReview && _speak
+            ? widget.plotDialogue?.answer('my farm')
+            : null;
+        if (intro == null) {
+          startListening();
+        } else {
+          setState(() => _messages
+              .add({'isUser': false, 'text': intro, 'localOnly': true}));
+          _readAndListen(intro, 0);
+        }
       });
     }
     if (widget.initialQuestion != null && widget.initialAnswer != null) {
@@ -165,6 +182,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   bool _speak = false;
   bool _handsFree = false;
   bool _interruptible = false;
+  String _playing = '';
   ReplyStyle _style = ReplyStyle.auto;
   bool _lastEstimate = false;
   bool _talking = false;
@@ -179,7 +197,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     }
   }
 
-  void _endVoice() {
+  void _endVoice({bool keepQuestion = false}) {
+    _generation++;
+    _isLoading = false;
+    _playing = '';
+    if (!keepQuestion) widget.plotDialogue?.clear();
     _comparing = false;
     _budget.clear();
     _offers.clear();
@@ -237,6 +259,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       _handsFree = false;
     });
     if (_speak && !_talking) {
+      if (widget.plotDialogue?.awaitingAnswer == true) {
+        setState(() => _notice = null);
+        TTSService.speak(L10n.get(
+            'You can tap the green tick for yes or the cross for no.',
+            'വേണമെങ്കിൽ പച്ച ടിക്ക് തൊടൂ. വേണ്ടെങ്കിൽ കുരിശ് തൊടൂ.'));
+        return;
+      }
       TTSService.speak(L10n.get(
           _voiceView
               ? 'I missed that. Tap the mic to try again or open the grid and hold a picture to hear its name.'
@@ -301,7 +330,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             _talking ||
             !isListening ||
             ModalRoute.of(context)?.isCurrent != true ||
-            partial.split(RegExp(r'\s+')).length < 3 ||
+            (partial.split(RegExp(r'\s+')).length < 3 &&
+                widget.plotDialogue?.shortFollowUp(partial) != true) ||
             FarmTool.requested(CropGuide.clean(partial)) != null) {
           return false;
         }
@@ -384,6 +414,15 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                 !turn.active ||
                 session != _micSession ||
                 generation != _generation) {
+              return;
+            }
+            if (duringReply &&
+                _talking &&
+                replyEcho(_playing, result.recognizedWords)) {
+              if (result.finalResult) {
+                turn.close();
+                setState(() => isListening = false);
+              }
               return;
             }
             if (_talking && result.recognizedWords.trim().isNotEmpty) {
@@ -538,7 +577,12 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     if (question.isEmpty || _isLoading || isListening) return;
     final q = CropGuide.clean(question);
     questionController.clear();
-    final tool = FarmTool.requested(q);
+    final localTurn = !_comparing && !_budget.active && _voiceView
+        ? widget.plotDialogue?.answer(question)
+        : null;
+    final tool = localTurn == null && !PlotBudget.requested(question)
+        ? FarmTool.requested(q)
+        : null;
     if (tool != null && !SoilVoice.requested(q) && !CropGuide.opens(q)) {
       if (tool == FarmTool.harvest && widget.onHarvest == null) {
         _notice = L10n.get('Choose your field before recording the harvest.',
@@ -615,7 +659,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         _endVoice();
         return;
       }
-      if (command != null &&
+      if (localTurn == null &&
+          command != null &&
           const {
             VoiceCommand.openMarket,
             VoiceCommand.openWeather,
@@ -676,7 +721,12 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         _offers.clear();
       }
       final comparison = _budget.reply(question) ?? _compareOffers(question);
-      if (comparison != null) {
+      if (localTurn != null) {
+        localOnly = true;
+        _messages.last['localOnly'] = true;
+        guided = await widget.plotDialogue!.resolve(localTurn);
+        if (!mounted || generation != _generation) return;
+      } else if (comparison != null) {
         localOnly = true;
         _messages.last['localOnly'] = true;
         guided = comparison;
@@ -689,7 +739,6 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           widget.fieldStatus!(),
           L10n.get('For two buyers, say “compare offers”.',
               'രണ്ട് വാങ്ങുന്നവരുണ്ടെങ്കിൽ “വില താരതമ്യം ചെയ്യാം” എന്ന് പറയൂ.'),
-          _budget.start(),
         ].join(' ');
       } else if (widget.checkSoil != null && SoilVoice.requested(q)) {
         guided = await widget.checkSoil!();
@@ -748,7 +797,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       if (direct != null) {
         answer = direct;
       } else {
-        final place = AppState.advisoryLocation;
+        final place = widget.voiceLocation ?? AppState.advisoryLocation;
         final hasFix = place.latitude != 0 && place.longitude != 0;
         final response = await _client
             .post(Uri.parse('${ApiConfig.baseUrl}/api/v1/advisory/chat'),
@@ -760,8 +809,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                     'farm_conversation': true,
                   if (_voiceView) 'voice_mode': true,
                   'language': AppState.language,
-                  'district': AppState.activeFarm.district,
-                  'state': AppState.activeFarm.state,
+                  'district': place.district,
+                  'state': place.state,
                   if (hasFix) 'latitude': place.latitude,
                   if (hasFix) 'longitude': place.longitude,
                   if (widget.plantedCrop != null &&
@@ -823,7 +872,6 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       setState(() => _handsFree = false);
     }
     if (failed && _voiceView) {
-      setState(() => _handsFree = false);
       if (_speak) await _readAndListen(answer, generation);
       return;
     }
@@ -849,6 +897,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
+    _playing = spoken;
     if (_interruptible && _handsFree) {
       await startListening(duringReply: true);
       if (!mounted ||
@@ -867,6 +916,12 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     }
     if (!mounted || generation != _generation) return;
     setState(() => _talking = false);
+    if (isListening && questionController.text.isEmpty) {
+      _turn?.close();
+      _micSession++;
+      setState(() => isListening = false);
+      await speech.cancel();
+    }
     if (mounted &&
         generation == _generation &&
         _handsFree &&
@@ -876,6 +931,35 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
       await startListening();
     }
+  }
+
+  Future<void> _answerTap(bool yes) async {
+    if (_isLoading ||
+        _cloudBusy ||
+        widget.plotDialogue?.awaitingAnswer != true) {
+      return;
+    }
+    final generation = ++_generation;
+    _micSession++;
+    _turn?.close();
+    final cancel = isListening;
+    setState(() {
+      isListening = false;
+      _talking = false;
+      _notice = null;
+      _silences = 0;
+      _speak = !TTSService.isMuted;
+      questionController.clear();
+    });
+    await TTSService.stop();
+    if (cancel) await speech.cancel();
+    if (!mounted ||
+        generation != _generation ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    await _sendQuestion(
+        yes ? L10n.get('yes', 'വേണം') : L10n.get('no', 'വേണ്ട'));
   }
 
   Future<void> _resumeVoice({String? replay}) async {
@@ -919,8 +1003,12 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           ),
         ),
       );
-      if (!mounted || !_budget.active || value == null || value.trim().isEmpty)
+      if (!mounted ||
+          !_budget.active ||
+          value == null ||
+          value.trim().isEmpty) {
         return;
+      }
       input = value.trim();
     }
     setState(() {
@@ -1081,6 +1169,51 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       return ValueListenableBuilder<TextEditingValue>(
           valueListenable: questionController,
           builder: (_, draft, child) => FarmVoice(
+              answer: widget.plotDialogue?.awaitingAnswer == true &&
+                      !_cloudBusy &&
+                      !_isLoading
+                  ? _answerTap
+                  : null,
+              interruptible: _interruptible,
+              live: () async {
+                if (_interruptible) {
+                  setState(() => _interruptible = false);
+                  if (_talking && isListening) {
+                    _turn?.close();
+                    _micSession++;
+                    setState(() => isListening = false);
+                    await speech.cancel();
+                  }
+                  return;
+                }
+                questionController.clear();
+                _endVoice(keepQuestion: true);
+                final enable = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                            title: Text(L10n.get('Interrupt by voice?',
+                                'ഇടയ്ക്ക് സംസാരിക്കണോ?')),
+                            content: Text(L10n.get(
+                                'The microphone will listen during replies. Use headphones to avoid echo. You can always tap to interrupt.',
+                                'മറുപടി പറയുമ്പോഴും മൈക്ക് കേൾക്കും. പ്രതിധ്വനി ഒഴിവാക്കാൻ ഹെഡ്ഫോൺ ഉപയോഗിക്കൂ. തൊട്ടും ഇടയ്ക്ക് പറയാം.')),
+                            actions: [
+                              TextButton(
+                                  onPressed: () => Navigator.pop(ctx, false),
+                                  child: Text(L10n.get('Cancel', 'വേണ്ട'))),
+                              FilledButton(
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: Text(L10n.get('Enable', 'തുടങ്ങാം'))),
+                            ]));
+                if (!mounted ||
+                    !context.mounted ||
+                    ModalRoute.of(context)?.isCurrent != true ||
+                    WidgetsBinding.instance.lifecycleState !=
+                        AppLifecycleState.resumed) {
+                  return;
+                }
+                setState(() => _interruptible = enable == true);
+                if (enable == true) await _resumeVoice();
+              },
               ml: AppState.language == 'Malayalam' || AppState.language == 'ml',
               place: farmDistrict,
               phase: phase,
@@ -1097,7 +1230,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                           ? L10n.get('What’s on your mind today?',
                               'ഇന്ന് എന്താണ് പറയാനുള്ളത്?')
                           : last),
-              budget: phase == VoicePhase.paused && !_cloudBusy && !_isLoading
+              budget: phase == VoicePhase.paused &&
+                      !_cloudBusy &&
+                      !_isLoading &&
+                      (_budget.active || widget.plotDialogue == null)
                   ? _budgetTap
                   : null,
               entering: _budget.active,
@@ -1144,6 +1280,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   : null,
               toggle: () {
                 if (_cloudBusy) return;
+                if (_talking) {
+                  _resumeVoice();
+                  return;
+                }
                 if (_isLoading) {
                   _generation++;
                   _messages.last['failed'] = true;

@@ -1,6 +1,8 @@
 import 'package:agrikey/screens/all_services_screen.dart';
 import 'package:agrikey/utils/farm_tool.dart';
+import 'package:agrikey/utils/plot_dialogue.dart';
 import 'dart:convert';
+import 'dart:async';
 import 'package:agrikey/screens/ai_assistant_screen.dart';
 import 'package:agrikey/services/tts_service.dart';
 import 'package:agrikey/utils/crop_guide.dart';
@@ -53,6 +55,7 @@ void main() {
     const tts = MethodChannel('flutter_tts');
     final messenger = tester.binding.defaultBinaryMessenger;
     final spoken = <String>[];
+    Completer<void>? holding;
     final calls = <Map>[];
     var listens = 0;
     var allowed = false;
@@ -66,7 +69,10 @@ void main() {
     });
     messenger.setMockMethodCallHandler(tts, (call) async {
       if (call.method == 'isLanguageAvailable') return true;
-      if (call.method == 'speak') spoken.add(call.arguments.toString());
+      if (call.method == 'speak') {
+        spoken.add(call.arguments.toString());
+        if (holding != null) await holding.future;
+      }
       return 1;
     });
     addTearDown(() {
@@ -102,7 +108,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.settings), findsOneWidget);
     allowed = true;
-    await tester.tap(find.byType(IconButton).at(3));
+    tester.widget<FarmVoice>(find.byType(FarmVoice)).toggle();
     await tester.pumpAndSettle();
     expect(listens, 1);
     Future<void> say(String words, {int type = 2}) async {
@@ -189,12 +195,76 @@ void main() {
     expect(spoken.last, contains('വില താരതമ്യം ചെയ്യാം'));
     await say(ml);
     expect(spoken.last, contains('വില താരതമ്യം ചെയ്യാം'));
+    await say('calculate profit');
     await say('12000');
     await say('500');
     await say('22');
     expect(spoken.last, contains('1000 രൂപ നഷ്ടം'));
     expect(spoken.last, contains('24 രൂപ'));
     expect(calls.length, 4);
+    await tester.pumpWidget(const SizedBox());
+    String? price;
+    final dialogue = PlotDialogue(
+        () => (
+              planted: 'Paddy',
+              suggested: null,
+              summary: '',
+              rain: 'Rain tomorrow',
+              price: price,
+              reason: null
+            ),
+        true);
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            home: AIAssistantScreen(
+      client: client,
+      voiceFirst: true,
+      plotDialogue: dialogue,
+      startReview: true,
+    ))));
+    await tester.pumpAndSettle();
+    expect(spoken.last, contains('മില്ലിൽ'));
+    final firstListen = listens;
+    await say('അതെ');
+    expect(spoken.last, contains('ഉറപ്പില്ല'));
+    expect(listens, greaterThan(firstListen));
+    await say(question);
+    expect(spoken.last, contains('മില്ലിൽ'));
+    price = 'verified price range';
+    await say('വേണം', type: 0);
+    await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec()
+            .encodeMethodCall(const MethodCall('notifyStatus', 'notListening')),
+        (_) {});
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(spoken.last, contains('verified price range'));
+    await say('മഴ പെയ്യുമോ');
+    expect(spoken.last, contains('Rain tomorrow'));
+    await say(question);
+    await tester.tap(find.byKey(const Key('voice-yes')));
+    await tester.pumpAndSettle();
+    expect(spoken.last, contains('verified price range'));
+    holding = Completer<void>();
+    await say(question);
+    final speaking = tester.widget<FarmVoice>(find.byType(FarmVoice));
+    expect(speaking.phase, VoicePhase.speaking);
+    speaking.toggle();
+    await tester.pump();
+    final afterInterrupt = listens;
+    holding.complete();
+    holding = null;
+    await tester.pump();
+    expect(listens, afterInterrupt);
+    expect(tester.widget<FarmVoice>(find.byType(FarmVoice)).phase,
+        VoicePhase.listening);
+    await say('അതെ');
+    expect(spoken.last, contains('verified price range'));
+    expect(calls.length, 4);
+    await say('stop');
+    expect(tester.widget<FarmVoice>(find.byType(FarmVoice)).phase,
+        VoicePhase.paused);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 46));
   });

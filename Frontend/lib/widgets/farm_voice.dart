@@ -51,6 +51,8 @@ class FarmVoice extends StatelessWidget {
   final String caption, place;
   final VoidCallback toggle, close, chat;
   final VoidCallback? replay, settings, retry, tools, online, live;
+  final bool interruptible;
+  final ValueChanged<bool>? answer;
   final VoidCallback? budget;
   final bool entering;
   const FarmVoice(
@@ -67,6 +69,8 @@ class FarmVoice extends StatelessWidget {
       this.entering = false,
       this.online,
       this.live,
+      this.interruptible = false,
+      this.answer,
       this.settings,
       this.retry,
       this.replay});
@@ -77,7 +81,9 @@ class FarmVoice extends StatelessWidget {
     String t(String en, String mal) => ml ? mal : en;
     final label = switch (phase) {
       VoicePhase.listening => t('I’m listening', 'ഞാൻ കേൾക്കുന്നുണ്ട്'),
-      VoicePhase.speaking => t('Tap to interrupt', 'ഇടയ്ക്ക് പറയാൻ തൊടൂ'),
+      VoicePhase.speaking => interruptible
+          ? t('Speak or tap to interrupt', 'ഇടയ്ക്ക് പറയാം, അല്ലെങ്കിൽ തൊടാം')
+          : t('Tap to interrupt', 'ഇടയ്ക്ക് പറയാൻ തൊടൂ'),
       VoicePhase.thinking => t('One moment…', 'ഒരു നിമിഷം…'),
       VoicePhase.paused => t('Tap to talk', 'സംസാരിക്കാൻ തൊടൂ'),
       VoicePhase.connecting => t('Getting ready…', 'തയ്യാറാകുന്നു…'),
@@ -109,12 +115,14 @@ class FarmVoice extends StatelessWidget {
                                 icon: const Icon(
                                     Icons.chat_bubble_outline_rounded)),
                             if (live != null)
-                              TextButton.icon(
-                                  style: TextButton.styleFrom(
-                                      foregroundColor: Colors.white),
+                              IconButton(
+                                  tooltip: t('Interrupt by voice • headphones',
+                                      'ഇടയ്ക്ക് പറയാം • ഹെഡ്ഫോൺ'),
+                                  isSelected: interruptible,
                                   onPressed: live,
-                                  icon: const Icon(Icons.graphic_eq),
-                                  label: Text(t('Live', 'ലൈവ്'))),
+                                  selectedIcon: const Icon(Icons.headphones,
+                                      color: Color(0xffe9ff93)),
+                                  icon: const Icon(Icons.headphones_outlined)),
                             Expanded(
                                 child: Text(
                                     place.isEmpty
@@ -229,13 +237,50 @@ class FarmVoice extends StatelessWidget {
                                                     color: Colors.white,
                                                     fontSize: 21,
                                                     height: 1.5)),
-                                            if (budget != null)
+                                            if (answer != null)
+                                              Wrap(
+                                                  alignment:
+                                                      WrapAlignment.center,
+                                                  spacing: 12,
+                                                  children: [
+                                                    FilledButton.tonalIcon(
+                                                        key: const Key(
+                                                            'voice-yes'),
+                                                        onPressed: () =>
+                                                            answer!(true),
+                                                        icon: const Icon(
+                                                            Icons.check_circle,
+                                                            color: Color(
+                                                                0xff185a32)),
+                                                        label: Text(
+                                                            t('Yes', 'വേണം'))),
+                                                    OutlinedButton.icon(
+                                                        key: const Key(
+                                                            'voice-no'),
+                                                        style:
+                                                            OutlinedButton.styleFrom(
+                                                                foregroundColor:
+                                                                    Colors
+                                                                        .white),
+                                                        onPressed: () =>
+                                                            answer!(false),
+                                                        icon: const Icon(Icons
+                                                            .cancel_outlined),
+                                                        label: Text(
+                                                            t('No', 'വേണ്ട'))),
+                                                  ]),
+                                            if (answer == null &&
+                                                budget != null)
                                               FilledButton.tonalIcon(
                                                 onPressed: budget,
-                                                icon: Icon(entering ? Icons.dialpad : Icons.calculate),
+                                                icon: Icon(entering
+                                                    ? Icons.dialpad
+                                                    : Icons.calculate),
                                                 label: Text(entering
-                                                    ? t('Enter number', 'സംഖ്യ നൽകാം')
-                                                    : t('Check profit', 'ലാഭം നോക്കാം')),
+                                                    ? t('Enter number',
+                                                        'സംഖ്യ നൽകാം')
+                                                    : t('Check profit',
+                                                        'ലാഭം നോക്കാം')),
                                               ),
                                             if (tools != null)
                                               FilledButton.tonalIcon(
