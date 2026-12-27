@@ -108,9 +108,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final choice = _optionsKey.currentState?.firstChoice ?? '';
       if (choice.isNotEmpty) {
         _announcedAdvicePlot = key;
-        _read(ml
-            ? 'നമസ്കാരം! വിളകൾ നോക്കിയിട്ടുണ്ട്. എന്താണ് അറിയേണ്ടത്? മൈക്ക് തൊട്ട് പറയൂ.'
-            : 'Hello! I’ve checked your crop options. Tap the microphone and tell me what’s on your mind.');
+        final summary = _optionsKey.currentState?.summaryForHome ?? '';
+        if (summary.isNotEmpty) _read(summary);
         return;
       }
       if (!SoilVoice.missing(_homeDataStatus) ||
@@ -1164,7 +1163,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 child: ListTile(
                   title: Text(ml ? 'വായിക്കുന്നു…' : 'Reading…'),
                   subtitle: Text(_reading!,
-                      maxLines: 4, overflow: TextOverflow.ellipsis),
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
                   trailing: IconButton(
                       icon: const Icon(Icons.close),
                       onPressed: () => _read('')),
@@ -1462,14 +1461,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                               label: Text(ml
                                   ? 'വിളവ് രേഖപ്പെടുത്തുക'
                                   : 'Record harvest'))),
+                    _buildHomeIncomeSection(languageCode),
                     if (_reference != null &&
                         _reference!.state == AppState.activeFarm.state.trim() &&
                         _reference!.cropProfiles.isNotEmpty)
                       ExpansionTile(
-                          title: Text(
-                              'Saved knowledge pack \u00b7 ${_reference!.generatedAt.split("T").first}'),
-                          subtitle: Text('${_reference!.state} crop calendar'),
+                          title: Text(ml ? 'നടീൽ കലണ്ടർ' : 'Planting calendar'),
                           children: [
+                            Text(_reference!.generatedAt.split('T').first),
                             for (final crop in _reference!.cropProfiles)
                               ListTile(
                                   title: Text(crop['name_en'].toString()),
@@ -1477,7 +1476,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                       (crop['season_window'] as List? ?? [])
                                           .join(', ')))
                           ]),
-                    _buildHomeIncomeSection(languageCode),
                     ExpansionTile(
                         key: const PageStorageKey<String>(
                             "dashboard-source-details"),
@@ -1683,8 +1681,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ? ''
         : surveyNote(plot.location.state, plot.location.district, mal);
     final question = mal
-        ? 'മഴയില്ലെങ്കിലും ഈ സ്ഥലത്ത് വിളയ്ക്ക് ആവശ്യമായ വെള്ളം നൽകാൻ കഴിയുമോ?'
-        : 'Can you irrigate this plot throughout the crop when it does not rain?';
+        ? 'മഴയില്ലെങ്കിൽ നനയ്ക്കാനാകുമോ?'
+        : 'Can you irrigate during dry spells?';
     final soil = planning['telemetry'];
     final screening =
         soil is Map ? soil['screening_soil'] ?? soil['soilgrids'] : null;
@@ -1724,66 +1722,63 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       }
     }
 
+    final needsSoilHelp = id != null && SoilVoice.missing(_homeDataStatus);
+    List<Widget> soilActions(bool ml) => [
+          Wrap(spacing: 12, runSpacing: 8, children: [
+            FilledButton.tonalIcon(
+              key: const Key('hear-soil-help'),
+              style: FilledButton.styleFrom(minimumSize: const Size(110, 60)),
+              icon: Icon(_reading == null ? Icons.volume_up : Icons.stop_circle,
+                  size: 32),
+              label: Text(_reading == null
+                  ? (ml ? 'കേൾക്കാം' : 'Listen')
+                  : (ml ? 'നിർത്തുക' : 'Stop')),
+              onPressed: () => _read(_soilMessage),
+            ),
+            FilledButton.tonalIcon(
+              key: const Key('check-soil-again'),
+              style: FilledButton.styleFrom(minimumSize: const Size(110, 60)),
+              icon: const Icon(Icons.refresh, size: 32),
+              label: Text(ml ? 'വീണ്ടും നോക്കാം' : 'Check again'),
+              onPressed: _isHomeCropLoading
+                  ? null
+                  : () async {
+                      if (_reading != null) await _read('');
+                      if (!mounted) return;
+                      final message = await _checkSoil();
+                      if (mounted &&
+                          context.mounted &&
+                          message != null &&
+                          ModalRoute.of(context)?.isCurrent == true &&
+                          !TTSService.isMuted) {
+                        await _read(message);
+                      }
+                    },
+            ),
+          ]),
+          TextButton.icon(
+            key: const Key('soil-help-details'),
+            icon: const Icon(Icons.support_agent),
+            label: Text(ml
+                ? 'സഹായിയോടൊപ്പം മണ്ണ് വിവരം നോക്കാം'
+                : 'Review soil details with a helper'),
+            onPressed: () async {
+              if (_reading != null) await _read('');
+              if (!mounted || !context.mounted) return;
+              await Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) =>
+                      SoilHealthScreen(initialPlotId: _homePlotId)));
+              if (mounted) await _loadHomeCropEstimate();
+            },
+          ),
+        ];
     Widget options() => Column(children: [
-          if (id != null && plot != null && _store != null)
-            Card(
-                color: Colors.white,
-                child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(children: [
-                            Expanded(
-                                child: Text(question,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleMedium)),
-                            IconButton(
-                                tooltip: mal ? 'കേൾക്കാം' : 'Listen',
-                                icon: const Icon(Icons.volume_up),
-                                onPressed: () =>
-                                    _read('$question $soilMessage $note'))
-                          ]),
-                          Wrap(spacing: 8, children: [
-                            for (final v in <bool?>[true, false, null])
-                              ChoiceChip(
-                                  avatar: Icon(
-                                      v == true
-                                          ? Icons.water_drop
-                                          : v == false
-                                              ? Icons.water_drop_outlined
-                                              : Icons.help_outline,
-                                      size: 18),
-                                  label: Text(v == true
-                                      ? (mal ? 'കഴിയും' : 'Yes')
-                                      : v == false
-                                          ? (mal ? 'കഴിയില്ല' : 'No')
-                                          : (mal ? 'അറിയില്ല' : 'Unsure')),
-                                  selected: v == water,
-                                  onSelected: (_) => answer(v))
-                          ]),
-                          if (water != null)
-                            Text(mal
-                                ? 'ഈ മറുപടി 30 ദിവസം ഉപയോഗിക്കും.'
-                                : 'We use this answer for 30 days.'),
-                          Text(soilMessage),
-                          if (note.isNotEmpty)
-                            ExpansionTile(
-                                tilePadding: EdgeInsets.zero,
-                                title: Text(mal
-                                    ? 'ജില്ലയിലെ മണ്ണും വെള്ളവും'
-                                    : 'District soil and irrigation'),
-                                children: [
-                                  Text(note),
-                                  const Text(
-                                      'Kerala Soil Fertility • Kerala DES 2024–25, Table 13')
-                                ]),
-                        ]))),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
             child: CropOptions(
               key: _optionsKey,
+              compact: true,
+              onListen: _read,
               onMarket: (name) => Navigator.push(
                   context,
                   MaterialPageRoute(
@@ -1817,6 +1812,66 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   )),
             ),
           ),
+          if (id != null && plot != null && _store != null)
+            Card(
+                color: Colors.white,
+                child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(children: [
+                            Expanded(
+                                child: Text(question,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleMedium)),
+                            IconButton(
+                                tooltip: mal ? 'കേൾക്കാം' : 'Listen',
+                                icon: const Icon(Icons.volume_up),
+                                onPressed: () => _read(question))
+                          ]),
+                          Wrap(spacing: 8, children: [
+                            for (final v in <bool?>[true, false, null])
+                              ChoiceChip(
+                                  avatar: Icon(
+                                      v == true
+                                          ? Icons.water_drop
+                                          : v == false
+                                              ? Icons.water_drop_outlined
+                                              : Icons.help_outline,
+                                      size: 18),
+                                  label: Text(v == true
+                                      ? (mal ? 'കഴിയും' : 'Yes')
+                                      : v == false
+                                          ? (mal ? 'കഴിയില്ല' : 'No')
+                                          : (mal ? 'അറിയില്ല' : 'Unsure')),
+                                  selected: v == water,
+                                  onSelected: (_) => answer(v))
+                          ]),
+                          if (water != null)
+                            Text(mal
+                                ? 'ഈ മറുപടി 30 ദിവസം ഉപയോഗിക്കും.'
+                                : 'We use this answer for 30 days.'),
+                          ExpansionTile(
+                              tilePadding: EdgeInsets.zero,
+                              title: Text(
+                                  mal ? 'മണ്ണിന്റെ വിവരം' : 'Soil details'),
+                              children: [
+                                Text(soilMessage),
+                                if (needsSoilHelp) ...soilActions(mal),
+                                IconButton(
+                                    icon: const Icon(Icons.volume_up),
+                                    onPressed: () =>
+                                        _read('$soilMessage $note')),
+                                if (note.isNotEmpty) ...[
+                                  Text(note),
+                                  const Text(
+                                      'Kerala Soil Fertility • Kerala DES 2024–25, Table 13')
+                                ]
+                              ]),
+                        ]))),
+          if (needsSoilHelp && _store == null) ...soilActions(mal),
           if (weights.isNotEmpty &&
               farmProfile?.district == plot?.location.district &&
               farmProfile?.state == plot?.location.state)
@@ -2040,8 +2095,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ? contextGaps
                 : evidenceKeys('missing_evidence');
     final reasonText = reasonKeys.map(evidenceLabel).join(', ');
-    final needsSoilHelp =
-        _homePlotId != null && SoilVoice.missing(_homeDataStatus);
 
     final statusText = _isHomeCropLoading
         ? (ml
@@ -2176,65 +2229,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: options(),
               ),
-            if (needsSoilHelp) ...[
-              const SizedBox(height: 12),
-              Text(
-                  SoilVoice.message(_homeDataStatus, ml,
-                      failed: _networkFailed),
-                  style: const TextStyle(color: Colors.white, fontSize: 16)),
-              const SizedBox(height: 8),
-              Wrap(spacing: 12, runSpacing: 8, children: [
-                FilledButton.tonalIcon(
-                  key: const Key('hear-soil-help'),
-                  style:
-                      FilledButton.styleFrom(minimumSize: const Size(110, 60)),
-                  icon: Icon(
-                      _reading == null ? Icons.volume_up : Icons.stop_circle,
-                      size: 32),
-                  label: Text(_reading == null
-                      ? (ml ? 'കേൾക്കാം' : 'Listen')
-                      : (ml ? 'നിർത്തുക' : 'Stop')),
-                  onPressed: () => _read(_soilMessage),
-                ),
-                FilledButton.tonalIcon(
-                  key: const Key('check-soil-again'),
-                  style:
-                      FilledButton.styleFrom(minimumSize: const Size(110, 60)),
-                  icon: const Icon(Icons.refresh, size: 32),
-                  label: Text(ml ? 'വീണ്ടും നോക്കാം' : 'Check again'),
-                  onPressed: _isHomeCropLoading
-                      ? null
-                      : () async {
-                          if (_reading != null) await _read('');
-                          if (!mounted) return;
-                          final message = await _checkSoil();
-                          if (mounted &&
-                              context.mounted &&
-                              message != null &&
-                              ModalRoute.of(context)?.isCurrent == true &&
-                              !TTSService.isMuted) {
-                            await _read(message);
-                          }
-                        },
-                ),
-              ]),
-              TextButton.icon(
-                key: const Key('soil-help-details'),
-                style: TextButton.styleFrom(foregroundColor: Colors.white),
-                icon: const Icon(Icons.support_agent),
-                label: Text(ml
-                    ? 'സഹായിയോടൊപ്പം മണ്ണ് വിവരം നോക്കാം'
-                    : 'Review soil details with a helper'),
-                onPressed: () async {
-                  if (_reading != null) await _read('');
-                  if (!mounted || !context.mounted) return;
-                  await Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) =>
-                          SoilHealthScreen(initialPlotId: _homePlotId)));
-                  if (mounted) await _loadHomeCropEstimate();
-                },
-              ),
-            ],
             if (!hasOptions ||
                 _networkFailed ||
                 (reasonText.isNotEmpty &&

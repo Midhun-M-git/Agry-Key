@@ -386,6 +386,12 @@ void main() {
 
       expect(service.storedCropSowed, isTrue);
       expect(service.storedCurrentCrop, 'Paddy');
+      expect(find.text('Crops to consider this season'), findsNothing);
+      final more = find.text('Why and other crops');
+      await tester.ensureVisible(more);
+      await tester.pumpAndSettle();
+      await tester.tap(more);
+      await tester.pumpAndSettle();
       expect(find.text('Crops to consider this season'), findsOneWidget);
       await tester.ensureVisible(find.text('Details'));
       await tester.tap(find.text('Details'));

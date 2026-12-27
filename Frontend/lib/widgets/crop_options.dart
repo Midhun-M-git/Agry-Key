@@ -43,6 +43,8 @@ String? historicalCostNote(Map status, String id, String name, bool ml) {
 }
 
 class CropOptions extends StatefulWidget {
+  final bool compact;
+  final ValueChanged<String>? onListen;
   final Map status;
   final String? current;
   final bool ml;
@@ -53,6 +55,8 @@ class CropOptions extends StatefulWidget {
       required this.status,
       this.current,
       this.ml = false,
+      this.compact = false,
+      this.onListen,
       this.onMarket,
       this.onAsk});
 
@@ -65,6 +69,7 @@ class CropOptionsState extends State<CropOptions> {
   final _cropIds = <String>[];
   String? _selectedId;
   String? _firstChoice;
+  String summaryForHome = '';
   String _financialAdvice = '';
   String get firstChoice => _firstChoice ?? _financialAdvice;
   String get seasonalSummary {
@@ -100,6 +105,7 @@ class CropOptionsState extends State<CropOptions> {
   @override
   Widget build(BuildContext context) {
     _firstChoice = null;
+    summaryForHome = '';
     _items.clear();
     _cropIds.clear();
 
@@ -326,19 +332,22 @@ class CropOptionsState extends State<CropOptions> {
       cards.insert(
           0,
           Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text(title,
-                key: const Key('first-crop-choice'),
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: const Color(0xff165b31),
-                    fontWeight: FontWeight.bold)),
-            const SizedBox(height: 6),
-            Text(caution, style: const TextStyle(fontWeight: FontWeight.bold)),
-            FilledButton.icon(
-                onPressed: () => TTSService.speak(_firstChoice ?? '',
-                    language: ml ? 'ml' : 'en'),
-                icon: const Icon(Icons.volume_up),
-                label: Text(ml ? 'കാരണം കേൾക്കാം' : 'Hear why')),
-            if (widget.onMarket != null) marketLink(item.name),
+            if (!widget.compact) ...[
+              Text(title,
+                  key: const Key('first-crop-choice'),
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: const Color(0xff165b31),
+                      fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              Text(caution,
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              FilledButton.icon(
+                  onPressed: () => TTSService.speak(_firstChoice ?? '',
+                      language: ml ? 'ml' : 'en'),
+                  icon: const Icon(Icons.volume_up),
+                  label: Text(ml ? 'കാരണം കേൾക്കാം' : 'Hear why')),
+              if (widget.onMarket != null) marketLink(item.name),
+            ],
             Text(reason),
             if (comparison.isNotEmpty)
               Padding(
@@ -363,18 +372,20 @@ class CropOptionsState extends State<CropOptions> {
             padding: const EdgeInsets.only(top: 16, bottom: 6),
             child:
                 Text(title, style: Theme.of(context).textTheme.titleMedium)));
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    final expandedAdvice =
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       if (status['checked_on'] != null)
         Text(
             '${ml ? 'സൂക്ഷിച്ച വിവരം · പരിശോധിച്ചത്' : 'Saved advice · checked on'} ${status['checked_on']} · ${status['cache_expired'] == true ? (ml ? 'പഴയത്. പുതുക്കുക.' : 'Stale. Refresh before use.') : (ml ? '24 മണിക്കൂറിനുള്ളിൽ' : 'Within 24 hours')}'),
       if (count > 0 && comparison.isNotEmpty) ...[
-        FilledButton.icon(
-            label: Text(ml ? 'കണക്ക് കേൾക്കാം' : 'Hear the comparison'),
-            icon: const Icon(Icons.volume_up),
-            onPressed: () =>
-                TTSService.speak(comparison, language: ml ? 'ml' : 'en')),
+        if (!widget.compact)
+          FilledButton.icon(
+              label: Text(ml ? 'കണക്ക് കേൾക്കാം' : 'Hear the comparison'),
+              icon: const Icon(Icons.volume_up),
+              onPressed: () =>
+                  TTSService.speak(comparison, language: ml ? 'ml' : 'en')),
         Text(comparison),
-        if (widget.onMarket != null && eligible.isNotEmpty)
+        if (!widget.compact && widget.onMarket != null && eligible.isNotEmpty)
           marketLink(_items.first.name),
       ],
       if (_firstChoice != null) ...cards,
@@ -440,6 +451,72 @@ class CropOptionsState extends State<CropOptions> {
                   Text(
                       "${ml ? _names[entry.key] ?? entry.key : entry.key} · ${exclusion(entry.value)}")
             ])
+    ]);
+    if (!widget.compact) return expandedAdvice;
+    final picked = eligible.isNotEmpty;
+    final name = picked ? _items.first.name : '';
+    final title = picked
+        ? (current?.trim().isNotEmpty == true
+            ? (ml ? 'അടുത്ത വിള • $name' : 'Next crop • $name')
+            : (ml ? 'പരിഗണിക്കാം • $name' : 'Consider $name'))
+        : (ml ? 'വിള തീരുമാനിച്ചിട്ടില്ല' : 'No crop confirmed');
+    final stale = status['cache_expired'] == true;
+    final net = picked && count > 0
+        ? (rows[eligible.first]!['expected_net_profit_inr'] as num).round()
+        : null;
+    final hint = stale
+        ? (ml ? 'പഴയ വിവരം. പുതുക്കൂ.' : 'Advice expired. Refresh first.')
+        : blocked
+            ? (ml
+                ? 'സ്ഥലവും വിസ്തീർണവും ഉറപ്പാക്കൂ.'
+                : 'Confirm your plot and area.')
+            : count > 0 && !picked
+                ? (ml
+                    ? 'ലാഭം കാണുന്നില്ല. വില വീണ്ടും നോക്കൂ.'
+                    : 'No positive return. Check buyer prices.')
+                : !picked
+                    ? (ml
+                        ? 'മണ്ണും വെള്ളവും പരിശോധിക്കൂ.'
+                        : 'Check soil and water first.')
+                    : net != null
+                        ? (ml
+                            ? 'ഏകദേശ മിച്ചം ₹$net • ഉറപ്പില്ല'
+                            : 'Estimated net ₹$net • not guaranteed')
+                        : (ml
+                            ? 'ഏകദേശം ${ordered.first.days} ദിവസം • ലാഭം ഉറപ്പില്ല'
+                            : 'About ${ordered.first.days} days • profit uncertain');
+    final check =
+        picked && common?.contains(canonicalCrop(eligible.first)) == true
+            ? (ml
+                ? 'പലരും നടുന്നു. വാങ്ങുന്നവരോട് ചോദിക്കൂ.'
+                : 'Widely planted. Check buyer demand.')
+            : picked && status['lab_ph'] == null
+                ? (ml
+                    ? 'നടും മുമ്പ് മണ്ണ് പരിശോധിക്കൂ.'
+                    : 'Test soil before planting.')
+                : '';
+    final spoken = '$title. $hint. $check';
+    summaryForHome = spoken.trim();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Text(title,
+          key: const Key('compact-choice'),
+          style: Theme.of(context).textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.bold, color: const Color(0xff165b31))),
+      Text(hint),
+      if (check.isNotEmpty) Text(check),
+      const SizedBox(height: 8),
+      FilledButton.icon(
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+          onPressed: () => widget.onListen != null
+              ? widget.onListen!(spoken)
+              : TTSService.speak(spoken, language: ml ? 'ml' : 'en'),
+          icon: const Icon(Icons.volume_up),
+          label: Text(ml ? 'കേൾക്കാം' : 'Listen')),
+      if (picked && widget.onMarket != null) marketLink(name),
+      ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text(ml ? 'കാരണവും മറ്റു വിളകളും' : 'Why and other crops'),
+          children: [expandedAdvice])
     ]);
   }
 
