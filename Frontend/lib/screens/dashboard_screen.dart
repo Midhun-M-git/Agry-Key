@@ -1669,6 +1669,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             padding: const EdgeInsets.symmetric(vertical: 12),
             child: CropOptions(
               key: _optionsKey,
+              onMarket: (name) => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => MarketScreen(
+                          initialCrop: name,
+                          plotId: _homePlotId,
+                          area: plot?.areaAcres,
+                          fuel: _homeDataStatus['fuel']))),
               status: {
                 ...planning,
                 'planting':

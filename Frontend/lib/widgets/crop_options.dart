@@ -47,11 +47,13 @@ class CropOptions extends StatefulWidget {
   final String? current;
   final bool ml;
   final ValueChanged<String>? onAsk;
+  final ValueChanged<String>? onMarket;
   const CropOptions(
       {super.key,
       required this.status,
       this.current,
       this.ml = false,
+      this.onMarket,
       this.onAsk});
 
   @override
@@ -63,9 +65,10 @@ class CropOptionsState extends State<CropOptions> {
   final _cropIds = <String>[];
   String? _selectedId;
   String? _firstChoice;
-  String get firstChoice => _firstChoice ?? '';
+  String _financialAdvice = '';
+  String get firstChoice => _firstChoice ?? _financialAdvice;
   String get seasonalSummary {
-    if (_firstChoice != null) return _firstChoice!;
+    if (firstChoice.isNotEmpty) return firstChoice;
     if (status['cache_expired'] == true) return '';
     final names = _items
         .where((item) => item.brief == null)
@@ -268,6 +271,17 @@ class CropOptionsState extends State<CropOptions> {
             common,
             ml);
     final acres = blocked ? null : palakkadArea(status);
+    _financialAdvice = count > 0 ? comparison : '';
+    Widget marketLink(String name) => OutlinedButton.icon(
+        icon: const Icon(Icons.storefront),
+        onPressed: () => widget.onMarket!(name),
+        label: Text(
+            ml ? 'വിപണി വില നോക്കാം • $name' : 'Check market prices • $name'));
+    if (count > 0 && eligible.isNotEmpty) {
+      final lead = _cropIds.indexOf(eligible.first);
+      _items.insert(0, _items.removeAt(lead));
+      _cropIds.insert(0, _cropIds.removeAt(lead));
+    }
     Widget returnsCard(String? focus) => DistrictReturnsCard(
         acres: acres!,
         ml: ml,
@@ -294,9 +308,11 @@ class CropOptionsState extends State<CropOptions> {
           : (ml
               ? 'സൂക്ഷിച്ച കൃഷിയിട വിവരങ്ങൾ അനുസരിച്ച്. '
               : 'Using saved field information. ');
+      final nextStep = ml
+          ? 'നടുന്നതിന് മുമ്പ് വാങ്ങുന്നവരോട് കിലോയ്ക്ക് എത്ര രൂപ കിട്ടുമെന്ന് ചോദിക്കൂ. വിളവിന്റെ വിലയിൽ നിന്ന് കൂലി, വളം, വെള്ളം, വണ്ടിക്കൂലി എന്നിവ കുറച്ച് നോക്കൂ.'
+          : 'Before planting, ask a buyer for the price per kg. Subtract labour, fertiliser, water and transport costs from the harvest value.';
       _firstChoice =
-          "$saved$title. $reason $caution $comparison ${item.history ?? ''}"
-              .trim();
+          "$saved$title. $caution $reason $comparison $nextStep".trim();
       _items.removeAt(index);
       _items.insert(0, CropGuideItem(item.name, null, reason, item.history));
       _cropIds.insert(0, _cropIds.removeAt(index));
@@ -310,15 +326,21 @@ class CropOptionsState extends State<CropOptions> {
                     color: const Color(0xff165b31),
                     fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
-            Text(reason),
-            const SizedBox(height: 6),
-            Text(caution),
-            Text(comparison),
+            Text(caution, style: const TextStyle(fontWeight: FontWeight.bold)),
             FilledButton.icon(
                 onPressed: () => TTSService.speak(_firstChoice ?? '',
                     language: ml ? 'ml' : 'en'),
                 icon: const Icon(Icons.volume_up),
                 label: Text(ml ? 'കാരണം കേൾക്കാം' : 'Hear why')),
+            if (widget.onMarket != null) marketLink(item.name),
+            Text(reason),
+            if (comparison.isNotEmpty)
+              Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(comparison)),
+            Text(ml ? 'ഇനി ചെയ്യേണ്ടത്' : 'Before you plant',
+                style: Theme.of(context).textTheme.titleMedium),
+            Text(nextStep),
             if (acres != null) returnsCard(best.id),
             details,
             if (cards.isNotEmpty)
@@ -340,11 +362,14 @@ class CropOptionsState extends State<CropOptions> {
         Text(
             '${ml ? 'സൂക്ഷിച്ച വിവരം · പരിശോധിച്ചത്' : 'Saved advice · checked on'} ${status['checked_on']} · ${status['cache_expired'] == true ? (ml ? 'പഴയത്. പുതുക്കുക.' : 'Stale. Refresh before use.') : (ml ? '24 മണിക്കൂറിനുള്ളിൽ' : 'Within 24 hours')}'),
       if (count > 0 && comparison.isNotEmpty) ...[
-        Text(comparison),
-        IconButton(
+        FilledButton.icon(
+            label: Text(ml ? 'കണക്ക് കേൾക്കാം' : 'Hear the comparison'),
             icon: const Icon(Icons.volume_up),
             onPressed: () =>
                 TTSService.speak(comparison, language: ml ? 'ml' : 'en')),
+        Text(comparison),
+        if (widget.onMarket != null && eligible.isNotEmpty)
+          marketLink(_items.first.name),
       ],
       if (_firstChoice != null) ...cards,
       if (_firstChoice == null && count == 0 && acres != null)

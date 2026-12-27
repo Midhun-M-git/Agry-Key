@@ -23,6 +23,8 @@ String marketCropQuery(String words) {
     'തക്കാളിയുടെ': 'Tomato',
     'തക്കാളിക്ക്': 'Tomato',
     'വാഴപ്പഴം': 'Banana',
+    'വാഴ': 'Banana',
+    'നിലക്കടല': 'Groundnut',
     'തേങ്ങ': 'Coconut',
     'തേങ്ങയുടെ': 'Coconut',
     'ഇഞ്ചി': 'Ginger',
@@ -41,12 +43,18 @@ String marketCropQuery(String words) {
 }
 
 class MarketScreen extends ConsumerStatefulWidget {
+  final String initialCrop;
   final bool embedded;
   final dynamic fuel;
   final double? area;
   final int? plotId;
   const MarketScreen(
-      {super.key, this.embedded = false, this.fuel, this.area, this.plotId});
+      {super.key,
+      this.initialCrop = '',
+      this.embedded = false,
+      this.fuel,
+      this.area,
+      this.plotId});
 
   @override
   ConsumerState<MarketScreen> createState() => MarketScreenState();
@@ -221,6 +229,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
   @override
   void initState() {
     super.initState();
+    searchController.text = widget.initialCrop;
+    activeCrop = marketCropQuery(widget.initialCrop);
     if (!widget.embedded && _district.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _district.isEmpty && _preview == null) {
@@ -317,11 +327,13 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       }
       var result = district.trim().isEmpty
           ? const <MarketPrice>[]
-          : await marketService.fetchMandiPrices(
-              district,
-              crop ?? activeCrop,
-              state: state,
-            );
+          : await marketService
+              .fetchMandiPrices(
+                district,
+                crop ?? activeCrop,
+                state: state,
+              )
+              .timeout(Duration(seconds: prices.isEmpty ? 30 : 12));
       if (!mounted || request != _request || farm != _farm) return;
       result = result.toList()..sort(_comparePrices);
       setState(() {

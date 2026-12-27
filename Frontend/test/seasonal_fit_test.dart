@@ -38,12 +38,17 @@ void main() {
           home: Scaffold(
               body: SingleChildScrollView(
                   child: CropOptions(
-                      key: key, status: data, current: planted, ml: true)))));
+                      key: key,
+                      status: data,
+                      current: planted,
+                      ml: true,
+                      onMarket: (_) {})))));
     }
 
     await show(field());
     expect(find.byKey(const Key('first-crop-choice')), findsOneWidget);
     expect(key.currentState!.firstChoice, contains('നെല്ല്'));
+    expect(find.text('വിപണി വില നോക്കാം • നെല്ല്'), findsOneWidget);
     expect(key.currentState!.firstChoice, contains('120'));
     expect(key.currentState!.firstChoice, contains('5.8'));
     expect(key.currentState!.firstChoice, contains('വെള്ളം'));

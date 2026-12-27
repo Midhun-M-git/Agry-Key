@@ -50,6 +50,7 @@ String planText(List<String> ids, Map<String, String> names,
       .skip(1)
       .where((id) => !busy || !common!.contains(canonicalCrop(id)))
       .firstOrNull;
+  final days = rows.isEmpty ? seasonalProfiles[alternate]?.days : null;
   String scenario(String id) {
     final row = rows[id]!;
     final net = (row['expected_net_profit_inr'] as num).round();
@@ -73,11 +74,20 @@ String planText(List<String> ids, Map<String, String> names,
     if (alternate != null) ...[
       t('Alternative for this field: ${names[alternate]}.',
           'പകരം പരിഗണിക്കാം, ${names[alternate]}.'),
+      if (days != null)
+        t('Harvest in about $days days.',
+            'ഏകദേശം $days ദിവസം കൊണ്ട് വിളവെടുക്കാം.'),
       if (rows.isNotEmpty) scenario(alternate),
       t('For a side crop, check ${names[alternate]} on a separate plot. Confirm its water, space and buyer first. These estimates cannot be added together.',
           'ഉപവിളയായി ${names[alternate]} മറ്റൊരു സ്ഥലത്ത് സാധ്യമാണോ നോക്കൂ. വെള്ളം, സ്ഥലം, വാങ്ങുന്നവർ എന്നിവ ഉറപ്പാക്കൂ. രണ്ട് കണക്കും കൂട്ടരുത്.')
     ] else if (busy)
       t('No less common option passed these checks.',
-          'ഈ പരിശോധനയിൽ മറ്റൊരു അപൂർവ വിള കണ്ടെത്തിയില്ല.'),
+          'ഈ പരിശോധനയിൽ മറ്റൊരു അപൂർവ വിള കണ്ടെത്തിയില്ല.')
+    else if (rows.isEmpty)
+      t('No second crop passed the field checks. Check soil and irrigation with the local farm office before choosing a side crop.',
+          'രണ്ടാമത്തെ വിള നിർദേശിക്കാൻ വിവരങ്ങൾ പോരാ. ഉപവിള തിരഞ്ഞെടുക്കും മുമ്പ് മണ്ണും ജലസേചനവും കൃഷിഭവനിൽ ചർച്ച ചെയ്യൂ.')
+    else
+      t('No other crop has a verified positive estimate.',
+          'മറ്റൊരു വിളയ്ക്ക് ലാഭം പ്രതീക്ഷിക്കാൻ മതിയായ കണക്കില്ല.'),
   ].join(' ');
 }

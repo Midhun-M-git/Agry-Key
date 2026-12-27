@@ -149,6 +149,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
   test('market voice keeps unknown queries intact', () {
+    expect(marketCropQuery('വാഴ'), 'Banana');
+    expect(marketCropQuery('നിലക്കടല'), 'Groundnut');
     expect(marketCropQuery('ഇന്ന് നെല്ലിന്റെ വില എത്ര?'), 'Paddy');
     expect(marketCropQuery('തക്കാളിക്ക് ഇന്ന് എന്ത് വില'), 'Tomato');
     expect(marketCropQuery('Ginger'), 'Ginger');
