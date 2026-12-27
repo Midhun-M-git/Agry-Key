@@ -1,7 +1,9 @@
 """Authenticated harvest submissions. Single and offline paths use the same transaction."""
 from datetime import date
+from hashlib import sha256
+from math import isclose
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -84,8 +86,58 @@ def sync_outcomes(batch: Batch, profile=Depends(get_authorized_farmer_profile), 
 def status(plot_id: int, profile=Depends(get_authorized_farmer_profile), db: Session = Depends(get_db)):
     if not any(p.id == plot_id for p in profile.plots):
         raise HTTPException(404, "Plot not found")
-    return {"crops": [{
+    return {"planting": district_model(db, profile), "crops": [{
         "id": crop.crop_id, "name": crop.crop_name,
         "model": row.state if (row := db.get(OnlineModel, harvest_scope(profile.id, plot_id, crop.crop_id)))
         else AdaptiveAgroEngine().state,
     } for crop in agricultural_data_service.list_supported_crops()], "unit": "kg/acre"}
+
+
+# Equal weight per participating farm. A replacement supersedes the previous
+# update for this month. Only a thresholded aggregate is returned to clients.
+CROPS = {"paddy", "banana", "ginger", "groundnut", "tapioca", "other"}
+
+
+class PlantingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    consent: Literal[True]
+    weights: dict[str, float] = Field(min_length=1, max_length=6)
+
+
+def district_model(db, profile):
+    month = today_ist().isoformat()[:7]
+    region = (profile.state.strip().casefold(), profile.district.strip().casefold())
+    if not all(region):
+        return {}
+    key = sha256(repr(region).encode()).hexdigest()
+    prefix = f"mix:{month}:{key}:"
+    totals = dict.fromkeys(CROPS, 0.0)
+    n = 0
+    for (state,) in db.query(OnlineModel.state).filter(OnlineModel.scope.startswith(prefix)).yield_per(256):
+        n += 1
+        for crop, weight in state.items():
+            totals[crop] += weight
+    if n < 20:
+        return {}
+    return {"month": month, "state": profile.state, "district": profile.district,
+            "concentrated": sorted(c for c in CROPS - {"other"} if totals[c] >= 0.4 * n - 1e-10)}
+
+
+@router.post("/planting-model")
+def planting_update(item: PlantingUpdate, profile=Depends(get_authorized_farmer_profile), db: Session = Depends(get_db)):
+    weights = item.weights
+    if (not weights.keys() <= CROPS or min(weights.values()) < 0
+            or not isclose(sum(weights.values()), 1.0, abs_tol=1e-6)):
+        raise HTTPException(422, "Invalid crop distribution")
+    region = (profile.state.strip().casefold(), profile.district.strip().casefold())
+    if not all(region):
+        raise HTTPException(422, "Missing district")
+    key = sha256(repr(region).encode()).hexdigest()
+    scope = f"mix:{today_ist().isoformat()[:7]}:{key}:{profile.id}"
+    db.merge(OnlineModel(scope=scope, state=weights))
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Please retry") from exc
+    return district_model(db, profile)

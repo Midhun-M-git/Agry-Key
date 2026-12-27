@@ -116,6 +116,25 @@ void main() {
     expect(find.textContaining('₹'), findsNothing);
   });
 
+  testWidgets('plot economics change the lead crop and exclude losses',
+      (tester) async {
+    Map<String, dynamic> row(String id, int net) => {
+          'crop_id': id,
+          'crop_name': id,
+          'expected_net_profit_inr': net,
+          'total_cultivation_cost_inr': 400,
+          'forecast_verified': true
+        };
+    for (final net in [900, 1200, -50]) {
+      await show(tester, {
+        'byCrop': {'banana': row('banana', 1000), 'ginger': row('ginger', net)}
+      });
+      final lead = net > 1000 ? 'ginger' : 'banana';
+      expect(find.textContaining('one harvest. $lead costs'), findsOneWidget);
+      expect(find.textContaining('For a side crop'),
+          net > 0 ? findsOneWidget : findsNothing);
+    }
+  });
   testWidgets('verified alternatives retain explanation and risk',
       (tester) async {
     await show(tester, const {

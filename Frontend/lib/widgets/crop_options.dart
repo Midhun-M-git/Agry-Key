@@ -1,3 +1,4 @@
+import '../utils/crop_mix.dart';
 import '../utils/district_returns.dart';
 import 'district_returns_card.dart';
 import '../utils/seasonal_fit.dart';
@@ -103,6 +104,7 @@ class CropOptionsState extends State<CropOptions> {
     final telemetry = raw is Map ? raw : const {};
     final cards = <Widget>[];
     final seen = <String>{};
+    final rows = <String, Map>{};
     final verified = status['byCrop'];
     final gaps = status['missing_evidence'];
     final excluded = telemetry['excluded'];
@@ -135,6 +137,8 @@ class CropOptionsState extends State<CropOptions> {
             !seen.add(canonicalCrop(id))) {
           continue;
         }
+        if (excluded is Map && excluded.containsKey(id)) continue;
+        rows[id] = row;
         cards.add(_option(ml ? _names[id] ?? name : name, id, row, [
           if (row['main_risks'] is List)
             ...(row['main_risks'] as List).whereType<String>().take(2),
@@ -237,6 +241,32 @@ class CropOptionsState extends State<CropOptions> {
         ]));
       }
     }
+    final common = commonCrops(status, today);
+    final ordered = fits.values.toList()..sort((a, b) => a.compare(b));
+    final eligible = count > 0
+        ? rows.keys
+            .where((id) => rows[id]!['expected_net_profit_inr'] > 0)
+            .toList()
+        : ordered.map((f) => f.id).toList();
+    if (count > 0) {
+      eligible.sort((a, b) => (rows[b]!['expected_net_profit_inr'] as num)
+          .compareTo(rows[a]!['expected_net_profit_inr']));
+    }
+    final comparison = eligible.isEmpty
+        ? (count == 0
+            ? ''
+            : ml
+                ? 'കണക്കാക്കിയ വിളകളിൽ ചെലവ് കഴിഞ്ഞ് മിച്ചമില്ല. നടുന്നതിന് മുമ്പ് വിലയും ചെലവും ഉറപ്പാക്കുക.'
+                : 'None of the estimated crops shows a positive net. Confirm buyer prices and costs before planting.')
+        : planText(
+            eligible,
+            {
+              for (var i = 0; i < _items.length; i++)
+                _cropIds[i]: _items[i].name
+            },
+            rows,
+            common,
+            ml);
     final acres = blocked ? null : palakkadArea(status);
     Widget returnsCard(String? focus) => DistrictReturnsCard(
         acres: acres!,
@@ -246,7 +276,7 @@ class CropOptionsState extends State<CropOptions> {
         excluded: excluded is Map ? excluded : const {},
         month: DateTime.parse(today).month);
     if (count == 0 && fits.isNotEmpty) {
-      final best = (fits.values.toList()..sort((a, b) => a.compare(b))).first;
+      final best = ordered.first;
       final index = _cropIds.indexOf(best.id);
       final item = _items[index];
       final reason = best.reason(ml, status['lab_ph'] != null);
@@ -265,7 +295,8 @@ class CropOptionsState extends State<CropOptions> {
               ? 'സൂക്ഷിച്ച കൃഷിയിട വിവരങ്ങൾ അനുസരിച്ച്. '
               : 'Using saved field information. ');
       _firstChoice =
-          "$saved$title. $reason $caution ${item.history ?? ''}".trim();
+          "$saved$title. $reason $caution $comparison ${item.history ?? ''}"
+              .trim();
       _items.removeAt(index);
       _items.insert(0, CropGuideItem(item.name, null, reason, item.history));
       _cropIds.insert(0, _cropIds.removeAt(index));
@@ -282,6 +313,7 @@ class CropOptionsState extends State<CropOptions> {
             Text(reason),
             const SizedBox(height: 6),
             Text(caution),
+            Text(comparison),
             FilledButton.icon(
                 onPressed: () => TTSService.speak(_firstChoice ?? '',
                     language: ml ? 'ml' : 'en'),
@@ -307,6 +339,13 @@ class CropOptionsState extends State<CropOptions> {
       if (status['checked_on'] != null)
         Text(
             '${ml ? 'സൂക്ഷിച്ച വിവരം · പരിശോധിച്ചത്' : 'Saved advice · checked on'} ${status['checked_on']} · ${status['cache_expired'] == true ? (ml ? 'പഴയത്. പുതുക്കുക.' : 'Stale. Refresh before use.') : (ml ? '24 മണിക്കൂറിനുള്ളിൽ' : 'Within 24 hours')}'),
+      if (count > 0 && comparison.isNotEmpty) ...[
+        Text(comparison),
+        IconButton(
+            icon: const Icon(Icons.volume_up),
+            onPressed: () =>
+                TTSService.speak(comparison, language: ml ? 'ml' : 'en')),
+      ],
       if (_firstChoice != null) ...cards,
       if (_firstChoice == null && count == 0 && acres != null)
         returnsCard(null),

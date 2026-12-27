@@ -1,3 +1,4 @@
+import '../utils/crop_mix.dart';
 import '../utils/farm_tool.dart';
 import '../widgets/farm_voice.dart';
 import '../utils/crop_planning.dart';
@@ -723,11 +724,15 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
   }
 
+  Map? _mix;
   Future<void> _cacheCatalog(int id) async {
     try {
       final catalog = await ApiService.requestJson(
           method: 'GET', endpoint: '/api/v1/learning/status/$id');
       await _store?.save('catalog_$id', catalog);
+      if (mounted && _homePlotId == id && catalog['planting'] is Map) {
+        setState(() => _mix = catalog['planting']);
+      }
     } catch (_) {}
   }
 
@@ -1656,32 +1661,97 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       }
       data['crop_outlook'] = outlook;
     }
-    Widget options() => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: CropOptions(
-            key: _optionsKey,
-            status: {
-              ...planning,
-              if (_savedAt != null) 'checked_on': _savedAt,
-              'plot_id': _homePlotId,
-              'plot_district': plot?.location.district,
-              if (recent && !_weatherCached)
-                'recent_temperature': _weatherData?.temperature
-            },
-            current: _planted,
-            ml: languageCode == 'ml',
-            onAsk: (name) => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => AIAssistantScreen(
-                    plantedCrop: _planted,
-                    initialQuestion: languageCode == 'ml'
-                        ? '$name കൃഷി ചെയ്യുന്നതിന് മുമ്പ് എന്തൊക്കെ പരിശോധിക്കണം?'
-                        : 'What should I check before choosing $name for my next crop?',
-                  ),
-                )),
+    final farmProfile = ref.watch(savedFarmProfileProvider).asData?.value;
+    final weights = localMix(farmProfile?.plots ?? const []);
+    final mal = languageCode == 'ml';
+    Widget options() => Column(children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: CropOptions(
+              key: _optionsKey,
+              status: {
+                ...planning,
+                'planting':
+                    _mix ?? _store?.read('catalog_$_homePlotId')?['planting'],
+                'plot_state': plot?.location.state,
+                if (_savedAt != null) 'checked_on': _savedAt,
+                'plot_id': _homePlotId,
+                'plot_district': plot?.location.district,
+                if (recent && !_weatherCached)
+                  'recent_temperature': _weatherData?.temperature
+              },
+              current: _planted,
+              ml: languageCode == 'ml',
+              onAsk: (name) => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AIAssistantScreen(
+                      plantedCrop: _planted,
+                      initialQuestion: languageCode == 'ml'
+                          ? '$name കൃഷി ചെയ്യുന്നതിന് മുമ്പ് എന്തൊക്കെ പരിശോധിക്കണം?'
+                          : 'What should I check before choosing $name for my next crop?',
+                    ),
+                  )),
+            ),
           ),
-        );
+          if (weights.isNotEmpty &&
+              farmProfile?.district == plot?.location.district &&
+              farmProfile?.state == plot?.location.state)
+            TextButton.icon(
+                icon: const Icon(Icons.share),
+                label: Text(mal
+                    ? 'വിളകളുടെ പങ്ക് പങ്കിടാം'
+                    : 'Share planting percentages'),
+                onPressed: () async {
+                  final message = mal
+                      ? 'ജില്ലയിലെ കണക്കിന് ഈ മാസത്തെ വിളകളുടെ ശതമാനം അക്കൗണ്ടുമായി ബന്ധപ്പെടുത്തി സെർവറിൽ സൂക്ഷിക്കും. വിസ്തീർണം അയയ്ക്കില്ല. പങ്കിടണോ?'
+                      : 'Store this month’s crop percentages linked to your account on the server for district comparisons? No acreage is sent.';
+                  final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                              content: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(message),
+                                    IconButton(
+                                        onPressed: () => _read(message),
+                                        icon: const Icon(Icons.volume_up))
+                                  ]),
+                              actions: [
+                                TextButton(
+                                    onPressed: () => Navigator.pop(ctx, false),
+                                    child: Text(mal ? 'വേണ്ട' : 'Cancel')),
+                                FilledButton(
+                                    onPressed: () => Navigator.pop(ctx, true),
+                                    child: Text(mal ? 'പങ്കിടാം' : 'Share'))
+                              ]));
+                  if (!mounted ||
+                      ok != true ||
+                      ref.read(savedFarmProfileProvider).asData?.value !=
+                          farmProfile) {
+                    return;
+                  }
+                  try {
+                    final model = await ApiService.requestJson(
+                        method: 'POST',
+                        endpoint: '/api/v1/learning/planting-model',
+                        body: {'consent': true, 'weights': weights});
+                    if (!mounted) return;
+                    setState(() => _mix = model);
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text(mal
+                            ? 'പങ്കിട്ടു'
+                            : 'Planting percentages shared')));
+                  } catch (_) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                          content: Text(mal
+                              ? 'വീണ്ടും ശ്രമിക്കുക'
+                              : 'Could not confirm sharing. Try again.')));
+                    }
+                  }
+                })
+        ]);
     final knowledgeBase = _homeKnowledgeBase;
     final crop = _activeHomeCrop;
     if (knowledgeBase != null && plot != null && crop != null) {
