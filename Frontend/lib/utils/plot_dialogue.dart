@@ -1,4 +1,5 @@
 import 'indic_digits.dart';
+import 'farm_questions.dart';
 import '../services/farm_reference.dart';
 import 'crop_guide.dart';
 import 'farm_income.dart';
@@ -115,22 +116,27 @@ class PlotDialogue {
   final SupportPrice? Function(String crop)? support;
   String? _requestedCrop;
   int _lookup = 0;
-  Future<String> resolve(String fallback) async {
+  Future<String> resolve(String fallback, {bool offline = false}) async {
     final lookup = _lookup;
     final name = _requestedCrop;
     _requestedCrop = null;
-    if (name == null || quote == null) return fallback;
-    try {
-      final value = await quote!(name).timeout(const Duration(seconds: 5));
-      final current = read();
-      if (lookup == _lookup &&
-          (current.planted ?? current.suggested) == name &&
-          value != null &&
-          value.trim().isNotEmpty) {
-        return value;
+    if (name == null || (quote == null && !offline)) return fallback;
+    if (!offline) {
+      try {
+        final value = await quote!(name).timeout(const Duration(seconds: 5));
+        final current = read();
+        if (lookup == _lookup &&
+            (current.planted ?? current.suggested) == name &&
+            value != null &&
+            value.trim().isNotEmpty) {
+          return value;
+        }
+      } catch (_) {
+        // Keep unavailable quotes distinct from model forecasts.
       }
-    } catch (_) {
-      // Keep unavailable quotes distinct from model forecasts.
+    } else {
+      fallback = t('I can’t check today’s market offline.',
+          'ഓഫ്‌ലൈനിൽ ഇന്നത്തെ വില അറിയാനാകില്ല.');
     }
     final current = read();
     if (lookup != _lookup || (current.planted ?? current.suggested) != name) {
@@ -165,6 +171,16 @@ class PlotDialogue {
   static const _yes = {
     'yes',
     'yes please',
+    'അതേ',
+    'പറഞ്ഞോളൂ',
+    'ആ പറയൂ',
+    'ശരി പറയൂ',
+    'paranjolu',
+    'haan',
+    'हाँ',
+    'ஆமாம்',
+    'అవును',
+    'ಹೌದು',
     'sure',
     'ok',
     'okay',
@@ -188,7 +204,19 @@ class PlotDialogue {
     'please do',
     'yes tell me'
   };
-  static const _no = {'no', 'no thanks', 'വേണ്ട', 'ഇല്ല', 'venda'};
+  static const _no = {
+    'no',
+    'no thanks',
+    'വേണ്ട',
+    'ഇല്ല',
+    'venda',
+    'വേണ്ടാ',
+    'ഇപ്പം വേണ്ട',
+    'नहीं',
+    'வேண்டாம்',
+    'వద్దు',
+    'ಬೇಡ'
+  };
   bool shortFollowUp(String words) {
     final q = CropGuide.clean(words);
     // Only recover complete read-only intents from partial recognition.
@@ -235,7 +263,8 @@ class PlotDialogue {
     _lookup++;
     _requestedCrop = null;
     _startComparison = false;
-    final q = CropGuide.clean(words).replaceAll(RegExp(r'[,，\s]+'), ' ').trim();
+    final q = FarmQuestions.intent(words) ??
+        CropGuide.clean(words).replaceAll(RegExp(r'[,，\s]+'), ' ').trim();
     final waiting = _offerCrop;
     final requestedId = _surveyCrop;
     _surveyCrop = null;

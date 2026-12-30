@@ -10,6 +10,7 @@ from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.processing.normalizer import compute_market_data_quality, normalize_district_name, parse_observation_date
 from app.models.economics import FuelPriceIndex, MarketPriceTrend
 from app.services.agmarknet_fetcher import agmarknet_fetcher
+from app.services.daily_mandi import district_records
 from app.services.crop_advice_availability import crop_advice_availability
 from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.intelligence.processing.validator import validate_market_record
@@ -280,18 +281,26 @@ def get_mandi_prices(
     """
     limit_value = limit if isinstance(limit, int) else None
     entries = _latest_market_entries(db, district=district, state=state, crop=crop, limit=limit_value)
-    if entries:
+    today = today_ist()
+    if district and district.strip():
+        if entries and all(row["is_live"] for row in entries) and crop:
+            return entries
+        live_items = district_records(district, state, today)
+    elif entries:
         return entries
-
-    # Apply the same checks to uncached API responses. Never substitute static quotes.
-    live_items = agmarknet_fetcher.fetch_live_mandi_prices(
-        district=district, state=state, commodity=crop, allow_archive_fallback=False,
-    )
+    else:
+        live_items = agmarknet_fetcher.fetch_live_mandi_prices(
+            district=district, state=state, commodity=crop, allow_archive_fallback=False,
+        )
+    if not live_items:
+        return entries
     results = []
     for item in live_items:
-        check = validate_market_record(item, today=today_ist())
+        if item.get("validation_status", "VALID") != "VALID" or item.get("is_live") is not True:
+            continue
+        check = validate_market_record(item, today=today)
         row = check.normalized
-        if not row or check.status != ValidationStatus.VALID or row["observation_date"] > today_ist():
+        if not row or check.status != ValidationStatus.VALID or row["observation_date"] > today:
             continue
         if district and district.strip().lower() != row["district"].lower():
             continue
@@ -300,9 +309,19 @@ def get_mandi_prices(
         if crop and crop.strip().lower() not in row["commodity_name"].lower():
             continue
         results.append(_format_price_entry(row))
-        if limit is not None and len(results) >= limit:
-            break
-    return results
+
+    # Keep distinct grades, varieties and mandis even if only some reported today.
+    newest = {}
+    for result in sorted(
+        entries + results,
+        key=lambda r: (r["observation_date"] or "", r["is_live"], r["fetched_at"] or ""),
+        reverse=True,
+    ):
+        key = tuple((result.get(k) or "").strip().casefold() for k in (
+            "state", "district", "mandi_name", "commodity_name", "variety", "grade",
+        ))
+        newest.setdefault(key, result)
+    return list(newest.values())[:limit_value]
 
 
 @router.get("/search")

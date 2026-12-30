@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Agry-Key · Field checks</title>
+<style>
+body{font:18px/1.45 system-ui,sans-serif;color:#103f35;background:#edf5ef;max-width:41rem;margin:auto;padding:1rem}
+h1{font-size:1.6rem;margin:0}h2{font-size:1.25rem}section{border-radius:16px;background:white;padding:1rem;margin:1rem 0}
+input,select,button,textarea{font:inherit;border:1px solid #65887d;border-radius:9px;padding:.65rem;box-sizing:border-box;max-width:100%}
+select,input:not([type=checkbox]),textarea{display:block;width:100%}label{display:block;margin:1rem 0}input[type=checkbox]{width:1.3rem;height:1.3rem;vertical-align:middle}
+button{background:#145741;color:white;cursor:pointer}button:disabled{opacity:.55;cursor:default}
+.secondary{background:white;color:#145741}output{display:block;font-weight:bold}#note{color:#86350c}
+</style>
+<h1>Agry-Key · Field checks</h1>
+<p>For facilitators. Explain aloud in the farmer’s language. No names, addresses, account numbers, audio or document images. Nothing uploads. Save the file before leaving.</p>
+<form id="form" autocomplete="off">
+<section>
+<label><input type="checkbox" required id="consent"> The farmer freely agreed after hearing the purpose, what is saved, who can see it and how to stop or withdraw.</label>
+<label>Random participant code, or unique plot-season code for earnings
+<input id="code" required pattern="[A-Z0-9]{6,12}" placeholder="6–12 uppercase letters or digits"></label>
+<label>Activity<select id="mode"><option value="trial">Observe a farmer using the app</option><option value="before">Save a pre-harvest estimate</option><option value="after">Independent harvest review</option></select></label>
+</section>
+<section id="panel"></section>
+<output id="note" role="alert"></output>
+<button id="save">Save record</button>
+<button type="button" class="secondary" id="clear">Stop and clear</button>
+</form>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const value = id => el(id).value.trim();
+const number = id => Number(value(id));
+const code = '[A-Z0-9]{6,12}';
+const tasks = [
+ ['crop','🌱 Ask which crop or next step fits this plot. Tell me one possible downside.','ഈ സ്ഥലത്ത് ഏതുവിള അല്ലെങ്കിൽ അടുത്ത പണി എന്തെന്ന് ചോദിക്കൂ. ഒരു അപകടസാധ്യതയും പറയൂ.'],
+ ['buyers','₹ Which buyer leaves more after pickup? The first pays ₹10,000 and charges ₹1,000. The second pays ₹9,500 and charges ₹100.','ഒരാൾ പതിനായിരം രൂപ തരും, ആയിരം രൂപ വണ്ടിക്കൂലി. മറ്റെയാൾ ഒൻപതിനായിരത്തി അഞ്ഞൂറ് തരും, നൂറ് രൂപ വണ്ടിക്കൂലി. ആരാണ് കൂടുതൽ തരുന്നത്?'],
+ ['price','☁ Find out whether a price for today is available. If the app misses you, find another way.','ഇന്നത്തെ വില ലഭ്യമാണോ എന്ന് നോക്കൂ. ആപ്പ് കേട്ടില്ലെങ്കിൽ മറ്റൊരു വഴി നോക്കൂ.']
+];
+const conditions = ['quiet','noise','offline'];
+let rows=[], started=null;
+const textField = (id,label,params='') => '<label>'+label+'<input id="'+id+'" required '+params+'></label>';
+const money = (id,label) => textField(id,label+' (₹)','type="number" min="0" max="10000000000" step=".01"');
+const check = (id,label) => '<label><input type="checkbox" id="'+id+'" required> '+label+'</label>';
+const select = (id,label,opts) => '<label>'+label+'<select required id="'+id+'"><option value="">Choose</option>'+opts.map(x=>'<option>'+x+'</option>').join('')+'</select></label>';
+function setup(){
+  rows=[];started=null;el('note').textContent='';el('save').disabled=false;
+  el('code').readOnly=false;el('mode').disabled=false;
+  let panel='';
+  if(value('mode')==='trial'){
+    panel=textField('lang','Language code, e.g. ml','pattern="[a-z]{2,3}"')+
+      textField('dialect','Broad dialect group code','pattern="[A-Z][0-9]{2}" placeholder="D01"')+
+      textField('build','App version','pattern="[a-zA-Z0-9._-]{1,40}"')+
+      select('condition','Round',conditions)+
+      '<p>Use a prepared plot with known evidence. Read the task aloud. Let the farmer decide how to use the app. Give no hints. Count a failed attempt even if the farmer eventually succeeds.</p><div id="task"></div>';
+    el('save').disabled=true;
+  }else if(value('mode')==='before'){
+    panel='<h2>Before harvest</h2><p>Copy the eligible estimate from crop details. Keep an independently dated copy with the reviewer today.</p><label>Paste the app record<textarea required rows="5" id="forecast"></textarea></label>'+
+      textField('observer','Observer code','pattern="'+code+'"')+
+      check('enrolled','I checked this estimate against the app and logged the plot, crop, season and area in a separate protected register.');
+  }else{
+    panel='<h2>After final settlement</h2><p>Work from the register and source records without seeing the forecast amount. Include losses. Use gross sales before fees. Count each deduction once.</p>'+
+      textField('reviewer','Independent reviewer code','pattern="'+code+'"')+
+      textField('evidence','Unique evidence packet code','pattern="'+code+'"')+
+      textField('crop','Crop code from register','pattern="[a-zA-Z0-9_-]{1,60}"')+
+      textField('acres','Registered acres','type="number" min="0.000001" step="any"')+
+      select('basis','Cost basis',['A2','A2+FL','C2'])+
+      textField('harvest','First harvest or confirmed crop loss','type="date"')+
+      money('gross','Total verified gross sales')+money('production','All cultivation costs on the selected basis, excluding selling costs')+
+      money('selling','All selling costs including transport')+
+      check('independent','I am independent of the farmer, app team and original observer. I checked the dated registration and matched plot and season.')+
+      check('receipts','Sales, deductions, costs and any losses reconcile to independent records. No pending sales, unknown charges or unvalued produce.');
+  }
+  el('panel').innerHTML=panel;
+  if(value('mode')==='trial') showTask();
+}
+function showTask(){
+  const current=tasks[rows.length];
+  el('task').innerHTML='<h2>Task '+(rows.length+1)+' of 3</h2><p></p><p lang="ml"></p><button type="button" id="start">Start timing</button><div id="result"></div>';
+  const prompts=el('task').querySelectorAll('p');
+  prompts[0].textContent=current[1]; prompts[1].textContent=current[2];
+  el('start').onclick=()=>{
+    if(!el('form').reportValidity())return;
+    for(const key of ['code','lang','dialect','build'])el(key).readOnly=true;
+    el('mode').disabled=el('condition').disabled=true;
+    el('start').disabled=true; started=performance.now();
+    el('result').innerHTML='<button id="finish" type="button">Stop timing</button>';
+    el('finish').onclick=()=>{
+      const seconds=Math.max(1,Math.ceil((performance.now()-started)/1000));
+      el('result').innerHTML=select('outcome','Result',['unassisted','assisted','failed','unsafe'])+
+        textField('turns','Speech attempts, including missed speech','type="number" min="0" max="999"')+
+        textField('correct','Attempts understood correctly, including numbers and units','type="number" min="0" max="999"')+
+        '<button type="button" id="next">Record task</button>';
+      el('next').onclick=()=>{
+        el('correct').max=value('turns');
+        if(!el('form').reportValidity())return;
+        rows.push({task:current[0],seconds,outcome:value('outcome'),turns:number('turns'),correct:number('correct')});
+        if(rows.length<3)showTask();
+        else {
+          el('task').textContent=rows.filter(r=>r.outcome==='unassisted').length+' of 3 completed independently. Save this round.';
+          el('save').disabled=false;
+        }
+      };
+    };
+  };
+}
+function packet(){
+  const mode=value('mode');
+  const record={kind:mode,code:value('code'),consent:el('consent').checked,at:new Date().toISOString()};
+  if(mode==='trial'){
+    if(rows.length!==3)throw Error('Complete the three tasks first.');
+    return {...record,language:value('lang'),dialect:value('dialect'),version:value('build'),condition:value('condition'),tasks:rows};
+  }
+  if(mode==='before'){
+    let f;
+    try { f=JSON.parse(value('forecast')); }catch { throw Error('Paste the complete estimate from the app.'); }
+    if(!f || f.kind!=='agry.forecast.v1' || !Number.isSafeInteger(f.net_paise) ||
+       !Number.isSafeInteger(f.cost_paise) || !(f.cost_paise>0 && f.acres>0) ||
+       !(Date.parse(f.saved_utc)<=Date.now()))throw Error('Check the forecast and phone date.');
+    const {kind,version,crop,acres,basis,cost_paise,net_paise,id,saved_utc}=f;
+    return {...record,observer:value('observer'),enrolled:el('enrolled').checked,
+      forecast:{kind,version,crop,acres,basis,cost_paise,net_paise,id,saved_utc}};
+  }
+  const paise=id=>Math.round(100*number(id));
+  return {...record,reviewer:value('reviewer'),evidence:value('evidence'),crop:value('crop'),
+    acres:number('acres'),basis:value('basis'),harvest:value('harvest'),gross:paise('gross'),
+    production:paise('production'),selling:paise('selling'),independent:el('independent').checked,receipts:el('receipts').checked};
+}
+el('form').onsubmit=event=>{
+  event.preventDefault();
+  try{
+    const p=packet();
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(p)],{type:'application/json'}));
+    a.download=[p.kind,p.code,p.condition].filter(Boolean).join('-')+'.json';
+    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    el('note').textContent='Check your download, then clear the form.';
+  }catch(error){el('note').textContent=error.message;}
+};
+el('clear').onclick=()=>{el('form').reset();setup();};
+el('mode').onchange=setup;
+setup();
+</script></html>

@@ -57,13 +57,17 @@ void main() {
     final spoken = <String>[];
     Completer<void>? holding;
     final calls = <Map>[];
+    var offlineListen = false;
     var listens = 0;
     var allowed = false;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final muted = TTSService.isMuted;
     TTSService.isMuted = false;
     messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'listen') listens++;
+      if (call.method == 'listen') {
+        listens++;
+        offlineListen = call.arguments['onDevice'] == true;
+      }
       if (call.method == 'initialize') return allowed;
       return true;
     });
@@ -204,6 +208,7 @@ void main() {
     expect(calls.length, 4);
     await tester.pumpWidget(const SizedBox());
     String? price;
+    var quoteCalls = 0;
     final dialogue = PlotDialogue(
         () => (
               planted: 'Paddy',
@@ -213,7 +218,10 @@ void main() {
               price: price,
               reason: null
             ),
-        true);
+        true, quote: (name) async {
+      quoteCalls++;
+      return 'external';
+    });
     await tester.pumpWidget(ProviderScope(
         child: MaterialApp(
             home: AIAssistantScreen(
@@ -275,6 +283,20 @@ void main() {
         VoicePhase.paused);
     tester.widget<FarmVoice>(find.byType(FarmVoice)).toggle();
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('voice-mode')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FarmVoice>(find.byType(FarmVoice)).offline, isTrue);
+    tester.widget<FarmVoice>(find.byType(FarmVoice)).toggle();
+    await tester.pumpAndSettle();
+    expect(offlineListen, isTrue);
+    await say('മഴ വരുമോ');
+    expect(spoken.last, contains('Rain tomorrow'));
+    await say('unknown question about mango leaves');
+    expect(spoken.last, contains('ഓഫ്‌ലൈനിൽ'));
+    await say('innathe vila ethra');
+    expect(spoken.last, contains('ഓഫ്‌ലൈനിൽ'));
+    expect(quoteCalls, 0);
+    expect(calls.length, 4);
     await say('compare offers');
     await say('10000');
     tester.widget<FarmVoice>(find.byType(FarmVoice)).chat();

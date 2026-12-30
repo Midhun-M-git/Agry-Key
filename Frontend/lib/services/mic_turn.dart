@@ -56,9 +56,11 @@ class MicTurn {
 
   static String localeFor(String preference) => speechLocaleFor(preference);
 
-  static stt.SpeechListenOptions options(String locale) =>
+  static stt.SpeechListenOptions options(String locale,
+          {bool offline = false}) =>
       stt.SpeechListenOptions(
           localeId: locale,
+          onDevice: offline,
           partialResults: true,
           listenMode: stt.ListenMode.dictation,
           pauseFor: const Duration(seconds: 4),

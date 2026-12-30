@@ -53,6 +53,8 @@ class FarmVoice extends StatelessWidget {
   final VoidCallback toggle, close, chat;
   final VoidCallback? replay, settings, retry, tools, online, live;
   final bool interruptible;
+  final bool offline;
+  final VoidCallback? changeMode;
   final ValueChanged<bool>? answer;
   final ValueChanged<String>? quickQuestion;
   final VoidCallback? budget;
@@ -72,6 +74,8 @@ class FarmVoice extends StatelessWidget {
       this.online,
       this.live,
       this.interruptible = false,
+      this.changeMode,
+      this.offline = false,
       this.answer,
       this.quickQuestion,
       this.settings,
@@ -140,6 +144,21 @@ class FarmVoice extends StatelessWidget {
                                     style: const TextStyle(
                                         color: Color(0xffddf5e9),
                                         fontSize: 17))),
+                            if (changeMode != null || offline)
+                              IconButton(
+                                key: const Key('voice-mode'),
+                                onPressed: changeMode,
+                                tooltip: offline
+                                    ? t('Go online', 'ഓൺലൈനാകാം')
+                                    : t('Use offline', 'ഓഫ്‌ലൈനിൽ ഉപയോഗിക്കാം'),
+                                icon: Icon(
+                                    offline
+                                        ? Icons.cloud_off
+                                        : Icons.cloud_outlined,
+                                    color: offline
+                                        ? const Color(0xffe9ff93)
+                                        : Colors.white),
+                              ),
                             IconButton(
                                 tooltip: t('End conversation',
                                     'സംഭാഷണം അവസാനിപ്പിക്കൂ'),
@@ -158,7 +177,9 @@ class FarmVoice extends StatelessWidget {
                                 color: Colors.white.withValues(alpha: 0.25)),
                           ),
                           child: Text(
-                            ml ? 'മലയാളം · Voice' : 'English · Voice',
+                            offline
+                                ? t('Offline', 'ഓഫ്‌ലൈൻ')
+                                : (ml ? 'മലയാളം · Voice' : 'English · Voice'),
                             style: const TextStyle(
                                 color: Color(0xffd4f793),
                                 fontSize: 12,

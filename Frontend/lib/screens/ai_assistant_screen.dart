@@ -1,3 +1,5 @@
+import 'package:connectivity_plus/connectivity_plus.dart';
+import '../utils/farm_questions.dart';
 import '../utils/farm_tool.dart';
 import 'all_services_screen.dart';
 import 'package:geolocator/geolocator.dart';
@@ -186,6 +188,49 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   bool _speak = false;
   bool _handsFree = false;
   bool _interruptible = false;
+  // Once offline, stay local for this conversation until explicitly changed.
+  bool _offline = false;
+  final _networkAge = Stopwatch();
+  Future<void> _checkConnection() async {
+    if (_offline ||
+        (_networkAge.isRunning &&
+            _networkAge.elapsed < const Duration(seconds: 15))) {
+      return;
+    }
+    _networkAge
+      ..reset()
+      ..start();
+    final generation = _generation;
+    try {
+      final networks = await Connectivity()
+          .checkConnectivity()
+          .timeout(const Duration(milliseconds: 500));
+      if (mounted &&
+          generation == _generation &&
+          networks.length == 1 &&
+          networks.first == ConnectivityResult.none) {
+        setState(() => _offline = true);
+      }
+    } catch (_) {
+      // Connectivity is a hint. Manual selection also works without the plugin.
+    }
+  }
+
+  void _changeMode() {
+    if (_isLoading || _cloudBusy) return;
+    _endVoice(keepQuestion: true);
+    questionController.clear();
+    setState(() {
+      _offline = !_offline;
+      _notice = _offline
+          ? L10n.get(
+              'Using saved farm information. Tap the mic or a picture. Speech needs a phone language pack.',
+              'ഫോണിലുള്ള കൃഷിവിവരങ്ങൾ ഉപയോഗിക്കും. മൈക്കോ ചിത്രമോ തൊടൂ. സംസാരിക്കാൻ ഫോണിൽ ഭാഷാ പാക്ക് വേണം.')
+          : null;
+    });
+    if (_offline && !TTSService.isMuted) TTSService.speak(_notice!);
+  }
+
   String _playing = '';
   ReplyStyle _style = ReplyStyle.auto;
   bool _lastEstimate = false;
@@ -313,6 +358,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     if (!duringReply) await TTSService.stop();
     if (!mounted || session != _micSession) return;
     try {
+      if (!_networkAge.isRunning ||
+          _networkAge.elapsed >= const Duration(seconds: 15)) {
+        await _checkConnection();
+        if (!mounted || session != _micSession) return;
+      }
       final available = await speech.initialize();
       if (!mounted ||
           session != _micSession ||
@@ -367,18 +417,34 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             error.contains('no_match') ||
             error.contains('speech_timeout');
         if (quiet && recoverQuestion()) return;
+        if (!_offline &&
+            error != null &&
+            error.contains('network') &&
+            !_talking &&
+            partial.isEmpty) {
+          setState(() {
+            _offline = true;
+            isListening = false;
+          });
+          await startListening();
+          return;
+        }
         if (!quiet && !_talking) {
-          final message = error.contains('language')
+          final message = _offline && !error.contains('permission')
               ? L10n.get(
-                  'Check that your phone supports speech recognition in the selected language.',
-                  'തിരഞ്ഞെടുത്ത ഭാഷയിൽ ശബ്ദം തിരിച്ചറിയാൻ ഫോണിന് കഴിയുമോ എന്ന് പരിശോധിക്കൂ.')
-              : error.contains('network')
+                  'Offline speech unavailable. Tap a picture or install a speech pack.',
+                  'ഓഫ്‌ലൈനിൽ കേൾക്കാനായില്ല. ചിത്രം തൊടൂ അല്ലെങ്കിൽ ഫോണിൽ ഭാഷാ പാക്ക് ചേർക്കൂ.')
+              : error.contains('language')
                   ? L10n.get(
-                      'Check your internet connection and tap the mic again.',
-                      'ഇന്റർനെറ്റ് കണക്ഷൻ പരിശോധിച്ച് വീണ്ടും മൈക്ക് തൊടൂ.')
-                  : L10n.get(
-                      'Check microphone access and speech recognition on your phone.',
-                      'ഫോണിൽ മൈക്കിനും ശബ്ദം തിരിച്ചറിയാനും അനുമതിയുണ്ടോ എന്ന് നോക്കൂ.');
+                      'Check that your phone supports speech recognition in the selected language.',
+                      'തിരഞ്ഞെടുത്ത ഭാഷയിൽ ശബ്ദം തിരിച്ചറിയാൻ ഫോണിന് കഴിയുമോ എന്ന് പരിശോധിക്കൂ.')
+                  : error.contains('network')
+                      ? L10n.get(
+                          'Check your internet connection and tap the mic again.',
+                          'ഇന്റർനെറ്റ് കണക്ഷൻ പരിശോധിച്ച് വീണ്ടും മൈക്ക് തൊടൂ.')
+                      : L10n.get(
+                          'Check microphone access and speech recognition on your phone.',
+                          'ഫോണിൽ മൈക്കിനും ശബ്ദം തിരിച്ചറിയാനും അനുമതിയുണ്ടോ എന്ന് നോക്കൂ.');
           setState(() {
             isListening = false;
             _handsFree = false;
@@ -422,7 +488,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
       await speech.listen(
           onSoundLevelChange: turn.sound,
-          listenOptions: MicTurn.options(MicTurn.localeFor(AppState.language)),
+          listenOptions: MicTurn.options(MicTurn.localeFor(AppState.language),
+              offline: _offline),
           onResult: (result) {
             if (!mounted ||
                 !turn.active ||
@@ -450,7 +517,17 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             }
             if (!result.finalResult) return;
             if (words.isNotEmpty) {
-              submit(words);
+              final safeToRecover = widget.plotDialogue != null &&
+                  !_enteringAmount &&
+                  !_comparing &&
+                  !_budget.active &&
+                  !duringReply &&
+                  !stopVoice(words) &&
+                  FarmTool.requested(CropGuide.clean(words)) == null;
+              submit(safeToRecover
+                  ? FarmQuestions.recover(words,
+                      result.alternates.skip(1).map((r) => r.recognizedWords))
+                  : words);
             } else if (!recoverQuestion()) {
               turn.close();
               _missedSpeech();
@@ -491,7 +568,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   }
 
   Future<void> _repeatOnline() async {
-    if (_cloudBusy || isListening || _isLoading || _enteringAmount) return;
+    if (_offline ||
+        _cloudBusy ||
+        isListening ||
+        _isLoading ||
+        _enteringAmount) {
+      return;
+    }
     final session = ++_micSession;
     setState(() => _cloudBusy = true);
     await TTSService.stop();
@@ -656,7 +739,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     });
     _scrollToBottom();
     String answer;
-    var localOnly = false;
+    if (!_voiceView) await _checkConnection();
+    if (!mounted || generation != _generation) return;
+    var localOnly = _offline;
+    if (_offline) _messages.last['localOnly'] = true;
     bool failed = false;
     try {
       final previous = guide?.index;
@@ -677,7 +763,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       if (localTurn != null) {
         localOnly = true;
         _messages.last['localOnly'] = true;
-        guided = await widget.plotDialogue!.resolve(localTurn);
+        guided =
+            await widget.plotDialogue!.resolve(localTurn, offline: _offline);
         if (!mounted || generation != _generation) return;
       } else if (comparison != null) {
         localOnly = true;
@@ -693,7 +780,9 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           L10n.get('For two buyers, say “compare offers”.',
               'രണ്ട് വാങ്ങുന്നവരുണ്ടെങ്കിൽ “വില താരതമ്യം ചെയ്യാം” എന്ന് പറയൂ.'),
         ].join(' ');
-      } else if (widget.checkSoil != null && SoilVoice.requested(q)) {
+      } else if (!_offline &&
+          widget.checkSoil != null &&
+          SoilVoice.requested(q)) {
         guided = await widget.checkSoil!();
         if (!mounted || generation != _generation) return;
       } else if (command == VoiceCommand.readScreen &&
@@ -749,6 +838,15 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   direct.contains('നഷ്ടം')));
       if (direct != null) {
         answer = direct;
+      } else if (_offline) {
+        answer = _conversation?.clarify(offline: true) ??
+            (widget.plotDialogue != null
+                ? L10n.get(
+                    'I can’t answer that offline. Would you like to check your field, profit, rain or buyer offers?',
+                    'ഓഫ്‌ലൈനിൽ അതിനു മറുപടി പറയാനാകില്ല. കൃഷി, ലാഭം, മഴ, വാങ്ങുന്നവരുടെ വില എന്നിവയിൽ ഏത് നോക്കണം?')
+                : L10n.get(
+                    'Choose a saved plot for offline advice. I can also compare two buyer offers.',
+                    'ഓഫ്‌ലൈനിൽ സഹായത്തിന് സ്ഥലം തിരഞ്ഞെടുക്കൂ. രണ്ടു വാങ്ങുന്നവരുടെ വിലയും താരതമ്യം ചെയ്യാം.'));
       } else {
         final place = widget.voiceLocation ?? AppState.advisoryLocation;
         final hasFix = place.latitude != 0 && place.longitude != 0;
@@ -1168,6 +1266,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                       !widget.plotDialogue!.awaitingAnswer
                   ? _quickQuestion
                   : null,
+              offline: _offline,
+              changeMode: _cloudBusy || _isLoading ? null : _changeMode,
               interruptible: _interruptible,
               live: () async {
                 if (_interruptible) {
@@ -1211,7 +1311,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               ml: AppState.language == 'Malayalam' || AppState.language == 'ml',
               place: farmDistrict,
               phase: phase,
-              online: phase == VoicePhase.paused &&
+              online: !_offline &&
+                      phase == VoicePhase.paused &&
                       !_enteringAmount &&
                       _notice != null &&
                       !_micUnavailable &&

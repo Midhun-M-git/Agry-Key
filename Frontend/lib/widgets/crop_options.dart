@@ -1,4 +1,6 @@
 import '../utils/crop_mix.dart';
+import '../utils/harvest_check.dart';
+import 'package:flutter/services.dart';
 import '../utils/farm_income.dart';
 import '../utils/plot_outlook.dart';
 import '../utils/district_returns.dart';
@@ -748,6 +750,7 @@ class CropOptionsState extends State<CropOptions> {
   }
 
   Widget _option(String name, String id, Map row, List<String> reasons) {
+    final forecast = harvestForecast(status, row);
     final history = row.isEmpty &&
             !(palakkadArea(status) != null &&
                 palakkadReturns.any((r) => r.id == id))
@@ -814,6 +817,22 @@ class CropOptionsState extends State<CropOptions> {
                               status: status,
                               item: row,
                               ml: ml),
+                        if (forecast != null)
+                          TextButton.icon(
+                            icon: const Icon(Icons.copy_rounded),
+                            onPressed: () async {
+                              await Clipboard.setData(ClipboardData(
+                                  text: exportForecast(forecast)));
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                                  content: Text(ml
+                                      ? 'വിള, വിസ്തീർണം, കണക്ക് എന്നിവ പകർത്തി. വിളവെടുപ്പിന് ശേഷം താരതമ്യം ചെയ്യാം.'
+                                      : 'Copied crop, area and estimate. Save before harvest to check against receipts.')));
+                            },
+                            label: Text(ml
+                                ? 'വിളവെടുപ്പിന് ശേഷം പരിശോധിക്കാൻ കണക്ക് പകർത്താം'
+                                : 'Copy estimate for a harvest check'),
+                          ),
                         if (onAsk != null)
                           TextButton(
                               onPressed: () => onAsk!(name),
