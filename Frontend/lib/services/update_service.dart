@@ -79,116 +79,102 @@ class UpdateService {
 
     final currentVersion = ApiConfig.appVersion;
 
-    String? redirectLatestTag;
-    // 1. Direct GitHub redirect check (Zero rate limits, instantaneous)
-    try {
-      final client = http.Client();
-      final request = http.Request(
-        'GET',
-        Uri.parse('https://github.com/Midhun-M-git/Agry-Key/releases/latest'),
-      )..followRedirects = false;
-      final streamed =
-          await client.send(request).timeout(const Duration(seconds: 4));
-      final location = streamed.headers['location'];
-      if (location != null && location.contains('/releases/tag/')) {
-        redirectLatestTag = location.split('/releases/tag/').last.trim();
-      }
-    } catch (_) {}
-
-    // 2. Try Backend Proxy
-    Map<String, dynamic>? backendData;
-    try {
-      final uri = Uri.parse('${ApiConfig.baseUrl}/api/v1/services/app-update');
-      final res = await http.get(uri).timeout(const Duration(seconds: 4));
-      if (res.statusCode == 200) {
-        backendData = decodeJsonUtf8(res) as Map<String, dynamic>;
-      }
-    } catch (_) {}
-
-    // Read the release asset from GitHub so a stale API cache cannot combine
-    // a new version tag with an APK from an older release.
-    Map<String, dynamic>? releaseData;
-    try {
-      final response = await http.get(
-        Uri.parse(
-            'https://api.github.com/repos/Midhun-M-git/Agry-Key/releases/latest'),
-        headers: {
-          'Accept': 'application/vnd.github+json',
-          'Cache-Control': 'no-cache',
-        },
-      ).timeout(const Duration(seconds: 8));
-      if (response.statusCode == 200) {
-        final decoded = decodeJsonUtf8(response);
-        if (decoded is Map<String, dynamic> &&
-            decoded['draft'] != true &&
-            decoded['prerelease'] != true) {
-          releaseData = decoded;
-        }
-      }
-    } catch (_) {}
-
-    final githubTag = releaseData?['tag_name'] as String?;
-    var latest = githubTag != null &&
-            (redirectLatestTag == null ||
-                !isNewerVersion(redirectLatestTag, githubTag))
-        ? githubTag
-        : redirectLatestTag ?? '';
-    if (latest.isEmpty) {
+    const releases = 'https://github.com/Midhun-M-git/Agry-Key/releases';
+    final client = http.Client();
+    const timeout = Duration(seconds: 5);
+    Future<String?> latestTag() async {
       try {
-        final ghUri = Uri.parse(
-            'https://api.github.com/repos/Midhun-M-git/Agry-Key/releases/latest');
-        final res = await http.get(
-          ghUri,
-          headers: {'Accept': 'application/vnd.github.v3+json'},
-        ).timeout(const Duration(seconds: 4));
-
-        if (res.statusCode == 200) {
-          final data = decodeJsonUtf8(res) as Map<String, dynamic>;
-          final ghTag = (data['tag_name'] as String? ?? '').trim();
-          if (isNewerVersion(ghTag, latest)) {
-            latest = ghTag;
-          }
+        final request = http.Request('HEAD', Uri.parse('$releases/latest'))
+          ..followRedirects = false;
+        final response = await client.send(request).timeout(timeout);
+        final location = response.headers['location'];
+        const prefix = '$releases/tag/';
+        if (response.isRedirect &&
+            location != null &&
+            location.startsWith(prefix)) {
+          return location.substring(prefix.length);
         }
       } catch (_) {}
+      return null;
     }
 
-    if (latest.isNotEmpty) {
-      final hasUpdate = isNewerVersion(latest, currentVersion);
-      String? downloadUrl = _githubApkForTag(releaseData, latest);
-      if (downloadUrl == null && backendData?['latest_version'] == latest) {
-        downloadUrl = backendData?['download_url'] as String?;
-      }
-      if (downloadUrl == null ||
-          downloadUrl.trim().isEmpty ||
-          !downloadUrl.toLowerCase().split('?').first.endsWith('.apk')) {
-        return null;
-      }
-      final releaseMatches = releaseData?['tag_name'] == latest;
-      final backendMatches = backendData?['latest_version'] == latest;
-      final title = releaseMatches
-          ? releaseData!['name'] as String? ?? 'AgriKey Release $latest'
-          : backendMatches
-              ? backendData!['release_title'] as String? ??
-                  'AgriKey Release $latest'
-              : 'AgriKey Release $latest';
-      final notes = releaseMatches
-          ? releaseData!['body'] as String? ??
-              'No release notes were published.'
-          : backendMatches
-              ? backendData!['release_notes'] as String? ??
-                  'No release notes were published.'
-              : 'No release notes were published.';
-
-      return UpdateInfo(
-        hasUpdate: hasUpdate,
-        latestVersion: latest,
-        currentVersion: currentVersion,
-        title: title,
-        notes: notes,
-        downloadUrl: downloadUrl,
-      );
+    Future<Map<String, dynamic>?> metadata(String url) async {
+      try {
+        final response = await client.get(Uri.parse(url), headers: {
+          'Accept': 'application/json',
+          'Cache-Control': 'no-cache',
+        }).timeout(timeout);
+        if (response.statusCode == 200) {
+          final decoded = decodeJsonUtf8(response);
+          if (decoded is Map<String, dynamic>) return decoded;
+        }
+      } catch (_) {}
+      return null;
     }
 
+    // A slow or unreachable source should cost at most one timeout.
+    final (redirectLatestTag, backendData, releaseData) = await (
+      latestTag(),
+      metadata('${ApiConfig.baseUrl}/api/v1/services/app-update'),
+      metadata(
+          'https://api.github.com/repos/Midhun-M-git/Agry-Key/releases/latest'),
+    ).wait.whenComplete(client.close);
+
+    final choice = publishedApk(releaseData, backendData, redirectLatestTag);
+    if (choice == null) return null;
+    final (latest, downloadUrl) = choice;
+    final useGithub = releaseData?['tag_name'] == latest &&
+        releaseData?['draft'] != true &&
+        releaseData?['prerelease'] != true;
+    final title =
+        useGithub ? (releaseData?['name']) : backendData?['release_title'];
+    final notes =
+        useGithub ? (releaseData?['body']) : backendData?['release_notes'];
+    return UpdateInfo(
+      hasUpdate: isNewerVersion(latest, currentVersion),
+      latestVersion: latest,
+      currentVersion: currentVersion,
+      title: title is String ? title : 'AgriKey Release $latest',
+      notes: notes is String ? notes : 'No release notes were published.',
+      downloadUrl: downloadUrl,
+    );
+  }
+
+  /// Accept only exact repository, release and asset pairs. A backend reply
+  /// can stand alone if the phone cannot reach GitHub's metadata endpoints.
+  @visibleForTesting
+  static (String, String)? publishedApk(Map<String, dynamic>? release,
+      Map<String, dynamic>? backend, String? redirect) {
+    final pattern =
+        RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?$');
+    final public = release?['draft'] != true && release?['prerelease'] != true;
+    final githubTag = public ? (release?['tag_name']) : null;
+    final proxyTag =
+        backend?['status'] == 'ok' ? (backend?['latest_version']) : null;
+    var tag = '';
+    for (final value in [githubTag, redirect, proxyTag]) {
+      if (value is String &&
+          pattern.hasMatch(value) &&
+          (tag.isEmpty || isNewerVersion(value, tag))) {
+        tag = value;
+      }
+    }
+    if (tag.isEmpty) return null;
+    final base =
+        'https://github.com/Midhun-M-git/Agry-Key/releases/download/$tag/';
+    final trusted = {
+      'agrikey-$tag.apk',
+      'agrikey-latest.apk',
+      'app-release.apk'
+    }.map((name) => '$base$name').toSet();
+    for (final candidate in [
+      if (githubTag == tag) _githubApkForTag(release, tag),
+      if (proxyTag == tag) backend?['download_url'],
+    ]) {
+      if (candidate is String && trusted.contains(candidate)) {
+        return (tag, candidate);
+      }
+    }
     return null;
   }
 
@@ -197,6 +183,8 @@ class UpdateService {
     final assets = (release!['assets'] as List).whereType<Map>();
     final urls = <String, String>{};
     for (final asset in assets) {
+      final size = asset['size'];
+      if (asset['state'] != 'uploaded' || size is! int || size <= 0) continue;
       final name = asset['name'];
       final url = asset['browser_download_url'];
       if (name is String && url is String) urls[name] = url;

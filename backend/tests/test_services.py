@@ -33,6 +33,43 @@ def test_check_app_update():
             assert data["download_url"].lower().split("?")[0].endswith(".apk")
 
 
+def test_update_fallback_checks_both_the_public_tag_and_asset():
+    import asyncio
+    import httpx
+    from app.routers.services import _published_release, _RELEASES
+
+    tag = "v2.0.0-beta.242"
+    url = f"{_RELEASES}/download/{tag}/agrikey-latest.apk"
+    page = f"{_RELEASES}/tag/{tag}"
+
+    async def lookup(location=page, available=True, api_data=None):
+        def handler(request):
+            if request.url.host == "api.github.com":
+                return httpx.Response(200, json=api_data) if api_data else httpx.Response(403)
+            assert request.method == "HEAD"
+            if str(request.url) == f"{_RELEASES}/latest":
+                return httpx.Response(302, headers={"Location": location})
+            assert str(request.url) == url
+            if not available:
+                return httpx.Response(404)
+            return httpx.Response(302, headers={
+                "Location": "https://release-assets.githubusercontent.com/temporary?test=secret"})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await _published_release(client)
+
+    result = asyncio.run(lookup())
+    assert result["download_url"] == url and result["latest_version"] == tag
+    assert "secret" not in str(result)
+    assert asyncio.run(lookup(available=False)) is None
+    assert asyncio.run(lookup(location="https://invalid.example/tag/" + tag)) is None
+    assert asyncio.run(lookup(location=page + "/x")) is None
+    asset = dict(state="uploaded", browser_download_url=url, size=100)
+    assert asyncio.run(lookup(available=False, api_data=dict(
+        tag_name=tag, assets=[asset])))["download_url"] == url
+    assert asyncio.run(lookup(available=False, api_data=dict(
+        tag_name=tag, assets=[dict(asset, size=0)]))) is None
+
+
 def test_reviews_endpoint_has_no_synthetic_reviews():
     response = client.get("/api/v1/services/reviews")
     assert response.status_code == 200

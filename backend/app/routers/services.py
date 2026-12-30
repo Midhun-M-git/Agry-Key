@@ -1,7 +1,11 @@
 """Emergency veterinary hospital and doctor contact discovery router."""
 
+import re
+import time
 from datetime import date
 from typing import List, Optional
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func
@@ -58,68 +62,90 @@ def get_veterinary_contacts(
     return results
 
 
-import time
-import httpx
-
+_RELEASES = "https://github.com/Midhun-M-git/Agry-Key/releases"
+_RELEASE_TAG = re.compile(r"v[0-9]+[.][0-9]+[.][0-9]+(?:-(?:alpha|beta|rc)[.][0-9]+)?")
 _latest_release_cache = {
     "timestamp": 0.0,
     "data": None,
 }
 
 
+def _release_metadata(tag, release=None):
+    release = release or {}
+    return {
+        "status": "ok",
+        "latest_version": tag,
+        "release_title": release.get("name") or tag,
+        "release_notes": release.get("body") or "No release notes were published.",
+        "published_at": release.get("published_at"),
+        "download_url": f"{_RELEASES}/download/{tag}/agrikey-latest.apk",
+        "html_url": f"{_RELEASES}/tag/{tag}",
+    }
+
+
+async def _published_release(client):
+    """Keep the release and APK on the same tag, including during an upload."""
+    try:
+        response = await client.get(
+            "https://api.github.com/repos/Midhun-M-git/Agry-Key/releases/latest",
+            headers={"Accept": "application/vnd.github+json"},
+        )
+        release = response.json() if response.status_code == 200 else None
+        if isinstance(release, dict) and not release.get("draft") and not release.get("prerelease"):
+            tag = release.get("tag_name")
+            if isinstance(tag, str) and _RELEASE_TAG.fullmatch(tag):
+                data = _release_metadata(tag, release)
+                for asset in release.get("assets") or []:
+                    if (isinstance(asset, dict) and asset.get("state") == "uploaded"
+                            and asset.get("browser_download_url") == data["download_url"]
+                            and isinstance(asset.get("size"), int) and asset["size"] > 0):
+                        return data
+    except (httpx.HTTPError, ValueError, TypeError):
+        pass
+
+    # Shared hosting can exhaust the anonymous API quota. GitHub's public
+    # latest-release link is independent. Don't follow or expose signed URLs.
+    redirect = await client.head(f"{_RELEASES}/latest")
+    page = redirect.headers.get("location", "")
+    tag = page.removeprefix(f"{_RELEASES}/tag/")
+    if not redirect.is_redirect or tag == page or not _RELEASE_TAG.fullmatch(tag):
+        return None
+    data = _release_metadata(tag)
+    asset = await client.head(data["download_url"])
+    target = asset.headers.get("location", "")
+    if asset.is_redirect and target.startswith("https://release-assets.githubusercontent.com/"):
+        return data
+    return None
+
+
 @router.get("/app-update")
 async def check_app_update():
-    """Return only the latest release metadata actually published by GitHub."""
-    now = time.time()
+    """Return a published, downloadable GitHub build or a verified cached one."""
+    now = time.monotonic()
     cached = _latest_release_cache["data"]
-    if cached and now - _latest_release_cache["timestamp"] < 300:
+    if cached and now - _latest_release_cache["timestamp"] < 120:
         return dict(cached)
-
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            response = await client.get(
-                "https://api.github.com/repos/Midhun-M-git/Agry-Key/releases/latest",
-                headers={"Accept": "application/vnd.github+json", "User-Agent": "AgryKeyApp"},
-            )
-        if response.status_code != 200:
-            raise RuntimeError(f"GitHub release lookup returned HTTP {response.status_code}")
+        async with httpx.AsyncClient(timeout=1.25, follow_redirects=False,
+                                     headers={"User-Agent": "AgryKeyApp"}) as client:
+            data = await _published_release(client)
+        if data:
+            _latest_release_cache.update(timestamp=now, data=data)
+            return data
+    except httpx.HTTPError:
+        pass
+    if cached and now - _latest_release_cache["timestamp"] < 3600:
+        return dict(cached)
+    return {
+        "status": "unavailable",
+        "latest_version": None,
+        "release_title": None,
+        "release_notes": None,
+        "published_at": None,
+        "download_url": None,
+        "html_url": None,
+    }
 
-        release = response.json()
-        tag = release.get("tag_name")
-        if not isinstance(tag, str) or not tag.strip():
-            raise RuntimeError("GitHub release has no tag")
-        html_url = release.get("html_url")
-        assets = release.get("assets") or []
-        apk = next(
-            (asset for asset in assets if str(asset.get("name", "")).lower().endswith(".apk")
-             and asset.get("browser_download_url")),
-            None,
-        )
-        data = {
-            "status": "ok",
-            "latest_version": tag,
-            "release_title": release.get("name") or tag,
-            "release_notes": release.get("body") or "No release notes were published.",
-            "published_at": release.get("published_at"),
-            "download_url": apk.get("browser_download_url") if apk else None,
-            "html_url": html_url,
-        }
-        _latest_release_cache["timestamp"] = now
-        _latest_release_cache["data"] = data
-        return data
-    except Exception as exc:
-        print(f"[Update-Service] Release lookup unavailable: {exc}")
-        if cached:
-            return dict(cached)
-        return {
-            "status": "unavailable",
-            "latest_version": None,
-            "release_title": None,
-            "release_notes": None,
-            "published_at": None,
-            "download_url": None,
-            "html_url": None,
-        }
 
 @router.get("/experts")
 def get_agricultural_experts(district: Optional[str] = Query(default=None)):
