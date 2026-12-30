@@ -1,3 +1,4 @@
+import 'indic_digits.dart';
 import 'crop_guide.dart';
 
 class PlotBudget {
@@ -34,15 +35,14 @@ class PlotBudget {
     return prompt;
   }
 
-  String money(int p) =>
-      (p ~/ 100).toString() +
-      (p % 100 == 0 ? '' : '.' + (p % 100).toString().padLeft(2, '0'));
+  String money(int p) => p % 100 == 0
+      ? '${p ~/ 100}'
+      : '${p ~/ 100}.${(p % 100).toString().padLeft(2, "0")}';
 
   String? reply(String words) {
     if (requested(words)) return start();
     if (!active) return null;
-    final input = words.trim().toLowerCase().replaceAllMapped(
-        RegExp(r'[൦-൯]'), (m) => (m[0]!.codeUnitAt(0) - 0x0D66).toString());
+    final input = normalizeIndicDigits(words.trim().toLowerCase());
     if (!RegExp(r'\d').hasMatch(input)) {
       clear();
       return null;
@@ -58,7 +58,9 @@ class PlotBudget {
         whole > (kg ? 10000000 : 100000000) ||
         (kg && (m[1] != null || m[3] != null)) ||
         (unit != null && kg != (unit.startsWith('k') || unit == 'കിലോ')) ||
-        (_values.length == 2 && whole > 1000000)) return prompt;
+        (_values.length == 2 && whole > 1000000)) {
+      return prompt;
+    }
     final n =
         kg ? whole : whole * 100 + int.parse((m[3] ?? '').padRight(2, '0'));
     if (n <= 0) return prompt;

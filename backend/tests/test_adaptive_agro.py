@@ -55,6 +55,28 @@ def test_personal_planning_requires_consistent_distinct_plot_harvests():
         db.rollback()
 
 
+def test_replay_is_chronological_and_uses_acres_at_harvest():
+    from app.services.adaptive_agro_engine import chronological_yields
+    today = date(2026, 12, 30)
+    events, records = [], {}
+    for i, (age, acres, kg) in enumerate([(500, 1, 1000), (280, 2, 2400), (60, 1, 1200)]):
+        day = (today - timedelta(days=age)).isoformat()
+        events.append(dict(observationId=str(i), harvestDate=day, confirmed=True, yieldKg=kg))
+        records[str(i)] = dict(acreage=acres, yield_kg=kg, harvest_date=day)
+    for upload in [events, events[::-1], [events[1], events[0], events[2]]]:
+        state, latest = chronological_yields(upload, records, today)
+        assert state["errors"] == 2
+        assert state["weight"] == pytest.approx(3400/3)
+        # Errors of 200 and 100. The last harvest cannot train its own forecast.
+        assert state["mae"] == pytest.approx(150)
+        assert latest == today - timedelta(days=60)
+    assert chronological_yields(events + [events[-1]], records, today) is None
+    assert chronological_yields(events, records, today + timedelta(days=900)) is None
+    assert chronological_yields(events, {**records, "1": None}, today) is None
+    records["0"]["acreage"] = 0
+    assert chronological_yields(events, records, today) is None
+
+
 def test_prequential_errors_are_before_update_not_training_errors():
     engine = AdaptiveAgroEngine()
     assert engine.state["n"] == 0 and engine.state["status"] == "prior_only"
@@ -120,6 +142,18 @@ def test_replayed_offline_event_does_not_train_twice():
         with SessionLocal() as db:
             after = db.get(OnlineModel, f"harvest:{fid}:{pid}:paddy").state
         assert before == after and after["n"] == 1 and after["covariance"] == [[1.0]]
+        from app.services.adaptive_agro_engine import plot_yield_evidence
+        offline = [dict(event, observationId=str(uuid4()), cropId="banana", yieldKg=kg,
+                        harvestDate=(date.today()-timedelta(days=age)).isoformat())
+                   for age, kg in [(15, 1200), (480, 1000), (225, 1200)]]
+        result = client.post(path+"sync-outcomes", json={"outcomes": offline})
+        assert result.status_code == 200 and len(result.json()["accepted"]) == 3
+        with SessionLocal() as db:
+            proof = plot_yield_evidence(db, fid, pid, ["banana"])["banana"]
+            assert proof["walk_forward_checks"] == 2
+            assert proof["walk_forward_mae_kg_acre"] == 150
+            assert plot_yield_evidence(db, fid+1, pid, ["banana"]) == {}
+
     finally:
         app.dependency_overrides.pop(get_authorized_farmer_profile, None)
 

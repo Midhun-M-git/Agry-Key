@@ -46,7 +46,8 @@ import '../services/voice_navigation_service.dart';
 import '../services/token_service.dart';
 import '../utils/plot_outlook.dart';
 import '../utils/plot_dialogue.dart';
-import '../services/market_service.dart' show MarketService;
+import '../services/market_service.dart'
+    show MarketService, MarketServiceException, MarketPrice, DistrictPriceCache;
 import '../widgets/weather_alert_banner.dart';
 import '../widgets/weather_video_banner.dart';
 
@@ -1232,10 +1233,28 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 return null;
               }
               final commodity = marketCropQuery(crop);
-              final quotes = await const MarketService().fetchMandiPrices(
-                  location.district, commodity,
-                  state: location.state);
-              return verifiedQuote(quotes, commodity, ml);
+              final saved = DistrictPriceCache.read(
+                  location.state, location.district, commodity);
+              List<MarketPrice> quotes;
+              try {
+                quotes = await const MarketService()
+                    .fetchMandiPrices(location.district, commodity,
+                        state: location.state)
+                    .timeout(const Duration(milliseconds: 3500));
+              } on MarketServiceException {
+                quotes = const [];
+              } on TimeoutException {
+                quotes = const [];
+              }
+              final records = [...quotes, ...await saved];
+              if (!mounted ||
+                  plotId != _homePlotId ||
+                  location.district != _place.district ||
+                  location.state != _place.state) {
+                return null;
+              }
+              return localMarketReply(records, commodity, location.state,
+                  location.district, ml, DateTime.now());
             });
     final planting = await Navigator.push<String>(
         context,

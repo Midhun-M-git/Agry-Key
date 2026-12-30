@@ -1,4 +1,5 @@
 import '../utils/spoken_phone.dart';
+import '../utils/indic_digits.dart';
 import 'package:flutter/material.dart';
 import '../utils/localization.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +11,7 @@ import '../core/app_state.dart';
 import '../services/token_service.dart';
 import '../services/api_service.dart';
 import '../services/tts_service.dart';
+import '../services/mic_turn.dart';
 import 'market_screen.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -46,12 +48,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   void dispose() {
-    if (_isListening) _speech.stop().catchError((Object _) {});
+    final active = _turn?.active == true;
+    _turn?.close();
+    if (active) _speech.stop().catchError((Object _) {});
     phoneController.dispose();
     super.dispose();
   }
 
   int _session = 0;
+  MicTurn? _turn;
   void _guide({bool failed = false, bool ready = false}) {
     final code = ref.read(localeProvider).languageCode;
     final message = switch (code) {
@@ -77,6 +82,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _listenForPhoneNumber() async {
     if (_isListening) {
       _session++;
+      _turn?.close();
       await _speech.cancel();
       if (mounted) setState(() => _isListening = false);
       return;
@@ -87,28 +93,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       setState(() => _isListening = true);
       await TTSService.stop();
       if (!mounted || session != _session) return;
-      final available = await _speech.initialize(onError: (_) {
-        if (mounted &&
-            _isListening &&
-            ModalRoute.of(context)?.isCurrent == true) {
-          _guide(failed: true);
-          setState(() => _isListening = false);
-        }
-      }, onStatus: (status) {
-        if (mounted && (status == 'done' || status == 'notListening')) {
-          setState(() => _isListening = false);
-        }
-      });
+      final available = await _speech.initialize();
       if (!mounted || session != _session) return;
       if (!available) {
         _voiceUnavailable();
         return;
       }
       final langCode = ref.read(localeProvider).languageCode;
-      final speechLocale = supportedLanguages
-          .firstWhere((language) => language.code == langCode,
-              orElse: () => supportedLanguages.first)
-          .speechLocale;
+      final speechLocale = MicTurn.localeFor(langCode);
+      final turn = _turn = MicTurn();
+      turn.bind(_speech, (_) {
+        if (!mounted || session != _session || !_isListening) return;
+        setState(() => _isListening = false);
+        if (ModalRoute.of(context)?.isCurrent == true) _guide(failed: true);
+      });
       setState(() => _isListening = true);
       await _speech.listen(
         listenOptions: stt.SpeechListenOptions(
@@ -116,10 +114,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         onResult: (result) {
           if (!mounted ||
               session != _session ||
+              !turn.active ||
               !result.finalResult ||
               ModalRoute.of(context)?.isCurrent != true) {
             return;
           }
+          turn.close();
           _session++;
           setState(() => _isListening = false);
           final digits = spokenMobile(result.recognizedWords);
@@ -128,6 +128,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         },
       );
     } catch (_) {
+      _turn?.close();
       if (mounted) _voiceUnavailable();
     }
   }
@@ -150,7 +151,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   String? _normalizeInput(String raw) {
-    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    final digits = normalizeIndicDigits(raw).replaceAll(RegExp(r'\D'), '');
     if (digits.length == 10 && RegExp(r'^[6-9]').hasMatch(digits)) {
       return "+91$digits";
     } else if (digits.length == 12 &&

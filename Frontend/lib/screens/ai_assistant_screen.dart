@@ -20,7 +20,7 @@ import '../utils/localization.dart';
 import '../core/app_state.dart';
 import '../core/api_config.dart';
 import '../services/tts_service.dart';
-import '../i18n/translations.dart';
+import '../utils/indic_digits.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -326,8 +326,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         turn.close();
         _silences = 0;
         setState(() => isListening = false);
-        if (const {'stop', 'stop listening', 'നിർത്തൂ', 'നിർത്തുക'}
-            .contains(words.toLowerCase())) {
+        if (stopVoice(words)) {
           questionController.clear();
           _endVoice();
           return;
@@ -416,13 +415,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
       await speech.listen(
           onSoundLevelChange: turn.sound,
-          listenOptions: MicTurn.options(supportedLanguages
-                  .where((item) =>
-                      item.englishName == AppState.language ||
-                      item.code == AppState.language)
-                  .map((item) => item.speechLocale)
-                  .firstOrNull ??
-              'en_IN'),
+          listenOptions: MicTurn.options(MicTurn.localeFor(AppState.language)),
           onResult: (result) {
             if (!mounted ||
                 !turn.active ||
@@ -538,16 +531,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           'മുഴുവൻ വിളയ്ക്കും ആദ്യ വാങ്ങുന്നയാൾ എത്ര രൂപ തരും? ഒരു തുക പറയൂ.');
     }
     if (!_comparing) return null;
-    final digits = question
-        .toLowerCase()
-        .replaceFirst(RegExp(r'^(zero|പൂജ്യം|poojyam)[.!]?$'), '0')
-        .replaceAllMapped(
-            RegExp(r'[൦-൯]'), (m) => (m[0]!.codeUnitAt(0) - 0x0D66).toString());
+    final digits = normalizeIndicDigits(question.toLowerCase())
+        .replaceFirst(RegExp(r'^(zero|പൂജ്യം|poojyam)[.!]?$'), '0');
     final amount = RegExp(
             r'^(?:₹\s*)?([0-9]+|[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3})\s*(?:rupees|രൂപ)?[.!]?$')
         .firstMatch(digits);
     if (amount == null) {
-      if (RegExp(r'\d|[൦-൯]').hasMatch(question)) {
+      if (RegExp(r'\d').hasMatch(digits)) {
         return L10n.get(
             'Please say just one whole amount in rupees for the whole lot.',
             'മുഴുവൻ വിളയ്ക്കുമുള്ള തുക രൂപയിൽ ഒറ്റ സംഖ്യയായി പറയൂ.');

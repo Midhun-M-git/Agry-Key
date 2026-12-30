@@ -1,3 +1,4 @@
+import 'indic_digits.dart';
 import 'crop_guide.dart';
 import 'farm_income.dart';
 import 'plot_outlook.dart';
@@ -91,7 +92,7 @@ class PlotDialogue {
   static bool mayContainPrice(String text) => RegExp(
           r'[₹0-9൦-൯]|രൂപ|കിലോ|rupee|\b(?:kg|kilo|rupa|roopa|kilokku|kiloykku)\b',
           caseSensitive: false)
-      .hasMatch(text);
+      .hasMatch(normalizeIndicDigits(text));
 
   static final _amount = RegExp(
       r'^(?:₹\s*|rs\.?\s*)?(\d{1,6}(?:\.\d{1,2})?)(?:\s*(?:rupees?|rs|രൂപ|രൂപയ്ക്ക്|rupa|roopa))?$');
@@ -110,14 +111,17 @@ class PlotDialogue {
 
   final Future<String?> Function(String)? quote;
   String? _requestedCrop;
+  int _lookup = 0;
   Future<String> resolve(String fallback) async {
+    final lookup = _lookup;
     final name = _requestedCrop;
     _requestedCrop = null;
     if (name == null || quote == null) return fallback;
     try {
       final value = await quote!(name).timeout(const Duration(seconds: 5));
       final current = read();
-      if ((current.planted ?? current.suggested) == name &&
+      if (lookup == _lookup &&
+          (current.planted ?? current.suggested) == name &&
           value != null &&
           value.trim().isNotEmpty) {
         return value;
@@ -125,7 +129,16 @@ class PlotDialogue {
     } catch (_) {
       // Keep unavailable quotes distinct from model forecasts.
     }
-    return fallback;
+    final current = read();
+    if (lookup != _lookup || (current.planted ?? current.suggested) != name) {
+      return fallback;
+    }
+    if (current.planted != null) {
+      _pending = _Topic.compare;
+      return '$fallback ${t("Shall I compare two buyer offers after selling costs?", "വിൽപ്പനച്ചെലവ് കഴിഞ്ഞ് രണ്ട് വിലകളും താരതമ്യം ചെയ്യട്ടേ?")}';
+    }
+    if (canCheckOffer?.call() == true) return '$fallback ${askOffer(name)}';
+    return '$fallback ${t("Ask two buyers what they will pay after pickup.", "വണ്ടിക്കൂലി കഴിഞ്ഞ് എത്ര കിട്ടുമെന്ന് രണ്ടു വാങ്ങുന്നവരോട് ചോദിക്കൂ.")}';
   }
 
   _Topic? _pending;
@@ -134,6 +147,7 @@ class PlotDialogue {
   String? _rest;
   String t(String en, String mal) => ml ? mal : en;
   void clear() {
+    _lookup++;
     _surveyCrop = null;
     _offerCrop = null;
     _startComparison = false;
@@ -196,6 +210,7 @@ class PlotDialogue {
   }
 
   String? answer(String words) {
+    _lookup++;
     _requestedCrop = null;
     _startComparison = false;
     final q = CropGuide.clean(words).replaceAll(RegExp(r'[,，\s]+'), ' ').trim();
@@ -256,10 +271,8 @@ class PlotDialogue {
           'വണ്ടിക്കൂലി കഴിഞ്ഞ് കിലോയ്ക്ക് എത്ര കിട്ടുമെന്ന് രണ്ടു പേരോട് ചോദിക്കൂ. വേണമെങ്കിൽ “മറ്റു വിളകൾ” എന്ന് പറയൂ.');
     }
     if ((offer != null || requestedId != null) && data.planted == null) {
-      final input = CropGuide.clean(words)
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .replaceAllMapped(RegExp(r'[൦-൯]'),
-              (m) => (m[0]!.codeUnitAt(0) - 0x0D66).toString());
+      final input = normalizeIndicDigits(CropGuide.clean(words))
+          .replaceAll(RegExp(r'\s+'), ' ');
       final explicit =
           _perKg.firstMatch(input)?[1] ?? _kiloFirst.firstMatch(input)?[1];
       final price = _spokenPrice((explicit ?? input).trim());
@@ -539,6 +552,55 @@ class PlotDialogue {
   }
 }
 
+/// Price-only references. Do not equate milled rice with paddy, or a
+/// different grade, district or a forecast with the farmer's actual offer.
+String? localMarketReply(Iterable<MarketPrice> rows, String commodity,
+    String state, String district, bool ml, DateTime now) {
+  final key = commodity.trim().toLowerCase();
+  if (key.isEmpty || state.trim().isEmpty || district.trim().isEmpty) {
+    return null;
+  }
+  final names = {
+    key,
+    if (key == 'paddy') 'paddy (dhan) common',
+    if (key == 'tapioca' || key == 'cassava') 'cassava / tapioca',
+  };
+  final day = MarketPrice.indiaTime(now).toIso8601String().split('T').first;
+  final today = DateTime.parse('${day}T00:00:00Z');
+  MarketPrice? latest;
+  for (final row in rows) {
+    final date = row.observationDate;
+    if (!row.validated ||
+        row.state != state ||
+        row.district != district ||
+        !names.contains(row.crop.trim().toLowerCase()) ||
+        row.kilogramPrice == null ||
+        date == null ||
+        row.mandi?.trim().isNotEmpty != true ||
+        row.source?.toLowerCase().contains('agmarknet') != true ||
+        RegExp('demo|synthetic|benchmark', caseSensitive: false)
+            .hasMatch(row.source!)) {
+      continue;
+    }
+    final observed = DateTime.tryParse('${date}T00:00:00Z');
+    if (observed == null ||
+        observed.toIso8601String().split('T').first != date ||
+        observed.isAfter(today) ||
+        today.difference(observed).inDays > 7) {
+      continue;
+    }
+    if (row.isLiveAt(now)) return verifiedQuote([row], row.crop, ml);
+    if (latest == null || date.compareTo(latest.observationDate!) > 0) {
+      latest = row;
+    }
+  }
+  if (latest == null) return null;
+  final note = ml
+      ? 'ഇന്നത്തെ വില ഉറപ്പിക്കാനായില്ല.'
+      : 'I couldn’t verify today’s price.';
+  return '$note ${latest.spokenPrice(ml: ml)}';
+}
+
 String? verifiedQuote(Iterable<MarketPrice> prices, String commodity, bool ml) {
   for (final row in prices) {
     if (!row.isLive ||
@@ -555,12 +617,43 @@ String? verifiedQuote(Iterable<MarketPrice> prices, String commodity, bool ml) {
   return null;
 }
 
+bool stopVoice(String words) => const {
+      'stop',
+      'stop listening',
+      'please stop',
+      'നിർത്തൂ',
+      'നിർത്തുക',
+      'നിർത്തു',
+      'നിർത്ത്',
+      'nirthu',
+      'nirthoo',
+      'रुको',
+      'बंद करो',
+      'நிறுத்து',
+      'ನಿಲ್ಲಿಸು',
+      'ఆపు',
+      'থামো',
+      'थांबा',
+      'રોકો',
+      'ਰੁਕੋ',
+      'رکو',
+    }.contains(CropGuide.clean(words));
+
 /// Ignore recognizer fragments copied directly from the loudspeaker.
 bool replyEcho(String spoken, String heard) {
-  String clean(String s) => s
+  String clean(String s) => normalizeIndicDigits(s)
       .toLowerCase()
+      .replaceAll(RegExp(r'(?<=\d),(?=\d)'), '')
+      .replaceAllMapped(RegExp(r'(\d+)\.([0-9]{1,2})(?!\d)'), (m) {
+        final fraction = m[2]!.replaceFirst(RegExp(r'0+$'), '');
+        return fraction.isEmpty ? m[1]! : '${m[1]} $fraction';
+      })
+      .replaceAll(RegExp(r'\b(?:rupees?|rs|per|point)\b|രൂപ|പോയിന്റ്'), ' ')
+      .replaceAll(
+          RegExp(r'\b(?:kilos?|kilograms?)\b|കിലോയ്ക്ക്|കിലോക്ക്|കിലോ'), ' kg ')
       .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}]+', unicode: true), ' ')
       .trim();
+  if (stopVoice(heard)) return false;
   final words = clean(heard);
   return words.isEmpty || ' ${clean(spoken)} '.contains(' $words ');
 }

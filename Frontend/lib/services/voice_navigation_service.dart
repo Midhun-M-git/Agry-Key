@@ -22,7 +22,6 @@ import 'planting_cycle.dart';
 import 'tts_service.dart';
 import 'cloud_speech.dart';
 import 'ai_service.dart';
-import '../i18n/translations.dart';
 
 /// Interaction states for voice navigation
 enum VoiceInteractionState {
@@ -89,15 +88,8 @@ class VoiceNavigationService {
   }
 
   /// BCP-47-ish STT locale for the selected app language.
-  static String get _sttLocaleId {
-    final selected = AppState.selectedLanguage;
-    return supportedLanguages
-            .where((language) =>
-                language.code == selected || language.englishName == selected)
-            .map((language) => language.speechLocale)
-            .firstOrNull ??
-        'en_IN';
-  }
+  static String get _sttLocaleId =>
+      MicTurn.localeFor(AppState.selectedLanguage);
 
   /// Allowlisted command parser for English and Malayalam spoken transcripts.
   static VoiceCommand? parseCommand(String transcript) {

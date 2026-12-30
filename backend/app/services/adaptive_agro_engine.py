@@ -1,5 +1,6 @@
 """Online scalar RLS for plot yield and district market price, kept in separate units."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+import json
 from hashlib import sha256
 import math
 from statistics import median
@@ -8,6 +9,7 @@ from sqlalchemy import func, text
 from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.models.economics import MarketPriceTrend
 from app.models.learning import LearningObservation, OnlineModel
+from app.models.profit import FarmerCropOutcome
 
 
 class AdaptiveAgroEngine:
@@ -59,32 +61,113 @@ def harvest_scope(profile_id, plot_id, crop_id):
     return f"harvest:{profile_id}:{plot_id}:{crop_id}"
 
 
+def _harvest_rows(db, profile_id, plot_id):
+    """Use the recorded area at harvest, never the plot's current acreage."""
+    result = {}
+    rows = db.query(FarmerCropOutcome.actuals_json, FarmerCropOutcome.validation_status).filter_by(
+        farmer_profile_id=profile_id, plot_id=plot_id)
+    for raw, status in rows:
+        try:
+            record = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        event = record.get("observation_id")
+        if not isinstance(event, str) or not event:
+            continue
+        # Duplicate records and rejected harvests cannot substantiate a yield.
+        result[event] = (record if event not in result and status in {"SUBMITTED", "VALIDATED"}
+                         else None)
+    return result
+
+
+def chronological_yields(events, actuals, today):
+    """Replay completed harvests in farm time, including late offline uploads.
+
+    Each error compares a held-back harvest to the mean of strictly earlier
+    harvests. These are retrospective diagnostics on self-reported records.
+    """
+    history = []
+    for event in events:
+        if not isinstance(event, dict) or event.get("confirmed") is not True:
+            return None
+        try:
+            day = date.fromisoformat(event["harvestDate"])
+            if day > today:
+                return None
+            if (today - day).days > 1826:
+                continue
+            record = actuals.get(event["observationId"])
+            if not record or record["harvest_date"] != day.isoformat():
+                return None
+            acres, kg = float(record["acreage"]), float(record["yield_kg"])
+            if (not math.isfinite(acres) or acres <= 0 or not math.isfinite(kg)
+                    or kg < 0 or kg != event["yieldKg"]):
+                return None
+            rate = kg / acres
+            if rate > 150000 * 0.40468564224:
+                return None
+            history.append((day, rate))
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return None
+    history.sort()
+    if (len(history) < 3 or (today - history[-1][0]).days > 730
+            or any((b[0] - a[0]).days < 60 for a, b in zip(history, history[1:]))):
+        return None
+    engine = AdaptiveAgroEngine()
+    for _, rate in history:
+        engine.update(rate)
+    return engine.state, history[-1][0]
+
+
 def plot_yield_evidence(db, profile_id, plot_id, crop_ids):
     """Return only recent, repeat observations from this confirmed plot."""
-    from datetime import date
-
     scopes = {harvest_scope(profile_id, plot_id, crop): crop for crop in crop_ids}
     if not scopes:
         return {}
     today = today_ist()
     evidence = {}
+    actuals = None
     for model in db.query(OnlineModel).filter(OnlineModel.scope.in_(scopes)):
         state = model.state
-        n, mean, error = state.get("n", 0), state.get("weight"), state.get("mae")
-        if (n < 3 or not mean or error is None or not math.isfinite(mean)
-                or not 0 <= error <= mean * 0.30):
+        n = state.get("n", 0)
+        if n < 3:
             continue
-        events = db.query(LearningObservation.payload).filter_by(scope=model.scope).all()
-        dates = sorted(date.fromisoformat(p["harvestDate"]) for (p,) in events if p.get("confirmed"))
-        if (len(dates) != n or dates[-1] > today or (today - dates[-1]).days > 730
-                or (today - dates[0]).days > 1826
-                or any((b - a).days < 60 for a, b in zip(dates, dates[1:]))):
+        events = [p for (p,) in db.query(LearningObservation.payload).filter_by(scope=model.scope)]
+        if len(events) != n or not all(isinstance(p, dict) for p in events):
+            continue
+        diagnostics = {}
+        if any("observationId" in event for event in events):
+            if actuals is None:
+                actuals = _harvest_rows(db, profile_id, plot_id)
+            replay = chronological_yields(events, actuals, today)
+            if not replay:
+                continue
+            state, latest = replay
+            diagnostics = {"walk_forward_mae_kg_acre": round(state["mae"], 2),
+                           "walk_forward_checks": state["errors"]}
+        else:
+            # Legacy aggregates can lack linked per-harvest acreage. Preserve
+            # their original consistency gate without claiming replay results.
+            try:
+                dates = sorted(date.fromisoformat(p["harvestDate"]) for p in events if p.get("confirmed"))
+            except (KeyError, ValueError, TypeError):
+                continue
+            if (len(dates) != n or dates[-1] > today or (today - dates[-1]).days > 730
+                    or (today - dates[0]).days > 1826
+                    or any((b - a).days < 60 for a, b in zip(dates, dates[1:]))):
+                continue
+            latest = dates[-1]
+        mean, error = state.get("weight"), state.get("mae")
+        if (not mean or error is None or not math.isfinite(mean)
+                or not 0 <= error <= mean * 0.30):
             continue
         tonnes = mean / 1000 / 0.40468564224
         if 0 < tonnes <= 150:
             evidence[scopes[model.scope]] = {
-                "yield_t_ha": round(tonnes, 3), "harvests": n,
-                "latest": dates[-1].isoformat(), "source": "FARMER_CONFIRMED",
+                "yield_t_ha": round(tonnes, 3), "harvests": state["n"],
+                "latest": latest.isoformat(), "source": "FARMER_CONFIRMED", **diagnostics,
             }
     return evidence
 

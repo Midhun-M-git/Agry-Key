@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../i18n/translations.dart';
 import 'package:flutter/material.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
@@ -18,7 +19,16 @@ class MicTurn {
       ended(error);
     }
 
-    speech.errorListener = (error) => finish(error.errorMsg);
+    speech.errorListener = (error) {
+      if (!active) return;
+      final reason = error.errorMsg;
+      // A final transcript can still follow a native silence callback.
+      if (reason.contains('no_match') || reason.contains('speech_timeout')) {
+        _end ??= Timer(const Duration(milliseconds: 900), () => finish(reason));
+      } else {
+        finish(reason);
+      }
+    };
     speech.statusListener = (status) {
       if (!active) return;
       if (status == 'done' || status == 'notListening') {
@@ -42,6 +52,18 @@ class MicTurn {
     final speech = stt.SpeechToText();
     speech.errorListener = null;
     speech.statusListener = null;
+  }
+
+  static String localeFor(String preference) {
+    final key = preference.trim().toLowerCase().replaceAll('-', '_');
+    return supportedLanguages
+            .where((l) =>
+                l.englishName.toLowerCase() == key ||
+                l.code == key ||
+                l.speechLocale.toLowerCase() == key)
+            .firstOrNull
+            ?.speechLocale ??
+        'en_IN';
   }
 
   static stt.SpeechListenOptions options(String locale) =>

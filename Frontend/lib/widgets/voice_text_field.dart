@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/tts_service.dart';
+import '../services/mic_turn.dart';
+import '../core/app_state.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 class VoiceTextField extends StatefulWidget {
@@ -35,6 +37,7 @@ class _VoiceTextFieldState extends State<VoiceTextField> {
   }
 
   bool _starting = false;
+  MicTurn? _turn;
 
   void _reset() {
     if (mounted && isListening) setState(() => isListening = false);
@@ -56,31 +59,38 @@ class _VoiceTextFieldState extends State<VoiceTextField> {
     try {
       if (widget.onVoiceSubmitted != null) await TTSService.stop();
       if (!mounted) return;
-      final available = await speech.initialize(
-        onStatus: (s) {
-          if (s == 'done' || s == 'notListening') _reset();
-        },
-        onError: (_) => _unavailable(),
-      );
+      final available = await speech.initialize();
       if (!mounted) return;
       if (!available) {
         _unavailable();
         return;
       }
+      final turn = _turn = MicTurn();
+      turn.bind(speech, (error) {
+        if (!mounted || _turn != turn) return;
+        if (error == null) {
+          _reset();
+        } else {
+          _unavailable();
+        }
+      });
       setState(() => isListening = true);
       await speech.listen(
-        listenOptions: stt.SpeechListenOptions(
-            localeId: Localizations.localeOf(context).languageCode == 'ml'
-                ? 'ml_IN'
-                : 'en_IN'),
+        listenOptions:
+            MicTurn.options(MicTurn.localeFor(AppState.selectedLanguage)),
         onResult: (result) {
-          if (!mounted) return;
+          if (!mounted ||
+              !turn.active ||
+              ModalRoute.of(context)?.isCurrent != true) {
+            return;
+          }
           final text = result.recognizedWords;
           widget.controller.value = TextEditingValue(
               text: text,
               selection: TextSelection.collapsed(offset: text.length));
           widget.onChanged?.call(text);
           if (result.finalResult) {
+            turn.close();
             _reset();
             if (text.trim().isNotEmpty &&
                 ModalRoute.of(context)?.isCurrent == true) {
@@ -90,6 +100,7 @@ class _VoiceTextFieldState extends State<VoiceTextField> {
         },
       );
     } catch (_) {
+      _turn?.close();
       _unavailable();
     } finally {
       _starting = false;
@@ -97,18 +108,25 @@ class _VoiceTextFieldState extends State<VoiceTextField> {
   }
 
   Future<void> stopListening() async {
+    final turn = _turn;
+    if (turn == null || !turn.active) {
+      _reset();
+      return;
+    }
     try {
       await speech.stop();
     } catch (_) {
       _unavailable();
     } finally {
-      _reset();
+      if (identical(_turn, turn)) _reset();
     }
   }
 
   @override
   void dispose() {
-    if (isListening) speech.cancel().catchError((Object _) {});
+    final active = _turn?.active == true;
+    _turn?.close();
+    if (active) speech.cancel().catchError((Object _) {});
     super.dispose();
   }
 

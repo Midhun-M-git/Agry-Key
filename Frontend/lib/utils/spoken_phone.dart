@@ -1,3 +1,5 @@
+import 'indic_digits.dart';
+
 /// Accept only an unambiguous Indian mobile number, never a partial transcript.
 String? spokenMobile(String transcript) {
   const words = [
@@ -18,12 +20,8 @@ String? spokenMobile(String transcript) {
       digits[names[i]] = i.toString();
     }
   }
-  final text = transcript
-      .toLowerCase()
-      .trim()
-      .replaceFirst(RegExp(r'^\+'), '')
-      .replaceAllMapped(RegExp('[൦-൯௦-௯०-९]'),
-          (m) => (m[0]!.codeUnitAt(0) % 16 - 6).toString());
+  final text = normalizeIndicDigits(
+      transcript.toLowerCase().trim().replaceFirst(RegExp(r'^\+'), ''));
   final number =
       text.split(RegExp(r'[\s(),.-]+')).map((w) => digits[w] ?? w).join();
   return RegExp(r'^(?:91|0)?([6-9][0-9]{9})$').firstMatch(number)?.group(1);

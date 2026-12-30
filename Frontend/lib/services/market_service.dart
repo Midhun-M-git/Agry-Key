@@ -16,6 +16,8 @@ class MarketPrice {
   final String? source;
   final String? observationDate;
   final bool _verifiedLive;
+  final bool validated;
+  final String? state, district;
 
   static DateTime indiaTime(DateTime instant) =>
       instant.toUtc().add(const Duration(hours: 5, minutes: 30));
@@ -59,9 +61,10 @@ class MarketPrice {
       description(ml: ml),
       if (mandi?.trim().isNotEmpty == true) mandi!,
       if (observationDate != null) observationDate!,
-      ml ? 'ഒരു ${basis}യ്ക്ക് $amount രൂപ' : '$amount rupees per $basis',
-      ml ? 'വിൽക്കും മുമ്പ് ഇന്നത്തെ വില ചോദിച്ച് ഉറപ്പാക്കുക' :
-          'Confirm today’s price with the buyer before selling',
+      ml ? 'ഒരു $basisയ്ക്ക് $amount രൂപ' : '$amount rupees per $basis',
+      ml
+          ? 'വിൽക്കും മുമ്പ് ഇന്നത്തെ വില ചോദിച്ച് ഉറപ്പാക്കുക'
+          : 'Confirm today’s price with the buyer before selling',
     ].join('. ');
   }
 
@@ -75,6 +78,9 @@ class MarketPrice {
     this.mandi,
     this.source,
     this.observationDate,
+    this.validated = false,
+    this.state,
+    this.district,
     bool isLive = false,
   }) : _verifiedLive = isLive;
 
@@ -91,8 +97,9 @@ class MarketPrice {
       parts.add(cleanVariety);
     }
     if (cleanGrade.isNotEmpty) {
-      final normalizedGrade =
-          cleanGrade.replaceFirst(RegExp(r'^grade\s+', caseSensitive: false), '').trim();
+      final normalizedGrade = cleanGrade
+          .replaceFirst(RegExp(r'^grade\s+', caseSensitive: false), '')
+          .trim();
       if (normalizedGrade.toUpperCase() == 'FAQ') {
         parts.add(ml ? 'സാധാരണ ഗുണമേന്മ' : 'Standard');
       } else {
@@ -146,6 +153,9 @@ class MarketPrice {
           : double.tryParse('${rawChange ?? ''}'),
       mandi: json['mandi']?.toString() ?? json['mandi_name']?.toString(),
       source: source,
+      validated: json['validation_status'] == 'VALID',
+      state: json['state']?.toString().trim(),
+      district: json['district']?.toString().trim(),
       observationDate: observation,
       isLive: json['is_live'] == true &&
           json['is_fresh'] != false &&
