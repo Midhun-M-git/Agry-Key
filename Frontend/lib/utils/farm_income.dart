@@ -112,15 +112,15 @@ class SurveyMargin {
   String? buyerTarget(bool ml) {
     final kg = saleKg;
     if (kg == null || kg <= 0 || !kg.isFinite) return null;
-    final floor = ((paidCost / kg * 100).ceil() / 100).toStringAsFixed(2);
-    if (harvests > 0) {
-      return ml
-          ? 'ഈ സ്ഥലത്തെ $harvests വിളവെടുപ്പുകൾ പ്രകാരം പണച്ചെലവിന് ₹$floor/കിലോ. വണ്ടിക്കൂലി വേറെ.'
-          : 'From $harvests harvests here, ₹$floor/kg covers past paid costs before delivery.';
-    }
+    final floor = ((cost / kg * 100).ceil() / 100).toStringAsFixed(2);
+    final source = harvests > 0
+        ? (ml
+            ? 'ഈ സ്ഥലത്തെ $harvests വിളവെടുപ്പുകൾ'
+            : '$harvests harvests here')
+        : (ml ? 'പഴയ ജില്ലാ വിളവ്' : 'past district yields');
     return ml
-        ? 'പഴയ വിളവിൽ പണച്ചെലവ് മാത്രം കിട്ടാൻ ₹$floor/കിലോ. വണ്ടിക്കൂലി വേറെ.'
-        : 'At past yields, ₹$floor/kg covers paid costs only, before delivery.';
+        ? '$source പ്രകാരം പഴയ മുഴുവൻ ചെലവിന് കിലോയ്ക്ക് ₹$floor വേണം. വണ്ടിക്കൂലി വേറെ.'
+        : 'Based on $source, ₹$floor/kg covers past full costs before delivery.';
   }
 
   String? offer(double price, bool ml) {

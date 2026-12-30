@@ -54,17 +54,7 @@ class MicTurn {
     speech.statusListener = null;
   }
 
-  static String localeFor(String preference) {
-    final key = preference.trim().toLowerCase().replaceAll('-', '_');
-    return supportedLanguages
-            .where((l) =>
-                l.englishName.toLowerCase() == key ||
-                l.code == key ||
-                l.speechLocale.toLowerCase() == key)
-            .firstOrNull
-            ?.speechLocale ??
-        'en_IN';
-  }
+  static String localeFor(String preference) => speechLocaleFor(preference);
 
   static stt.SpeechListenOptions options(String locale) =>
       stt.SpeechListenOptions(

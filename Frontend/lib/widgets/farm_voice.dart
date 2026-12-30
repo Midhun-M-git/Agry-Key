@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/mic_turn.dart';
+import '../services/tts_service.dart';
 
 class FarmInvitation extends StatelessWidget {
   final bool ml;
@@ -53,6 +54,7 @@ class FarmVoice extends StatelessWidget {
   final VoidCallback? replay, settings, retry, tools, online, live;
   final bool interruptible;
   final ValueChanged<bool>? answer;
+  final ValueChanged<String>? quickQuestion;
   final VoidCallback? budget;
   final bool entering;
   const FarmVoice(
@@ -71,6 +73,7 @@ class FarmVoice extends StatelessWidget {
       this.live,
       this.interruptible = false,
       this.answer,
+      this.quickQuestion,
       this.settings,
       this.retry,
       this.replay});
@@ -92,7 +95,9 @@ class FarmVoice extends StatelessWidget {
     final action = listening || phase == VoicePhase.connecting
         ? t('Pause', 'താൽക്കാലികമായി നിർത്തൂ')
         : label;
-    final size = (MediaQuery.sizeOf(context).height * 0.26).clamp(102.0, 216.0);
+    final size = quickQuestion == null
+        ? (MediaQuery.sizeOf(context).height * 0.26).clamp(102.0, 216.0)
+        : 88.0;
     return Scaffold(
         backgroundColor: const Color(0xff092922),
         body: DecoratedBox(
@@ -222,7 +227,10 @@ class FarmVoice extends StatelessWidget {
                                                                                 : Icons.mic_none_rounded,
                                                                         color: const Color(0xff144f3c),
                                                                         size: size * .34)))))),
-                                            const SizedBox(height: 36),
+                                            SizedBox(
+                                                height: quickQuestion == null
+                                                    ? 36
+                                                    : 10),
                                             Text(label,
                                                 textAlign: TextAlign.center,
                                                 style: const TextStyle(
@@ -237,6 +245,71 @@ class FarmVoice extends StatelessWidget {
                                                     color: Colors.white,
                                                     fontSize: 21,
                                                     height: 1.5)),
+                                            if (quickQuestion != null)
+                                              const SizedBox(height: 12),
+                                            if (quickQuestion != null)
+                                              Wrap(
+                                                  alignment:
+                                                      WrapAlignment.center,
+                                                  spacing: 8,
+                                                  runSpacing: 6,
+                                                  children: [
+                                                    for (final item in [
+                                                      (
+                                                        Icons.grass,
+                                                        t('My farm',
+                                                            'എന്റെ കൃഷി'),
+                                                        t('What should I do',
+                                                            'എന്ത് ചെയ്യണം')
+                                                      ),
+                                                      (
+                                                        Icons.currency_rupee,
+                                                        t('Profit', 'ലാഭം'),
+                                                        t('How much profit',
+                                                            'ലാഭം എത്ര')
+                                                      ),
+                                                      (
+                                                        Icons.umbrella,
+                                                        t('Rain', 'മഴ'),
+                                                        t('Will it rain',
+                                                            'മഴ പെയ്യുമോ')
+                                                      ),
+                                                      (
+                                                        Icons.storefront,
+                                                        t('Price', 'വില'),
+                                                        t('Price today',
+                                                            'ഇന്നത്തെ വില')
+                                                      ),
+                                                      (
+                                                        Icons.balance,
+                                                        t('Buyers',
+                                                            'വാങ്ങുന്നവർ'),
+                                                        t('Compare offers',
+                                                            'വില താരതമ്യം ചെയ്യൂ')
+                                                      ),
+                                                    ])
+                                                      OutlinedButton.icon(
+                                                          style: OutlinedButton.styleFrom(
+                                                              foregroundColor:
+                                                                  Colors.white,
+                                                              minimumSize:
+                                                                  const Size(
+                                                                      48, 52),
+                                                              side: const BorderSide(
+                                                                  color: Colors
+                                                                      .white54)),
+                                                          onPressed: () =>
+                                                              quickQuestion!(
+                                                                  item.$3),
+                                                          onLongPress: () =>
+                                                              TTSService.speak(
+                                                                  item.$3,
+                                                                  language: ml
+                                                                      ? 'ml'
+                                                                      : 'en'),
+                                                          icon: Icon(item.$1, color: const Color(0xffe9ff93)),
+                                                          label: Text(item.$2))
+                                                  ]),
                                             if (answer != null)
                                               Wrap(
                                                   alignment:
@@ -314,7 +387,9 @@ class FarmVoice extends StatelessWidget {
                                                       'വീണ്ടും ശ്രമിക്കാം'))),
                                             const SizedBox(height: 16),
                                             if (phase == VoicePhase.listening ||
-                                                phase == VoicePhase.paused)
+                                                (phase == VoicePhase.paused &&
+                                                    quickQuestion == null &&
+                                                    !entering))
                                               Padding(
                                                 padding: const EdgeInsets.only(
                                                     bottom: 12),

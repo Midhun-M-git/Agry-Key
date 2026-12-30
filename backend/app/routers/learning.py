@@ -1,5 +1,5 @@
 """Authenticated harvest submissions. Single and offline paths use the same transaction."""
-from datetime import date
+from datetime import date, timedelta
 from hashlib import sha256
 from math import isclose
 from decimal import Decimal
@@ -104,32 +104,56 @@ class PlantingUpdate(BaseModel):
     weights: dict[str, float] = Field(min_length=1, max_length=6)
 
 
-def district_model(db, profile):
-    month = today_ist().isoformat()[:7]
-    region = (profile.state.strip().casefold(), profile.district.strip().casefold())
-    if not all(region):
-        return {}
-    key = sha256(repr(region).encode()).hexdigest()
+def _valid_mix(weights):
+    return (isinstance(weights, dict) and bool(weights) and weights.keys() <= CROPS
+            and all(type(v) in (float, int) and 0 <= v <= 1 for v in weights.values())
+            and isclose(sum(weights.values()), 1.0, abs_tol=1e-6))
+
+
+def _concentrated(db, key, month):
     prefix = f"mix:{month}:{key}:"
     totals = dict.fromkeys(CROPS, 0.0)
     n = 0
     for (state,) in db.query(OnlineModel.state).filter(OnlineModel.scope.startswith(prefix)).yield_per(256):
+        # An unreadable legacy report must not count toward the disclosure threshold.
+        if not _valid_mix(state):
+            continue
         n += 1
         for crop, weight in state.items():
             totals[crop] += weight
     if n < 20:
+        return None
+    return {c for c in CROPS - {"other"} if totals[c] >= 0.4 * n - 1e-10}
+
+
+def district_model(db, profile):
+    today = today_ist()
+    month = today.strftime("%Y-%m")
+    region = ((profile.state or "").strip().casefold(), (profile.district or "").strip().casefold())
+    if not all(region):
         return {}
-    return {"month": month, "state": profile.state, "district": profile.district,
-            "concentrated": sorted(c for c in CROPS - {"other"} if totals[c] >= 0.4 * n - 1e-10)}
+    key = sha256(repr(region).encode()).hexdigest()
+    current = _concentrated(db, key, month)
+    if current is None:
+        return {}
+    result = {"month": month, "state": profile.state, "district": profile.district,
+              "concentrated": sorted(current)}
+    if current:
+        previous = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+        earlier = _concentrated(db, key, previous)
+        if earlier is not None:
+            # Each month qualifies independently. Return no participant counts,
+            # individual weights or forecasts of regional prices or supply.
+            result["repeated"] = sorted(current & earlier)
+    return result
 
 
 @router.post("/planting-model")
 def planting_update(item: PlantingUpdate, profile=Depends(get_authorized_farmer_profile), db: Session = Depends(get_db)):
     weights = item.weights
-    if (not weights.keys() <= CROPS or min(weights.values()) < 0
-            or not isclose(sum(weights.values()), 1.0, abs_tol=1e-6)):
+    if not _valid_mix(weights):
         raise HTTPException(422, "Invalid crop distribution")
-    region = (profile.state.strip().casefold(), profile.district.strip().casefold())
+    region = ((profile.state or "").strip().casefold(), (profile.district or "").strip().casefold())
     if not all(region):
         raise HTTPException(422, "Missing district")
     key = sha256(repr(region).encode()).hexdigest()

@@ -90,6 +90,30 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         failed: _networkFailed || _adviceVersion == version);
   }
 
+  String _priceForPlot(String crop, DateTime now, bool ml) {
+    return priceOutlook(_homeDataStatus, crop, now, ml) ??
+        SupportPrice.lookup(_place.state, marketCropQuery(crop), now)
+            ?.speak(ml) ??
+        (ml
+            ? 'വില പ്രവചിക്കാൻ വിവരങ്ങൾ പോരാ.'
+            : 'No verified price forecast yet.');
+  }
+
+  String _growingSummary(String crop, bool ml) {
+    final now = DateTime.now();
+    final rain = _weatherCached
+        ? null
+        : rainOutlook(_weatherData?.upcoming(now) ?? [], now, ml,
+            planted: true);
+    return [
+      cropLabel(crop, ml),
+      rain,
+      sellingStep(crop, ml),
+      incomeSteps(_plotProfile, crop, ml).values.firstOrNull,
+      _priceForPlot(crop, now, ml)
+    ].whereType<String>().join(' ');
+  }
+
   void _announceAdvice(String key) {
     if (_announcedAdvicePlot == key) {
       return;
@@ -113,15 +137,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final ml = context.l10n.isMalayalam;
       if (_planted != null) {
         _announcedAdvicePlot = key;
-        _read([
-          cropLabel(_planted!, ml),
-          sellingStep(_planted!, ml),
-          incomeSteps(_plotProfile, _planted!, ml).values.firstOrNull,
-          if (!_weatherCached)
-            rainOutlook(_weatherData?.upcoming(DateTime.now()) ?? [],
-                DateTime.now(), ml),
-          priceOutlook(_homeDataStatus, _planted!, DateTime.now(), ml)
-        ].whereType<String>().join('. '));
+        _read(_growingSummary(_planted!, ml));
         return;
       }
       final choice = _optionsKey.currentState?.firstChoice ?? '';
@@ -320,19 +336,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           icon: const Icon(Icons.map_outlined),
           label: Text(ml ? 'കൃഷിയിടം തിരഞ്ഞെടുക്കൂ' : 'Choose a plot'));
     }
-    final forecast =
-        crop == null ? null : priceOutlook(_homeDataStatus, crop, now, ml);
     final sale = crop == null ? '' : sellingStep(crop, ml);
     final extras = crop == null
         ? <String>[]
         : incomeSteps(_plotProfile, crop, ml).values.toList();
-    final price = forecast ??
-        (crop == null
-            ? null
-            : SupportPrice.lookup(_place.state, crop, now)?.speak(ml)) ??
-        (ml
-            ? 'വില പ്രവചിക്കാൻ വിവരങ്ങൾ പോരാ.'
-            : 'No verified price forecast yet.');
+    final price = crop == null ? '' : _priceForPlot(crop, now, ml);
     return Card(
         color: Colors.white,
         child: Padding(
@@ -351,6 +359,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             ? 'നട്ട വിള • ${cropLabel(crop, ml)}'
                             : 'Growing $crop',
                         style: Theme.of(context).textTheme.titleLarge),
+                    if (rain != null) Text(rain),
                     Text(sale, style: Theme.of(context).textTheme.titleMedium),
                     if (extras.isNotEmpty) ...[
                       const SizedBox(height: 8),
@@ -373,7 +382,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                         onPressed: () => _read(text)))
                             ])
                     ],
-                    if (rain != null) Text(rain),
                     Text(price),
                     FilledButton.icon(
                         icon: const Icon(Icons.mic),
@@ -383,13 +391,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     TextButton.icon(
                         icon: const Icon(Icons.volume_up),
                         label: Text(ml ? 'കേൾക്കാം' : 'Listen'),
-                        onPressed: () => _read([
-                              cropLabel(crop, ml),
-                              sale,
-                              if (extras.isNotEmpty) extras.first,
-                              if (rain != null) rain,
-                              price
-                            ].join('. '))),
+                        onPressed: () => _read(_growingSummary(crop, ml))),
                     OutlinedButton.icon(
                         icon: const Icon(Icons.storefront),
                         label: Text(ml ? 'വിപണി വില' : 'Check market prices'),
@@ -1193,7 +1195,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               return (
                 planted: same ? _planted : null,
                 suggested: same ? options?.suggestedCrop : null,
-                summary: same ? options?.summaryForHome ?? '' : '',
+                summary: !same
+                    ? ''
+                    : _planted == null
+                        ? options?.summaryForHome ?? ''
+                        : _growingSummary(_planted!, ml),
                 reason: same ? options?.suggestedReason : null,
                 rain: !same || _weatherCached
                     ? null
@@ -1284,7 +1290,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   fieldStatus: market ? null : () => _soilMessage,
                   screenSummary: () => market
                       ? _prices.currentState?.summary
-                      : _optionsKey.currentState?.seasonalSummary,
+                      : !mounted || plotId != _homePlotId
+                          ? null
+                          : _planted != null
+                              ? _growingSummary(_planted!, ml)
+                              : _optionsKey.currentState?.summaryForHome,
                 )));
     if (mounted && planting != null && !market) await _choosePlanting(planting);
   }

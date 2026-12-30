@@ -20,7 +20,7 @@ import '../utils/localization.dart';
 import '../core/app_state.dart';
 import '../core/api_config.dart';
 import '../services/tts_service.dart';
-import '../utils/indic_digits.dart';
+import '../utils/buyer_comparison.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -101,10 +101,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   String? _notice;
   bool _micUnavailable = false;
   bool _cloudBusy = false;
-  final _offers = <int>[];
+  late final _offers = BuyerComparison(_budget.ml);
   late final _budget =
       PlotBudget(AppState.language == 'Malayalam' || AppState.language == 'ml');
-  bool _comparing = false;
+  bool get _comparing => _offers.active;
   bool get _enteringAmount =>
       _comparing ||
       _budget.active ||
@@ -207,7 +207,6 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     _playing = '';
     if (!keepQuestion) {
       widget.plotDialogue?.clear();
-      _comparing = false;
       _budget.clear();
       _offers.clear();
     }
@@ -278,6 +277,14 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         TTSService.speak(L10n.get(
             'You can tap the green tick for yes or the cross for no.',
             'വേണമെങ്കിൽ പച്ച ടിക്ക് തൊടൂ. വേണ്ടെങ്കിൽ കുരിശ് തൊടൂ.'));
+        return;
+      }
+      if (_voiceView && widget.plotDialogue != null) {
+        final hint = L10n.get(
+            'Tap a picture for your field, profit, rain or prices. Hold it to hear the question.',
+            'കൃഷി, ലാഭം, മഴ, വില എന്നിവയ്ക്ക് ചിത്രം തൊടൂ. ചോദ്യം കേൾക്കാൻ അമർത്തിപ്പിടിക്കൂ.');
+        setState(() => _notice = hint);
+        TTSService.speak(hint);
         return;
       }
       TTSService.speak(L10n.get(
@@ -484,7 +491,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   }
 
   Future<void> _repeatOnline() async {
-    if (_cloudBusy || isListening || _isLoading) return;
+    if (_cloudBusy || isListening || _isLoading || _enteringAmount) return;
     final session = ++_micSession;
     setState(() => _cloudBusy = true);
     await TTSService.stop();
@@ -512,76 +519,6 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       _speak = !TTSService.isMuted;
     });
     await _sendQuestion(words);
-  }
-
-  String? _compareOffers(String question) {
-    if (const {
-      'compare offers',
-      'compare buyers',
-      'which buyer pays more',
-      'ആരാണ് കൂടുതൽ തരുന്നത്',
-      'വില താരതമ്യം ചെയ്യൂ',
-      'വില താരതമ്യം ചെയ്യാം',
-      'vila tharathamyam cheyyam'
-    }.contains(CropGuide.clean(question))) {
-      _offers.clear();
-      _comparing = true;
-      return L10n.get(
-          'For the whole lot, how many rupees will the first buyer pay? Say one whole number.',
-          'മുഴുവൻ വിളയ്ക്കും ആദ്യ വാങ്ങുന്നയാൾ എത്ര രൂപ തരും? ഒരു തുക പറയൂ.');
-    }
-    if (!_comparing) return null;
-    final digits = normalizeIndicDigits(question.toLowerCase())
-        .replaceFirst(RegExp(r'^(zero|പൂജ്യം|poojyam)[.!]?$'), '0');
-    final amount = RegExp(
-            r'^(?:₹\s*)?([0-9]+|[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3})\s*(?:rupees|രൂപ)?[.!]?$')
-        .firstMatch(digits);
-    if (amount == null) {
-      if (RegExp(r'\d').hasMatch(digits)) {
-        return L10n.get(
-            'Please say just one whole amount in rupees for the whole lot.',
-            'മുഴുവൻ വിളയ്ക്കുമുള്ള തുക രൂപയിൽ ഒറ്റ സംഖ്യയായി പറയൂ.');
-      }
-      _comparing = false;
-      _offers.clear();
-      return null;
-    }
-    final value = int.tryParse(amount[1]!.replaceAll(',', ''));
-    if (value == null ||
-        value > 1000000000 ||
-        (_offers.length.isEven && value == 0)) {
-      return L10n.get('Please check that amount and say it again.',
-          'തുക പരിശോധിച്ച് വീണ്ടും പറയൂ.');
-    }
-    _offers.add(value);
-    if (_offers.length == 2) {
-      return L10n.get(
-          'For the same lot, how many rupees will the second buyer pay?',
-          'അതേ അളവിന് രണ്ടാമത്തെ വാങ്ങുന്നയാൾ എത്ര രൂപ തരും?');
-    }
-    if (_offers.length < 4) {
-      return L10n.get(
-          'For $value rupees, what is the total transport cost and deductions? Say zero if none.',
-          '$value രൂപയ്ക്ക് വണ്ടിക്കൂലിയും കിഴിവുകളും കൂടി എത്ര രൂപ? ഇല്ലെങ്കിൽ പൂജ്യം പറയൂ.');
-    }
-    final first = _offers[0] - _offers[1], second = _offers[2] - _offers[3];
-    _comparing = false;
-    _offers.clear();
-    final difference = (first - second).abs();
-    final best = first <= 0 && second <= 0
-        ? L10n.get(
-            'Neither leaves money after selling costs. Ask for another offer.',
-            'വിൽപ്പനച്ചെലവ് കഴിഞ്ഞാൽ രണ്ടിലും തുക ബാക്കിയില്ല. വേറെ വില ചോദിക്കൂ.')
-        : first == second
-            ? L10n.get('Both are equal.', 'രണ്ടും തുല്യമാണ്.')
-            : first > second
-                ? L10n.get('The first pays $difference rupees more.',
-                    'ആദ്യത്തേതിൽ $difference രൂപ കൂടുതൽ കിട്ടും.')
-                : L10n.get('The second pays $difference rupees more.',
-                    'രണ്ടാമത്തേതിൽ $difference രൂപ കൂടുതൽ കിട്ടും.');
-    return L10n.get(
-        'After selling costs, the first leaves $first rupees and the second $second rupees. $best Growing costs still need to come off.',
-        'വിൽപ്പനച്ചെലവ് കഴിഞ്ഞ് ആദ്യത്തേതിൽ $first രൂപയും രണ്ടാമത്തേതിൽ $second രൂപയും ബാക്കി. $best കൃഷിച്ചെലവ് കൂടി കുറയ്ക്കണം.');
   }
 
   Future<void> _sendQuestion(String text) async {
@@ -733,11 +670,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               RegExp(r'how is|how.s|doing|എങ്ങനെ|എങ്ങന|engh?ane|enghne|pokunnu')
                   .hasMatch(q);
       if (PlotBudget.requested(question)) {
-        _comparing = false;
         _offers.clear();
       }
       final comparison = _budget.reply(question) ??
-          _compareOffers(startComparison ? 'compare offers' : question);
+          _offers.reply(startComparison ? 'compare offers' : question);
       if (localTurn != null) {
         localOnly = true;
         _messages.last['localOnly'] = true;
@@ -950,10 +886,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     }
   }
 
-  Future<void> _answerTap(bool yes) async {
-    if (_isLoading ||
-        _cloudBusy ||
-        widget.plotDialogue?.awaitingAnswer != true) {
+  Future<void> _answerTap(bool yes) =>
+      _quickQuestion(yes ? L10n.get('yes', 'വേണം') : L10n.get('no', 'വേണ്ട'));
+
+  Future<void> _quickQuestion(String question) async {
+    if (_isLoading || _cloudBusy || widget.plotDialogue == null) {
       return;
     }
     final generation = ++_generation;
@@ -975,8 +912,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    await _sendQuestion(
-        yes ? L10n.get('yes', 'വേണം') : L10n.get('no', 'വേണ്ട'));
+    await _sendQuestion(question);
   }
 
   Future<void> _resumeVoice({String? replay}) async {
@@ -1008,22 +944,51 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   Future<void> _budgetTap() async {
     var input = 'check profit';
     if (_enteringAmount) {
+      String? unit;
       final value = await showDialog<String>(
         context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text(widget.plotDialogue?.awaitingOffer == true
-              ? L10n.get(
-                  'Buyer’s price per kilo (₹)', 'കിലോയ്ക്ക് കിട്ടുന്ന വില (₹)')
-              : _comparing
-                  ? _messages.last['text'] as String
-                  : _budget.prompt),
-          content: TextField(
-            autofocus: true,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            textInputAction: TextInputAction.done,
-            onSubmitted: (s) => Navigator.pop(dialog, s),
-          ),
-        ),
+        builder: (dialog) => StatefulBuilder(
+            builder: (context, change) => AlertDialog(
+                  scrollable: true,
+                  title: Text(widget.plotDialogue?.awaitingOffer == true
+                      ? L10n.get('Buyer’s price per kilo (₹)',
+                          'കിലോയ്ക്ക് കിട്ടുന്ന വില (₹)')
+                      : _comparing
+                          ? _offers.prompt
+                          : _budget.prompt),
+                  content: Column(mainAxisSize: MainAxisSize.min, children: [
+                    if (_offers.choosingUnit)
+                      Wrap(spacing: 6, children: [
+                        for (final choice in [
+                          ('', L10n.get('Total', 'ആകെ')),
+                          ('kg', L10n.get('Per kg', 'കിലോയ്ക്ക്')),
+                          ('litre', L10n.get('Per litre', 'ലിറ്ററിന്')),
+                          ('egg', L10n.get('Per egg', 'മുട്ടയ്ക്ക്'))
+                        ])
+                          ChoiceChip(
+                              label: Text(choice.$2),
+                              selected: unit == choice.$1,
+                              onSelected: (_) =>
+                                  change(() => unit = choice.$1)),
+                      ]),
+                    TextField(
+                      autofocus: true,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      textInputAction: TextInputAction.done,
+                      decoration: InputDecoration(
+                          hintText: _offers.choosingUnit && unit == null
+                              ? L10n.get('Choose a unit', 'അളവ് തിരഞ്ഞെടുക്കൂ')
+                              : null),
+                      enabled: !_offers.choosingUnit || unit != null,
+                      onSubmitted: (s) => Navigator.pop(
+                          dialog,
+                          unit == null || unit!.isEmpty
+                              ? s
+                              : '${s.trim()} per $unit'),
+                    )
+                  ]),
+                )),
       );
       if (!mounted ||
           !_enteringAmount ||
@@ -1196,6 +1161,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                       !_isLoading
                   ? _answerTap
                   : null,
+              quickQuestion: phase == VoicePhase.paused &&
+                      !_cloudBusy &&
+                      !_enteringAmount &&
+                      widget.plotDialogue != null &&
+                      !widget.plotDialogue!.awaitingAnswer
+                  ? _quickQuestion
+                  : null,
               interruptible: _interruptible,
               live: () async {
                 if (_interruptible) {
@@ -1240,6 +1212,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               place: farmDistrict,
               phase: phase,
               online: phase == VoicePhase.paused &&
+                      !_enteringAmount &&
                       _notice != null &&
                       !_micUnavailable &&
                       !_cloudBusy

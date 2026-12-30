@@ -59,7 +59,18 @@ class _LanguageSelectionScreenState
         switch (code) {
           'ml' => 'മലയാളം. തുടരാൻ താഴെയുള്ള പച്ച ബട്ടൺ അമർത്തൂ.',
           'ta' => 'தமிழ். தொடர கீழே உள்ள பச்சை பொத்தானை அழுத்துங்கள்.',
-          _ => 'English. Tap the green button below to continue.',
+          'en' => 'English. Tap the green button below to continue.',
+          'hi' => 'हिन्दी। आगे बढ़ने के लिए नीचे हरा बटन दबाएँ।',
+          'kn' => 'ಕನ್ನಡ. ಮುಂದುವರಿಯಲು ಕೆಳಗಿನ ಹಸಿರು ಗುಂಡಿಯನ್ನು ಒತ್ತಿ.',
+          'te' => 'తెలుగు. కొనసాగడానికి కింద ఉన్న ఆకుపచ్చ బటన్ నొక్కండి.',
+          'mr' => 'मराठी. पुढे जाण्यासाठी खालील हिरवे बटण दाबा.',
+          'bn' => 'বাংলা। এগিয়ে যেতে নিচের সবুজ বোতামটি চাপুন।',
+          'gu' => 'ગુજરાતી. આગળ વધવા માટે નીચેનું લીલું બટન દબાવો.',
+          'pa' => 'ਪੰਜਾਬੀ। ਅੱਗੇ ਵਧਣ ਲਈ ਹੇਠਾਂ ਹਰਾ ਬਟਨ ਦਬਾਓ।',
+          'or' => 'ଓଡ଼ିଆ। ଆଗକୁ ଯିବା ପାଇଁ ତଳେ ଥିବା ସବୁଜ ବଟନ୍ ଦବାନ୍ତୁ।',
+          'ur' => 'اردو۔ آگے بڑھنے کے لیے نیچے سبز بٹن دبائیں۔',
+          'as' => 'অসমীয়া। আগবাঢ়িবলৈ তলৰ সেউজীয়া বুটামটো টিপক।',
+          _ => supportedLanguages.firstWhere((l) => l.code == code).nativeName,
         },
         language: code);
   }
@@ -228,6 +239,49 @@ class _LanguageSelectionScreenState
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FBF5),
+      bottomNavigationBar: SafeArea(
+          top: false,
+          minimum: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+          child: Align(
+              heightFactor: 1,
+              child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        key: const Key('confirm-language'),
+                        onPressed: () {
+                          _guide++;
+                          TTSService.stop();
+                          ref
+                              .read(localeProvider.notifier)
+                              .setLocale(currentLocale, isExplicit: true);
+                          Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                  builder: (_) => const RoleSelectionScreen()));
+                        },
+                        icon: const Icon(Icons.check_circle_rounded),
+                        label: Text(
+                            switch (currentLocale.languageCode) {
+                              'en' || 'ml' => l10n.actionConfirm,
+                              _ => supportedLanguages
+                                      .where((l) =>
+                                          l.code == currentLocale.languageCode)
+                                      .firstOrNull
+                                      ?.nativeName ??
+                                  l10n.actionConfirm,
+                            },
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 17)),
+                        style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(0, 54),
+                            backgroundColor: Colors.green.shade700,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14))),
+                      ))))),
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -298,36 +352,6 @@ class _LanguageSelectionScreenState
                                 isSelected:
                                     currentLocale.languageCode == language.code,
                               )),
-                      const SizedBox(height: 24),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 52,
-                        child: ElevatedButton(
-                          onPressed: () {
-                            _guide++;
-                            TTSService.stop();
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => const RoleSelectionScreen(),
-                              ),
-                            );
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.green.shade700,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          child: Text(
-                            l10n.actionConfirm,
-                            style: const TextStyle(
-                                fontSize: 16, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
                     ],
                   ),
                 ),

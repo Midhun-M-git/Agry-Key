@@ -26,6 +26,11 @@ Map<String, double> localMix(List<Plot> plots) {
 Set<String>? commonCrops(Map status, String today) {
   final m = status['planting'];
   if (m is! Map ||
+      today.length < 7 ||
+      status['plot_state'] is! String ||
+      (status['plot_state'] as String).trim().isEmpty ||
+      status['plot_district'] is! String ||
+      (status['plot_district'] as String).trim().isEmpty ||
       m['month'] != today.substring(0, 7) ||
       m['district'] != status['plot_district'] ||
       m['state'] != status['plot_state'] ||
@@ -43,7 +48,8 @@ num stress(Map row) {
 
 // Call only with financially verified rows for the same plot. Compare the
 // same downside scenario across all rows, even on older API responses.
-List<String> rankedReturns(Map<String, Map> rows, Object? preference) {
+List<String> rankedReturns(Map<String, Map> rows, Object? preference,
+    {Set<String>? common}) {
   num net(String id) => rows[id]!['expected_net_profit_inr'] as num;
   final ids = rows.keys.where((id) => net(id) > 0).toList();
   final modeled = ids.every((id) {
@@ -62,7 +68,18 @@ List<String> rankedReturns(Map<String, Map> rows, Object? preference) {
       if (safeA != safeB) return safeA ? -1 : 1;
     }
     final more = net(b).compareTo(net(a));
-    return more != 0 ? more : order[a]!.compareTo(order[b]!);
+    if (more != 0) return more;
+    // Never invent a price penalty from a participation count. For an
+    // economic tie prefer the crop with lower investment, then less crowding.
+    final cost = (rows[a]!['total_cultivation_cost_inr'] as num)
+        .compareTo(rows[b]!['total_cultivation_cost_inr'] as num);
+    if (cost != 0) return cost;
+    if (common != null) {
+      final busyA = common.contains(canonicalCrop(a)),
+          busyB = common.contains(canonicalCrop(b));
+      if (busyA != busyB) return busyA ? 1 : -1;
+    }
+    return order[a]!.compareTo(order[b]!);
   });
   return ids;
 }
@@ -116,6 +133,43 @@ String? projectedOffer(({double kg, double cost}) sale, double price, bool ml) {
   return ml
       ? 'കിലോയ്ക്ക് ₹$rate നിരക്കിൽ ഏകദേശം ${sale.kg.round()} കിലോ വിറ്റാൽ ₹${sales.round()}. പ്രതീക്ഷിക്കുന്ന ചെലവ് ₹${sale.cost.round()} കഴിഞ്ഞാൽ $result.'
       : 'At ₹$rate/kg for about ${sale.kg.round()} kg, sales would be ₹${sales.round()}. After estimated costs of ₹${sale.cost.round()}, $result.';
+}
+
+/// A price-only sensitivity test for a single harvest. Never applied to MSP,
+/// historical district output, or an unpriced seasonal suggestion.
+String? harvestSummary(Map row, bool ml) {
+  if (!isVerifiedFinancialScenario(row)) return null;
+  final net = row['expected_net_profit_inr'] as num;
+  final cost = row['total_cultivation_cost_inr'] as num;
+  final sales = cost + net;
+  if (!sales.isFinite || sales < 0) return null;
+  final days = row['crop_duration_days'];
+  final duration =
+      days is int && days > 0 ? (ml ? ' • $days ദിവസം' : ' • $days days') : '';
+  final total = net < 0
+      ? (ml ? '₹${net.abs().ceil()} നഷ്ടം' : '₹${net.abs().ceil()} loss')
+      : (ml ? '₹${net.floor()} മിച്ചം' : '₹${net.floor()} left');
+  return ml
+      ? 'ഏകദേശ വിൽപ്പന ₹${sales.round()}. ചെലവ് ₹${cost.round()}. $total$duration'
+      : 'Estimated sales ₹${sales.round()}. Costs ₹${cost.round()}. $total$duration';
+}
+
+String? downsideSummary(Map row, bool ml) {
+  if (!isVerifiedFinancialScenario(row)) return null;
+  final net = row['expected_net_profit_inr'] as num;
+  final lower = row['conservative_return_inr'];
+  final modeled = lower is num && lower.isFinite && lower <= net;
+  final amount = modeled ? lower : stress(row);
+  if (!amount.isFinite) return null;
+  final result = amount < 0
+      ? (ml ? '₹${amount.abs().ceil()} നഷ്ടം' : '₹${amount.abs().ceil()} loss')
+      : (ml ? '₹${amount.floor()} മിച്ചം' : '₹${amount.floor()} left');
+  if (modeled) {
+    return ml ? 'കുറഞ്ഞ കണക്കിൽ $result' : 'Downside estimate • $result';
+  }
+  return ml
+      ? 'വിളവ് മാറാതെ വില 10% കുറഞ്ഞാൽ $result'
+      : 'If price falls 10% at the same yield • $result';
 }
 
 String planText(List<String> ids, Map<String, String> names,

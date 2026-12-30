@@ -315,7 +315,8 @@ class CropOptionsState extends State<CropOptions> {
             ? 'പഴയ പാലക്കാട് കെവികെ പരീക്ഷണം • ഈ വിസ്തീർണത്തിന് ₹$trialNet മിച്ചം. ഇന്നത്തെ കണക്കല്ല.'
             : 'Old Palakkad KVK trial • ₹$trialNet surplus at this area. No current estimate.';
     final eligible = count > 0
-        ? rankedReturns(rows, status['comparison_risk_preference'])
+        ? rankedReturns(rows, status['comparison_risk_preference'],
+            common: common)
         : [
             for (final fit in ordered)
               if (fit == ordered.first ||
@@ -588,15 +589,45 @@ class CropOptionsState extends State<CropOptions> {
                                 ? 'മണ്ണും വെള്ളവും പരിശോധിക്കൂ.'
                                 : 'Check soil and water first.')
                             : net != null
-                                ? (ml
-                                    ? 'ഏകദേശ മിച്ചം ₹$net • ഉറപ്പില്ല'
-                                    : 'Estimated net ₹$net • not guaranteed')
+                                ? harvestSummary(rows[eligible.first]!, ml) ??
+                                    (ml
+                                        ? 'കണക്ക് പരിശോധിക്കൂ.'
+                                        : 'Check the amounts first.')
                                 : (ml
                                     ? 'ഏകദേശം ${ordered.first.days} ദിവസം • ലാഭം ഉറപ്പില്ല'
                                     : 'About ${ordered.first.days} days • profit uncertain'));
     final leadRow = net == null ? null : rows[eligible.first];
     final floor = leadRow == null ? null : breakEvenPrice(leadRow);
-    final low = leadRow?['conservative_return_inr'];
+    final downside = leadRow == null ? null : downsideSummary(leadRow, ml);
+    final busy =
+        picked && common?.contains(canonicalCrop(eligible.first)) == true;
+    final other = picked
+        ? eligible
+            .skip(1)
+            .where((id) => !busy || !common!.contains(canonicalCrop(id)))
+            .firstOrNull
+        : null;
+    final second = other == null ? null : _items[_cropIds.indexOf(other)].name;
+    final repeated = busy &&
+        status['planting']['repeated'] is List &&
+        (status['planting']['repeated'] as List)
+            .contains(canonicalCrop(eligible.first));
+    final caution = !busy
+        ? null
+        : [
+            repeated
+                ? (ml
+                    ? 'രണ്ട് മാസമായി വിവരം നൽകിയവരിൽ ഈ വിളയുടെ പങ്ക് കൂടുതലാണ്.'
+                    : 'High share on reporting farms two months running.')
+                : (ml
+                    ? 'വിവരം നൽകിയവരിൽ ഈ വിളയുടെ പങ്ക് കൂടുതലാണ്.'
+                    : 'High share on reporting farms.'),
+            second == null
+                ? (ml
+                    ? 'വാങ്ങുന്നയാളെ ആദ്യം ഉറപ്പാക്കൂ.'
+                    : 'Confirm demand first.')
+                : (ml ? 'പകരം $second കൂടി നോക്കൂ.' : 'Also check $second.')
+          ].join(' ');
     final target = reference?.buyerTarget(ml);
     final check = needsPrice || oldLoss || (reference?.harvests ?? 0) > 0
         ? target ??
@@ -611,38 +642,28 @@ class CropOptionsState extends State<CropOptions> {
                 ? (ml
                     ? 'ഈ വിസ്തീർണത്തിലെ പഴയ കണക്ക്. ഇപ്പോഴത്തെ പ്രവചനമല്ല.'
                     : 'Past figures for this area. No current forecast.')
-                : low is num && low.isFinite && low < 0
+                : floor != null
                     ? (ml
-                        ? 'നഷ്ടസാധ്യത ₹${low.abs().ceil()}'
-                        : 'Downside scenario • ₹${low.abs().ceil()} loss')
-                    : picked &&
-                            common?.contains(canonicalCrop(eligible.first)) ==
-                                true
+                        ? 'പ്രതീക്ഷിച്ച വിളവിൽ ചെലവ് കിട്ടാൻ ₹$floor/കിലോ'
+                        : 'Break even at ₹$floor/kg with expected yield')
+                    : picked && count == 0 && status['irrigation'] != true
                         ? (ml
-                            ? 'പലരും നടുന്നു. വാങ്ങുന്നവരോട് ചോദിക്കൂ.'
-                            : 'Widely planted. Check buyer demand.')
-                        : floor != null
+                            ? 'നടും മുമ്പ് മണ്ണിലെ ഈർപ്പവും നീർവാർച്ചയും പരിശോധിക്കൂ.'
+                            : 'Check soil moisture and drainage before planting.')
+                        : picked && status['lab_ph'] == null
                             ? (ml
-                                ? 'പ്രതീക്ഷിച്ച വിളവിൽ ചെലവ് കിട്ടാൻ ₹$floor/കിലോ'
-                                : 'Break even at ₹$floor/kg with expected yield')
-                            : picked &&
-                                    count == 0 &&
-                                    status['irrigation'] != true
-                                ? (ml
-                                    ? 'നടും മുമ്പ് മണ്ണിലെ ഈർപ്പവും നീർവാർച്ചയും പരിശോധിക്കൂ.'
-                                    : 'Check soil moisture and drainage before planting.')
-                                : picked && status['lab_ph'] == null
-                                    ? (ml
-                                        ? 'നടും മുമ്പ് മണ്ണ് പരിശോധിക്കൂ.'
-                                        : 'Test soil before planting.')
-                                    : '';
+                                ? 'നടും മുമ്പ് മണ്ണ് പരിശോധിക്കൂ.'
+                                : 'Test soil before planting.')
+                            : '';
     final outlook = picked
         ? priceOutlook(status, eligible.first, DateTime.now(), ml)
         : null;
     final spoken = [
       title,
       hint,
+      if (downside != null) downside,
       if (check.isNotEmpty) check,
+      if (caution != null) caution,
       if (outlook != null) outlook
     ].map((sentence) => sentence.replaceFirst(RegExp(r'[.]+$'), '')).join('. ');
     summaryForHome = '${spoken.trim()}.';
@@ -650,16 +671,17 @@ class CropOptionsState extends State<CropOptions> {
     _offerBasis = reference;
     _projected = projectedSale(leadRow);
     if (picked) {
-      final busy = common?.contains(canonicalCrop(eligible.first)) == true;
-      final other = eligible
-          .skip(1)
-          .where((id) => !busy || !common!.contains(canonicalCrop(id)))
-          .firstOrNull;
-      if (other != null) {
-        final label = _items[_cropIds.indexOf(other)].name;
-        alternative = ml
-            ? 'പകരം $label പരിഗണിക്കാം. നടും മുമ്പ് വെള്ളവും വിപണിയും ഉറപ്പാക്കൂ.'
-            : 'Another option is $label. Confirm water and buyer demand first.';
+      if (other != null && second != null) {
+        final otherRow = rows[other];
+        final figures = otherRow == null ? null : harvestSummary(otherRow, ml);
+        final detail = figures ?? margins[other]?.headline(ml);
+        alternative = [
+          ml ? 'പകരം $second പരിഗണിക്കാം.' : 'Another option is $second.',
+          if (detail != null) detail,
+          ml
+              ? 'നടും മുമ്പ് വെള്ളവും വിപണിയും ഉറപ്പാക്കൂ.'
+              : 'Confirm water and buyer demand first.'
+        ].join(' ');
       } else if (onlyLosses) {
         alternative = comparison;
       }
@@ -673,7 +695,9 @@ class CropOptionsState extends State<CropOptions> {
                   ? (ml
                       ? '$name. ലാഭം കണക്കാക്കാൻ വിവരം പോരാ. ഏത് ഇനമാണ് വേണ്ടതെന്ന് രണ്ട് വാങ്ങുന്നവരോട് ചോദിക്കൂ.'
                       : '$name. I can’t verify profit yet. Ask two buyers which variety they want before planting.')
-                  : '$name. $hint. $check';
+                  : [name, hint, downside, check]
+                      .whereType<String>()
+                      .join('. ');
     }
     suggestedReason =
         !picked ? null : (_items.first.brief?.why ?? _items.first.check);
@@ -682,12 +706,23 @@ class CropOptionsState extends State<CropOptions> {
           key: const Key('compact-choice'),
           style: Theme.of(context).textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.bold, color: const Color(0xff165b31))),
-      Text(hint,
-          style: TextStyle(
-              fontWeight: FontWeight.w600,
-              color: oldLoss ? const Color(0xff943b11) : null)),
-      if (outlook != null) Text(outlook),
+      if (leadRow != null && net != null)
+        _HarvestAmounts(row: leadRow, ml: ml, spoken: hint)
+      else
+        Text(hint,
+            style: TextStyle(
+                fontWeight: FontWeight.w600,
+                color: oldLoss ? const Color(0xff943b11) : null)),
+      if (downside != null)
+        Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(downside,
+                style: const TextStyle(
+                    fontWeight: FontWeight.w600, color: Color(0xff884219)))),
       if (check.isNotEmpty) Text(check),
+      if (caution != null)
+        Padding(padding: const EdgeInsets.only(top: 6), child: Text(caution)),
+      if (outlook != null) Text(outlook),
       const SizedBox(height: 8),
       if (widget.onDiscuss != null)
         FilledButton.icon(
@@ -835,5 +870,71 @@ class _EarningsState extends State<_Earnings> {
       ]),
       if (showWhy) Text(b.why),
     ]);
+  }
+}
+
+class _HarvestAmounts extends StatelessWidget {
+  final Map row;
+  final bool ml;
+  final String spoken;
+  const _HarvestAmounts(
+      {required this.row, required this.ml, required this.spoken});
+  @override
+  Widget build(BuildContext context) {
+    final days = row['crop_duration_days'];
+    final net = row['expected_net_profit_inr'] as num;
+    final cost = row['total_cultivation_cost_inr'] as num;
+    final sales = net + cost;
+    if (!sales.isFinite) return Text(spoken);
+    Widget line(IconData icon, String label, int amount,
+        {bool strong = false}) {
+      final style = TextStyle(
+          fontSize: strong ? 18 : 15,
+          fontWeight: strong ? FontWeight.bold : FontWeight.w500,
+          color: const Color(0xff154e34));
+      return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(children: [
+            Icon(icon, color: const Color(0xff236544), size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text(label, style: style)),
+            const SizedBox(width: 4),
+            Expanded(
+                child: Text('₹$amount', textAlign: TextAlign.end, style: style))
+          ]));
+    }
+
+    return Semantics(
+        label: spoken,
+        excludeSemantics: true,
+        child: Container(
+            margin: const EdgeInsets.symmetric(vertical: 10),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+                color: const Color(0xffedf7ef),
+                borderRadius: BorderRadius.circular(14)),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                      [
+                        ml
+                            ? 'ഒരു വിളവെടുപ്പിന്റെ ഏകദേശ കണക്ക്'
+                            : 'Estimate for one harvest',
+                        if (days is int && days > 0)
+                          ml ? '$days ദിവസം' : '$days days'
+                      ].join(' • '),
+                      style: const TextStyle(
+                          color: Color(0xff365440), fontSize: 13)),
+                  const SizedBox(height: 5),
+                  line(Icons.storefront, ml ? 'വിൽപ്പന' : 'Sales',
+                      sales.round()),
+                  line(Icons.receipt_long_outlined, ml ? 'ചെലവ്' : 'Costs',
+                      cost.round()),
+                  const Divider(),
+                  line(Icons.account_balance_wallet_outlined,
+                      ml ? 'മിച്ചം' : 'Left after costs', net.floor(),
+                      strong: true)
+                ])));
   }
 }

@@ -120,6 +120,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text('മലയാളം'), findsOneWidget);
+    final confirm = find.byKey(const Key('confirm-language'));
+    expect(confirm.hitTestable(), findsOneWidget);
+    final before = tester.getCenter(confirm);
+    await tester.drag(
+        find.byType(SingleChildScrollView).first, const Offset(0, -850));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(confirm), before);
+    expect(confirm.hitTestable(), findsOneWidget);
   });
 
   testWidgets('large text keeps both roles and Continue reachable',

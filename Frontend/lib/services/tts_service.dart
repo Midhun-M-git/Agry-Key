@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import '../core/app_state.dart';
+import '../i18n/translations.dart';
 
 class TTSService {
   static final FlutterTts _tts = FlutterTts();
@@ -26,89 +27,9 @@ class TTSService {
   }
 
   /// Resolves the BCP-47 locale code for the current app language.
-  static String getLocaleForLanguage(String? language) {
-    final lang = language ?? AppState.selectedLanguage;
-    switch (lang) {
-      case 'ml':
-      case 'ml-IN':
-      case 'Malayalam':
-        return 'ml-IN';
-      case 'ta':
-      case 'ta-IN':
-      case 'Tamil':
-        return 'ta-IN';
-      case 'hi':
-      case 'hi-IN':
-      case 'Hindi':
-        return 'hi-IN';
-      case 'kn':
-      case 'kn-IN':
-      case 'Kannada':
-        return 'kn-IN';
-      case 'te':
-      case 'te-IN':
-      case 'Telugu':
-        return 'te-IN';
-      case 'mr':
-      case 'mr-IN':
-      case 'Marathi':
-        return 'mr-IN';
-      case 'gu':
-      case 'gu-IN':
-      case 'Gujarati':
-        return 'gu-IN';
-      case 'bn':
-      case 'bn-IN':
-      case 'Bengali':
-        return 'bn-IN';
-      case 'pa':
-      case 'pa-IN':
-      case 'Punjabi':
-        return 'pa-IN';
-      case 'or':
-      case 'or-IN':
-      case 'Odia':
-        return 'or-IN';
-      case 'as':
-      case 'Assamese':
-        return 'as-IN';
-      case 'ur':
-      case 'Urdu':
-        return 'ur-IN';
-      case 'ks':
-      case 'Kashmiri':
-        return 'ks-IN';
-      case 'kok':
-      case 'Konkani':
-        return 'kok-IN';
-      case 'doi':
-      case 'Dogri':
-        return 'doi-IN';
-      case 'mni':
-      case 'Manipuri':
-        return 'mni-IN';
-      case 'brx':
-      case 'Bodo':
-        return 'brx-IN';
-      case 'sa':
-      case 'Sanskrit':
-        return 'sa-IN';
-      case 'sat':
-      case 'Santali':
-        return 'sat-IN';
-      case 'mai':
-      case 'Maithili':
-        return 'mai-IN';
-      case 'ne':
-      case 'Nepali':
-        return 'ne-IN';
-      case 'sd':
-      case 'Sindhi':
-        return 'sd-IN';
-      default:
-        return 'en-IN';
-    }
-  }
+  static String getLocaleForLanguage(String? language) =>
+      speechLocaleFor(language ?? AppState.selectedLanguage)
+          .replaceAll('_', '-');
 
   /// Sets the active TTS language by language code (e.g. 'ml', 'en').
   static Future<void> setLanguage(String languageCode) async {

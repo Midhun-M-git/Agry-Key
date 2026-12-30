@@ -424,8 +424,15 @@ AppStrings stringsFor(String code) =>
     _stringsByLang[code] ?? _stringsByLang['en']!;
 
 String speechLocaleFor(String code) {
+  final key = code.trim().toLowerCase().replaceAll('-', '_');
   for (final l in supportedLanguages) {
-    if (l.code == code) return l.speechLocale;
+    if (l.code == key ||
+        l.englishName.toLowerCase() == key ||
+        l.speechLocale.toLowerCase() == key ||
+        l.nativeName == code.trim() ||
+        (l.code == 'mni' && key == 'manipuri')) {
+      return l.speechLocale;
+    }
   }
   return 'en_IN';
 }

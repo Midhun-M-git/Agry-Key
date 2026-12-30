@@ -43,7 +43,7 @@ class PlotDialogue {
 
   // Speech services sometimes transcribe small rupee amounts as words.
   // Only accept an entire price, never a number extracted from a sentence.
-  static double? _spokenPrice(String text) {
+  static double? spokenPrice(String text) {
     final raw = _amount.firstMatch(text)?[1];
     if (raw != null) return double.tryParse(raw);
     final words =
@@ -194,6 +194,10 @@ class PlotDialogue {
     // Only recover complete read-only intents from partial recognition.
     return const {
           'rain',
+          'today',
+          'ഇന്നത്തെ പണി',
+          'ഇന്നത്തെ വില',
+          'price today',
           'weather',
           'profit',
           'price',
@@ -293,7 +297,7 @@ class PlotDialogue {
           .replaceAll(RegExp(r'\s+'), ' ');
       final explicit =
           _perKg.firstMatch(input)?[1] ?? _kiloFirst.firstMatch(input)?[1];
-      final price = _spokenPrice((explicit ?? input).trim());
+      final price = spokenPrice((explicit ?? input).trim());
       if ((explicit != null || waiting != null) &&
           (price != null ||
               RegExp(r'\d|₹|രൂപ|rupee|rupa|roopa').hasMatch(input) ||
@@ -470,6 +474,23 @@ class PlotDialogue {
             r'^(price|market price|what about (the )?price|how much per kg|വില|വില എത്ര|വില എത്രയാണ്|വില കൂടുമോ|വില കുറയുമോ|വിലയോ|vila ethra)$')
         .hasMatch(q)) {
       topic = _Topic.price;
+    } else if (const {
+          'today',
+          'what should i do today',
+          'what do i do today',
+          'today’s work',
+          'എന്താണ് ഇന്ന് ചെയ്യേണ്ടത്',
+          'ഇന്ന് എന്ത് ചെയ്യണം',
+          'ഇന്ന് എന്തു ചെയ്യണം',
+          'ഇന്ന് എന്താ ചെയ്യേണ്ടത്',
+          'ഇന്നത്തെ പണി',
+          'innu entha cheyyendath',
+          'innu enthu cheyyanam',
+          'innu entha cheyyanam',
+          'inn entha cheyyande'
+        }.contains(q) &&
+        data.summary.trim().isNotEmpty) {
+      return data.summary;
     } else if ((data.planted == null &&
             const {
               'what should i grow',
@@ -558,6 +579,7 @@ class PlotDialogue {
         if (data.planted != null) {
           _pending = _Topic.price;
           return [
+            if (data.rain != null) data.rain!,
             '$label. ${sellingStep(crop!, ml)}',
             if (steps != null && steps.isNotEmpty) steps.values.first,
             t("Would you like me to check the price outlook?",
