@@ -8,11 +8,13 @@ class VoiceTextField extends StatefulWidget {
   final ValueChanged<String>? onSubmitted;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onVoiceSubmitted;
+  final bool searchAction;
 
   const VoiceTextField({
     super.key,
     required this.controller,
     required this.hintText,
+    this.searchAction = false,
     this.onSubmitted,
     this.onVoiceSubmitted,
     this.onChanged,
@@ -114,11 +116,26 @@ class _VoiceTextFieldState extends State<VoiceTextField> {
   Widget build(BuildContext context) {
     return TextField(
       controller: widget.controller,
+      textInputAction: widget.searchAction ? TextInputAction.search : null,
       onSubmitted: widget.onSubmitted,
       onChanged: widget.onChanged,
       style: const TextStyle(color: Color(0xFF15291E), fontSize: 14.5),
       decoration: InputDecoration(
         hintText: widget.hintText,
+        prefixIcon: widget.searchAction
+            ? IconButton(
+                tooltip: Localizations.localeOf(context).languageCode == 'ml'
+                    ? 'തിരയുക'
+                    : 'Search',
+                icon: const Icon(Icons.search),
+                onPressed: isListening || widget.onSubmitted == null
+                    ? null
+                    : () {
+                        FocusScope.of(context).unfocus();
+                        widget.onSubmitted!(widget.controller.text);
+                      },
+              )
+            : null,
         hintStyle: const TextStyle(color: Color(0xFF52665A), fontSize: 13.5),
         filled: true,
         fillColor: Colors.white,

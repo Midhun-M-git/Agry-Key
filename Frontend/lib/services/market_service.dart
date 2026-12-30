@@ -26,13 +26,34 @@ class MarketPrice {
 
   bool get isLive => isLiveAt(DateTime.now());
 
+  // Use the same paise precision in speech and on the price card. Never
+  // convert a crate, bunch or other unit of unknown weight into kilograms.
+  String? get kilogramPrice {
+    final weight = switch (unit.trim().toLowerCase()) {
+      'kg' => 1,
+      'quintal' => 100,
+      'tonne' => 1000,
+      _ => null,
+    };
+    if (weight == null || !price.isFinite || price <= 0) return null;
+    return _amount(price / weight);
+  }
+
+  static String _amount(double value) =>
+      value.toStringAsFixed(2).replaceFirst(RegExp(r'\.00$'), '');
+
+  String get priceLabel {
+    final kilo = kilogramPrice;
+    final amount = _amount(price).replaceAllMapped(
+        RegExp(r'(\d)(?=(\d{2})+\d(?:\.|$))'), (m) => '${m[1]},');
+    return '₹$amount / $unit'
+        '${kilo != null && unit.trim().toLowerCase() != 'kg' ? ' (₹$kilo/kg)' : ''}';
+  }
+
   String spokenPrice({required bool ml}) {
-    final measure = unit.trim().toLowerCase();
-    final divisor = measure == 'quintal' ? 100 : measure == 'tonne' ? 1000 : 1;
-    final amount = (price / divisor).toStringAsFixed(2)
-        .replaceFirst(RegExp(r'\.?0+$'), '');
-    final kilo = divisor > 1 || measure == 'kg';
-    final basis = kilo ? (ml ? 'കിലോ' : 'kilogram') : unit;
+    final kilo = kilogramPrice;
+    final amount = kilo ?? _amount(price);
+    final basis = kilo != null ? (ml ? 'കിലോ' : 'kilogram') : unit;
     return [
       if (!isLive) ml ? 'പഴയ വില' : 'Reference price',
       description(ml: ml),

@@ -547,6 +547,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
             else ...[
               VoiceTextField(
                 controller: searchController,
+                searchAction: true,
                 hintText: l10n.marketSearchHint,
                 onSubmitted: _searchCrop,
                 onVoiceSubmitted: _spokenSearch,
@@ -717,8 +718,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                    '₹${marketPrice.price.toStringAsFixed(marketPrice.price % 1 == 0 ? 0 : 2).replaceAllMapped(RegExp(r'(\d)(?=(\d{2})+\d(?:\.|$))'), (m) => '${m[1]},')} / ${marketPrice.unit}'
-                    '${marketPrice.unit.toLowerCase().contains('quintal') ? ' (₹${(marketPrice.price / 100).toStringAsFixed(0)}/kg)' : marketPrice.unit.toLowerCase().contains('tonne') ? ' (₹${(marketPrice.price / 1000).toStringAsFixed(0)}/kg)' : ''}',
+                    marketPrice.priceLabel,
                     style: const TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 17,
