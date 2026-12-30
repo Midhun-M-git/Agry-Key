@@ -101,6 +101,29 @@ const _costs = {
     95200
   ],
 };
+// Ginger Cost A, DES 2023–24 table A2.9 row 11 (PDF p.224).
+const _gingerPaid = [
+  161013,
+  292192,
+  207149,
+  175202,
+  226545,
+  160532,
+  371312,
+  207028,
+  256421,
+  223828,
+  215528,
+  546995,
+  271897,
+  225402
+];
+int? districtPaidCost(String district, String key) {
+  final i = _districts.indexOf(district.toLowerCase());
+  if (i < 0) return null;
+  return key == 'ginger' ? _gingerPaid[i] : _costs[key]?[i];
+}
+
 const _fertilizer = {
   'banana': 57130,
   'tapioca': 36846,
@@ -165,6 +188,11 @@ const _profiles = {
     soils: ['LATERITE', 'RED_LOAMY', 'SANDY_LOAM', 'ALLUVIAL', 'HILL_SOIL']
   ),
 };
+
+({String crop, double sold})? saleBasis(String id) {
+  final profile = _profiles[id];
+  return profile == null ? null : (crop: profile.crop, sold: profile.sold);
+}
 
 typedef Quote = ({double price, String day, int markets});
 Map<String, Quote> localQuotes(List rows, String district, DateTime now) {
@@ -264,6 +292,37 @@ class CropScenario {
   double get breakEven => cost / saleKg;
   String minimumBid([num extras = 0]) =>
       (((cost + extras) / saleKg * 100).ceil() / 100).toStringAsFixed(2);
+}
+
+({double rate, int count})? plotHistory(
+    Map status, String crop, DateTime indiaNow) {
+  final t = status['telemetry'];
+  if (t is! Map ||
+      status['plot_id'] == null ||
+      t['yield_plot_id'] != status['plot_id'] ||
+      status['cache_expired'] == true ||
+      t['plot_yields'] is! Map) {
+    return null;
+  }
+  final record = t['plot_yields'][crop];
+  if (record is! Map || record['source'] != 'FARMER_CONFIRMED') return null;
+  final rate = record['yield_t_ha'],
+      count = record['harvests'],
+      day = record['latest'];
+  final date = day is String ? DateTime.tryParse('${day}T00:00:00Z') : null;
+  if (date == null ||
+      date.toIso8601String().split('T').first != day ||
+      date.isAfter(indiaNow) ||
+      indiaNow.difference(date).inDays > 730 ||
+      count is! int ||
+      count < 3 ||
+      rate is! num ||
+      !rate.isFinite ||
+      rate <= 0 ||
+      rate > 150) {
+    return null;
+  }
+  return (rate: rate.toDouble(), count: count);
 }
 
 List<CropScenario> cropScenarios(
@@ -383,25 +442,16 @@ List<CropScenario> cropScenarios(
     if (status['budget'] is num && cost > status['budget']) continue;
     // Use a lower, consistent farm history for planning. Never boost projected
     // sales above the district reference on self-reported harvests alone.
-    final plotYields = data['plot_yields'];
-    final own = plotYields is Map ? plotYields[id] : null;
-    final ownRate = own is Map ? own['yield_t_ha'] : null;
-    final count = own is Map ? own['harvests'] : null;
-    final personal = own is Map &&
-        own['source'] == 'FARMER_CONFIRMED' &&
-        count is int &&
-        count >= 3 &&
-        ownRate is num &&
-        ownRate.isFinite &&
-        ownRate > 0 &&
-        ownRate < rate;
+    final own = plotHistory(status, id,
+        DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30)));
+    final personal = own != null && own.rate < rate;
     result.add(CropScenario(
         id,
         district,
         ref['applicable_season'],
         soil,
         acres.toDouble(),
-        personal ? ownRate.toDouble() : rate.toDouble(),
+        personal ? own.rate : rate.toDouble(),
         profile.sold,
         cost,
         (hectares * _fertilizer[key]!).round(),
@@ -413,7 +463,7 @@ List<CropScenario> cropScenarios(
         temperatureRisk: risky,
         historicalPreview: status['historical_preview'] == true,
         soilMatches: profile.soils.contains(soil),
-        plotHarvests: personal ? count : 0,
+        plotHarvests: personal ? own.count : 0,
         districtRate: rate.toDouble()));
   }
   // Prefer a positive margin even with a 20% price drop. This is a stress

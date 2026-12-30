@@ -45,6 +45,8 @@ class _FakeWorkflowDecisionService extends DecisionService {
       district: 'Thrissur',
       latitude: 10.5276,
       longitude: 76.2144,
+      livestock: [if (twoPlots) Livestock(animalType: 'Cow', headCount: 2)],
+      poultry: [if (twoPlots) Poultry(birdType: 'Hen', birdCount: 15)],
       plots: [
         if(twoPlots) Plot(id:9,plotName:'South plot',acreage:1,latitude:10.55,longitude:76.25,farmerConfirmed:true,cropSowed:true,currentCrop:'Banana'),
         Plot(
@@ -325,12 +327,20 @@ void main() {
       await tester.pumpWidget(_wrapApp(const DashboardScreen(),service));
       await tester.pumpAndSettle();
       expect(service.requestedPlot,11);
+      final home = find.byKey(const PageStorageKey('farm-home'));
+      await tester.drag(home, const Offset(0, -170));
+      await tester.pumpAndSettle();
+      await tester.drag(home, const Offset(0, 300));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('compact-choice')),findsOneWidget);
       await tester.tap(find.byKey(const Key('home-plot-picker')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('South plot').last);
       await tester.pumpAndSettle();
       expect(service.requestedPlot,9);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const PageStorageKey('household-9')), findsOneWidget);
+      expect(find.textContaining('milk buyers'), findsOneWidget);
       expect(service.requestedLatitude,10.55);
       expect(find.text('Growing Banana'),findsOneWidget);
       expect(find.textContaining('Sort bunches'),findsOneWidget);

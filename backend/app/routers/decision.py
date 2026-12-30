@@ -1,6 +1,7 @@
 """Authenticated farm decision planning router."""
 
-from datetime import date
+from datetime import date, timedelta
+from statistics import median
 import logging
 import json
 import math
@@ -17,7 +18,9 @@ from types import SimpleNamespace
 from app.intelligence.decision.catalog_adapter import KAU_ICAR_SUPPLEMENTAL_METADATA
 from app.models.user import FarmerProfile
 from app.models.economics import DistrictCropProduction
-from app.intelligence.processing.evidence import today_ist
+from app.intelligence.processing.evidence import market_evidence, today_ist
+from app.models.economics import MarketPriceTrend
+from app.services.adaptive_agro_engine import plot_yield_evidence
 from app.routers.onboarding import get_authorized_farmer_profile
 from app.schemas.soil import is_current_lab_date
 from app.schemas.decision import (
@@ -57,6 +60,37 @@ def state_cost_history(state):
 
 
 _NON_BLOCKING_TELEMETRY_GAPS = frozenset({"diesel", "omc_source", "agmarknet"})
+
+
+def recent_plot_quotes(db, state, district):
+    """Dated price scenarios only. Equal weight per mandi on the newest day."""
+    if state != "Kerala" or not district:
+        return {}
+    m = MarketPriceTrend
+    rows = db.query(m.commodity_name, m.observation_date, m.mandi_name, m.variety,
+                    m.grade, m.price_unit, m.modal_price, m.official_source).filter(
+        *market_evidence(), m.state == state, m.district == district,
+        m.observation_date >= today_ist() - timedelta(days=7),
+        m.commodity_name.in_(("Banana", "Paddy (Dhan) Common", "Cassava / Tapioca")),
+        m.official_source.ilike("%agmarknet%"),
+    ).order_by(m.observation_date.desc(), m.fetched_at.desc(), m.id.desc())
+    days, markets = {}, {}
+    for crop, day, mandi, variety, grade, unit, price, source in rows:
+        price = float(price)
+        market = (mandi or "").strip().casefold()
+        scale = {"kg": 1, "quintal": 100, "tonne": 1000}.get(unit)
+        if not market or not scale or not _finite_positive(price) or "benchmark" in source.lower():
+            continue
+        if days.setdefault(crop, day) != day:
+            continue
+        key = ((variety or "").strip().casefold(), (grade or "").strip().casefold())
+        markets.setdefault(crop, {}).setdefault(market, {}).setdefault(key, price / scale)
+    return {
+        crop: {"district": district, "day": days[crop].isoformat(),
+               "source": "Agmarknet", "markets": len(group),
+               "inr_per_kg": median(median(v.values()) for v in group.values())}
+        for crop, group in markets.items()
+    }
 
 
 def district_yield_history(db, state, district):
@@ -291,6 +325,12 @@ def _crop_financial_gate_results(
             crop_id=idea.crop_id,
             crop_name=idea.crop_name,
             status=gate_status,
+            # Only region-checked ranked crops reach here. This authorizes
+            # a field check, never a financial estimate or budget match.
+            conditional_field_option=(
+                budget_inr is None
+                and item.feasibility_status.value == "CONDITIONALLY_FEASIBLE"
+            ),
             blocking_evidence=blockers,
             explanation=list(item.qualification_warnings),
         ))
@@ -442,6 +482,11 @@ async def auto_recommend_crops_endpoint(
         season=request.season,
         resolved_soil=loc_ctx["soil"] if selected and resolved_loc.get("nearest_reference_district_km") is None else None,
     )
+    # The telemetry may be shared by nearby plots. Never mutate it with
+    # private harvest data, or reuse a prior plot's observations.
+    telemetry = dict(telemetry)
+    telemetry.pop("plot_yields", None)
+    telemetry.pop("yield_plot_id", None)
     evidence["district_yield_history"] = district_yield_history(db, eff_state, eff_district)
     evidence["state_cost_history"] = state_cost_history(eff_state)
     evidence["district_cropping_intensity"] = district_intensity(eff_state, eff_district)
@@ -468,7 +513,6 @@ async def auto_recommend_crops_endpoint(
     if eff_area and eff_unit.lower() in {"acre", "acres", "ha", "hectare", "hectares"}:
         telemetry["area_acres"] = float(eff_area) * (1 if eff_unit.lower().startswith("acre") else 2.47105381)
     if resolved_loc.get("nearest_reference_district_km") is None and len(plots) <= 1:
-        # The comparison does not require private harvest histories.
         telemetry["crop_outlook"] = crop_outlook(
             db, eff_state, eff_district, profile.id,
             telemetry.get("seasonal_candidates") or telemetry.get("eligible"),
@@ -507,6 +551,16 @@ async def auto_recommend_crops_endpoint(
         # Do not present a state-level season match as a farm-specific idea when
         # the administrative location cannot be resolved safely.
         seasonal_ideas = []
+    if selected and not context_missing and geo_status != "AMBIGUOUS":
+        ids = {idea.crop_id for idea in seasonal_ideas}
+        if selected.crop_sowed and selected.current_crop:
+            crop = agricultural_data_service.get_crop_profile(selected.current_crop)
+            if crop:
+                ids.add(crop.crop_id)
+        observed = plot_yield_evidence(db, profile.id, selected.id, ids)
+        if observed:
+            telemetry["plot_yields"] = observed
+            telemetry["yield_plot_id"] = selected.id
     if not seasonal_ideas and "location" not in context_missing:
         exclusions = set((telemetry.get("excluded") or {}).values())
         reason = "sowing_window" if exclusions == {"sowing_window"} else "crop_match"
@@ -514,6 +568,10 @@ async def auto_recommend_crops_endpoint(
         telemetry_missing = _dedupe_preserve_order(telemetry_missing + [reason])
     blocking_missing = _dedupe_preserve_order(blocking_missing + context_missing)
     if blocking_missing:
+        # A missing soil or weather measurement blocks a forecast, but the
+        # phone can still compare dated market observations with past costs.
+        if seasonal_ideas and selected and not context_missing and geo_status != "AMBIGUOUS":
+            evidence["recent_plot_quotes"] = recent_plot_quotes(db, eff_state, eff_district)
         missing = _dedupe_preserve_order(telemetry_missing + context_missing)
         recommendation_status = (
             "CROP_IDEAS_ONLY" if seasonal_ideas
@@ -837,6 +895,8 @@ async def auto_recommend_crops_endpoint(
                 "geographic_resolution": loc_ctx["market"]["geographic_resolution"],
                 "last_updated_at": loc_ctx["market"]["last_updated_at"],
             },
+            "recent_plot_quotes": recent_plot_quotes(db, eff_state, eff_district)
+            if selected is not None and not alt_items and geo_status != "AMBIGUOUS" else {},
             "district_yield_history": evidence["district_yield_history"],
             "state_cost_history": evidence["state_cost_history"],
             "district_cropping_intensity": evidence["district_cropping_intensity"],

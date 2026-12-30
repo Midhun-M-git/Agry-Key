@@ -1,5 +1,6 @@
 import '../utils/field_evidence.dart';
 import '../utils/crop_mix.dart';
+import '../utils/farm_income.dart';
 import '../utils/farm_tool.dart';
 import '../widgets/farm_voice.dart';
 import '../utils/crop_planning.dart';
@@ -96,6 +97,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           !context.mounted ||
           _market ||
           _homePrefsKey != key ||
+          _refreshing ||
+          _waitingForWeather ||
           _reading != null ||
           TTSService.isMuted ||
           _networkFailed ||
@@ -109,8 +112,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (_planted != null) {
         _announcedAdvicePlot = key;
         _read([
-          _planted!,
+          cropLabel(_planted!, ml),
           sellingStep(_planted!, ml),
+          incomeSteps(_plotProfile, _planted!, ml).values.firstOrNull,
           if (!_weatherCached)
             rainOutlook(_weatherData?.upcoming(DateTime.now()) ?? [],
                 DateTime.now(), ml),
@@ -125,8 +129,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         if (summary.isNotEmpty) _read(summary);
         return;
       }
-      if (!SoilVoice.missing(_homeDataStatus) ||
-          (_savedAt != null && _refreshing)) {
+      if (!SoilVoice.missing(_homeDataStatus)) {
         return;
       }
       _announcedAdvicePlot = key;
@@ -155,6 +158,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   bool _isWeatherLoading = false;
+  // A saved forecast can stay visible while live weather changes crop order.
+  // Wait for the current request before reading a choice aloud.
+  bool _waitingForWeather = false;
   FarmKnowledgeBase? _homeKnowledgeBase;
   MeasuredPlot? _homeMeasuredPlot;
   int? _homePlotId;
@@ -248,6 +254,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       _chosenPlot = id;
       _loadVersion++;
       _weatherRequest++;
+      _waitingForWeather = false;
       _refreshing = false;
       _fetchingAdvice = false;
       _refreshPending = false;
@@ -314,6 +321,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final forecast =
         crop == null ? null : priceOutlook(_homeDataStatus, crop, now, ml);
     final sale = crop == null ? '' : sellingStep(crop, ml);
+    final extras = crop == null
+        ? <String>[]
+        : incomeSteps(_plotProfile, crop, ml).values.toList();
     final price = forecast ??
         (ml
             ? 'വില പ്രവചിക്കാൻ വിവരങ്ങൾ പോരാ.'
@@ -331,9 +341,33 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ? 'സൂക്ഷിച്ച വിവരം • പുതുക്കൂ'
                         : 'Using your saved plot • refresh to check'),
                   if (crop != null) ...[
-                    Text(ml ? 'നട്ട വിള • $crop' : 'Growing $crop',
+                    Text(
+                        ml
+                            ? 'നട്ട വിള • ${cropLabel(crop, ml)}'
+                            : 'Growing $crop',
                         style: Theme.of(context).textTheme.titleLarge),
                     Text(sale, style: Theme.of(context).textTheme.titleMedium),
+                    if (extras.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(extras.first, key: const Key('household-step')),
+                      if (extras.length > 1)
+                        ExpansionTile(
+                            key: PageStorageKey('household-$id'),
+                            tilePadding: EdgeInsets.zero,
+                            title: Text(ml
+                                ? 'കൂടുതൽ വരുമാനവഴികൾ'
+                                : 'More ways to earn'),
+                            children: [
+                              for (final text in extras.skip(1))
+                                ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: Text(text),
+                                    trailing: IconButton(
+                                        icon: const Icon(Icons.volume_up),
+                                        tooltip: ml ? 'കേൾക്കാം' : 'Listen',
+                                        onPressed: () => _read(text)))
+                            ])
+                    ],
                     if (rain != null) Text(rain),
                     Text(price),
                     FilledButton.icon(
@@ -345,8 +379,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         icon: const Icon(Icons.volume_up),
                         label: Text(ml ? 'കേൾക്കാം' : 'Listen'),
                         onPressed: () => _read([
-                              crop,
+                              cropLabel(crop, ml),
                               sale,
+                              if (extras.isNotEmpty) extras.first,
                               if (rain != null) rain,
                               price
                             ].join('. '))),
@@ -484,10 +519,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     if (mounted && !_homeIsSowed) await _loadHomeCropEstimate();
   }
 
+  void _refreshHarvest() {
+    if (_refreshing) {
+      _refreshPending = true;
+    } else {
+      unawaited(_loadHomeCropEstimate());
+    }
+  }
+
   Future<void> _teach(bool ml) async {
     final id = _homePlotId;
     if (id == null) return;
     final key = _homePrefsKey;
+    var completed = false;
     final message = await showModalBottomSheet<String>(
         context: context,
         isScrollControlled: true,
@@ -500,9 +544,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             onCompleted: () async {
               if (key == null || key != _homePrefsKey || !mounted) return;
               await _savePlanting(key, null);
-              if (mounted && !_homeIsSowed) unawaited(_loadHomeCropEstimate());
+              completed = mounted && !_homeIsSowed;
             }));
-    if (mounted && message != null) {
+    if (mounted &&
+        message != null &&
+        key == _homePrefsKey &&
+        id == _homePlotId) {
+      if (!completed) _refreshHarvest();
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
@@ -538,7 +586,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
       if (state.isNotEmpty) await display();
       if (!mounted || !await EdgeKnowledgeService.canSync()) return;
-      await _store?.flush();
+      final store = _store;
+      final updated = <int>{};
+      await store?.flush(onAccepted: updated.add);
+      if (mounted &&
+          store?.owner == _store?.owner &&
+          updated.contains(_homePlotId)) {
+        _refreshHarvest();
+      }
       if (!mounted || state.isEmpty || !await EdgeKnowledgeService.canSync()) {
         return;
       }
@@ -1145,6 +1200,31 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               );
             },
             ml,
+            offer: (price) =>
+                mounted && plotId == _homePlotId && _planted == null
+                    ? _optionsKey.currentState?.checkOffer(price)
+                    : null,
+            survey: (id) => mounted && plotId == _homePlotId && _planted == null
+                ? _optionsKey.currentState?.surveyFor(id)
+                : null,
+            canCheckOffer: () =>
+                mounted &&
+                plotId == _homePlotId &&
+                _planted == null &&
+                _optionsKey.currentState?.canCheckOffer == true,
+            household: () =>
+                mounted && _homePlotId == plotId && _planted != null
+                    ? incomeSteps(_plotProfile, _planted!, ml)
+                    : {},
+            options: () {
+              final options = mounted && plotId == _homePlotId
+                  ? _optionsKey.currentState
+                  : null;
+              return (
+                alternative: options?.alternative,
+                profit: options?.profitAdvice
+              );
+            },
             quote: (crop) async {
               if (!mounted || plotId != _homePlotId) return null;
               final location = _place;
@@ -1198,6 +1278,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _weatherCached = false;
       }
       _weatherFarm = valid ? place : null;
+      _waitingForWeather = valid;
       _isWeatherLoading = valid && _weatherData == null;
     });
     if (!valid) return;
@@ -1219,14 +1300,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     setState(() {
       _weatherCached = data == null && _weatherData != null;
       _weatherData = data ?? _weatherData;
+      _waitingForWeather = false;
       _isWeatherLoading = false;
     });
+    if (_homePlotId != null &&
+        _homePrefsKey != null &&
+        !_isHomeCropLoading &&
+        _homeDataStatus.isNotEmpty) {
+      _announceAdvice(_homePrefsKey!);
+    }
     if (data != null && _homePlotId != null) {
-      if (_homePrefsKey != null &&
-          (!_isHomeCropLoading || _savedAt != null) &&
-          _homeDataStatus.isNotEmpty) {
-        _announceAdvice(_homePrefsKey!);
-      }
       await _store?.save('weather_$_homePlotId', {
         ...data.toJson(),
         'farmLat': place.latitude,
@@ -1929,6 +2012,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     Future<void> answer(bool? value) async {
       final store = _store;
       if (store == null || id == null) return;
+      // A previous choice may still be playing as the farmer changes
+      // the water answer. Stop it before a new crop appears.
+      if (_reading != null) await _read('');
+      if (!mounted || _homePlotId != id) return;
       final ok = await store.save('water_$id',
           {'at': DateTime.now().toUtc().toIso8601String(), 'water': value});
       if (!mounted || _homePlotId != id) return;
@@ -1937,6 +2024,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         return;
       }
       setState(() {
+        if (value != water) _announcedAdvicePlot = null;
         _homeDataStatus = {
           ..._homeDataStatus,
           'irrigation': value,

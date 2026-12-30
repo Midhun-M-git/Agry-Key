@@ -29,6 +29,30 @@ void main() {
         },
       };
 
+  test(
+      'conditional field checks never override an exclusion, budget or irrigation',
+      () {
+    final gate = <String, dynamic>{
+      'crop_id': 'groundnut',
+      'status': 'BLOCKED',
+      'blocking_evidence': ['crop_feasibility', 'cost_coverage']
+    };
+    final data = field()
+      ..['plot_soil'] = 'Red'
+      ..['irrigation'] = false
+      ..['crop_financial_gate_results'] = [gate];
+    SeasonalFit? fit() => SeasonalFit.check(data, 'groundnut', info, today);
+    expect(fit(), isNull);
+    gate['conditional_field_option'] = true;
+    expect(fit(), isNotNull);
+    expect(SeasonalFit.check(data, 'paddy', info, today), isNull);
+    gate['blocking_evidence'] = ['budget_match'];
+    expect(fit(), isNull);
+    gate['blocking_evidence'] = ['crop_feasibility'];
+    data['telemetry']['excluded'] = {'groundnut': 'soil_ph'};
+    expect(fit(), isNull);
+  });
+
   testWidgets(
       'Palakkad field match precedes alternatives without promising returns',
       (tester) async {
@@ -46,21 +70,72 @@ void main() {
     }
 
     await show(field());
+    expect(key.currentState!.firstChoice, contains('നിലക്കടല'));
+    await show(field()..['irrigation'] = true);
     expect(find.byKey(const Key('first-crop-choice')), findsOneWidget);
+    // Both pass the seasonal checks. The district banana survey recorded
+    // a surplus while paddy had a loss after full costs.
+    expect(key.currentState!.firstChoice, contains('വാഴ'));
+    expect(key.currentState!.firstChoice, contains('2023–24'));
+    expect(key.currentState!.firstChoice, contains('₹'));
+    final paddyOnly = field()..['irrigation'] = true;
+    paddyOnly['telemetry']['seasonal_candidates'] = ['paddy'];
+    await show(paddyOnly);
     expect(key.currentState!.firstChoice, contains('നെല്ല്'));
     expect(find.text('വിപണി വില നോക്കാം • നെല്ല്'), findsOneWidget);
     expect(key.currentState!.firstChoice, contains('120'));
     expect(key.currentState!.firstChoice, contains('5.8'));
     expect(key.currentState!.firstChoice, contains('വെള്ളം'));
-    expect(key.currentState!.firstChoice, contains('ലാഭം ഉറപ്പിച്ചിട്ടില്ല'));
-    expect(find.textContaining('₹'), findsNothing);
-    await show(field(), planted: 'Paddy');
+    expect(key.currentState!.firstChoice, contains('നഷ്ടം'));
+    expect(key.currentState!.firstChoice, contains('പ്രവചനമല്ല'));
+    expect(find.textContaining('₹'), findsWidgets);
+    await show(field()..['irrigation'] = true, planted: 'Paddy');
     expect(key.currentState!.firstChoice, contains('വാഴ'));
     await show(field()..['irrigation'] = false);
     expect(key.currentState!.firstChoice, contains('നിലക്കടല'));
     await show(field()..['geo_resolution_status'] = 'AMBIGUOUS');
     expect(key.currentState!.firstChoice, isEmpty);
   });
+  testWidgets('a negative market scenario is never promoted as a side crop',
+      (tester) async {
+    final key = GlobalKey<CropOptionsState>();
+    final data = field()
+      ..['irrigation'] = true
+      ..['recent_plot_quotes'] = {
+        'Banana': {
+          'day': today,
+          'district': 'Palakkad',
+          'source': 'Agmarknet',
+          'inr_per_kg': 41,
+          'markets': 5
+        }
+      };
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SingleChildScrollView(
+                child: CropOptions(key: key, status: data, compact: true)))));
+    expect(key.currentState!.suggestedCrop, 'paddy');
+    expect(key.currentState!.summaryForHome, contains('loss'));
+    expect(key.currentState!.summaryForHome, contains('/kg'));
+    expect(key.currentState!.alternative, contains('groundnut'));
+    expect(key.currentState!.firstChoice,
+        isNot(contains('side crop, check banana')));
+    // A short-season option with no survey of its own can lead. Keep the
+    // other crops' evidence available in the expanded comparison.
+    data['telemetry'].remove('screening_soil');
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SingleChildScrollView(
+                child: CropOptions(key: key, status: data, compact: true)))));
+    expect(key.currentState!.suggestedCrop, 'groundnut');
+    expect(key.currentState!.alternative, contains('full costs'));
+    await tester.tap(find.text('Why and other crops'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('survey-banana')), findsOneWidget);
+    expect(key.currentState!.surveyFor('banana')!.scenario!.price, 41);
+    expect(key.currentState!.surveyFor('paddy')!.saleKg, greaterThan(0));
+  });
+
   test('reject stale advice, failed checks, conflicts and unknown location',
       () {
     SeasonalFit? check(Map data) =>

@@ -57,7 +57,8 @@ class FarmStore {
     return !prefs.containsKey(key('pending_$id'));
   }
 
-  Future<void> flush({String? first}) async {
+  Future<void> flush(
+      {String? first, void Function(int plotId)? onAccepted}) async {
     if (!_busy.add(owner)) return;
     try {
       final keys = pending.toList();
@@ -84,7 +85,9 @@ class FarmStore {
             ...?result['accepted'] as List?,
             ...?result['duplicates'] as List?
           ].contains(row['observationId'])) {
-            await prefs.remove(k);
+            if (await prefs.remove(k) && row['plotId'] is int) {
+              onAccepted?.call(row['plotId']);
+            }
           }
         } on ApiException catch (error) {
           if ([404, 409, 422].contains(error.statusCode)) {

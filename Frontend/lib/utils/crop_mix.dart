@@ -1,6 +1,7 @@
 import '../models/farm.dart';
 import '../services/planting_cycle.dart';
 import 'seasonal_fit.dart';
+import 'decision_evidence_utils.dart';
 
 Map<String, double> localMix(List<Plot> plots) {
   final areas = <String, double>{};
@@ -40,6 +41,83 @@ num stress(Map row) {
   return net - 0.1 * (net + cost);
 }
 
+// Call only with financially verified rows for the same plot. Compare the
+// same downside scenario across all rows, even on older API responses.
+List<String> rankedReturns(Map<String, Map> rows, Object? preference) {
+  num net(String id) => rows[id]!['expected_net_profit_inr'] as num;
+  final ids = rows.keys.where((id) => net(id) > 0).toList();
+  final modeled = ids.every((id) {
+    final low = rows[id]!['conservative_return_inr'];
+    return low is num && low.isFinite && low <= net(id);
+  });
+  num downside(String id) =>
+      modeled ? rows[id]!['conservative_return_inr'] as num : stress(rows[id]!);
+  final order = {for (var i = 0; i < ids.length; i++) ids[i]: i};
+  ids.sort((a, b) {
+    if (preference == 'CONSERVATIVE') {
+      final safer = downside(b).compareTo(downside(a));
+      if (safer != 0) return safer;
+    } else if (preference == 'BALANCED') {
+      final safeA = downside(a) >= 0, safeB = downside(b) >= 0;
+      if (safeA != safeB) return safeA ? -1 : 1;
+    }
+    final more = net(b).compareTo(net(a));
+    return more != 0 ? more : order[a]!.compareTo(order[b]!);
+  });
+  return ids;
+}
+
+// Gross revenue = forecast price * saleable quantity. Round the required
+// price up to the next paisa, keeping forecast yield and costs fixed.
+String? breakEvenPrice(Map row) {
+  final price = row['expected_price_inr_per_tonne'];
+  final cost = row['total_cultivation_cost_inr'];
+  final net = row['expected_net_profit_inr'];
+  if (price is! num ||
+      !price.isFinite ||
+      price <= 0 ||
+      cost is! num ||
+      !cost.isFinite ||
+      cost <= 0 ||
+      net is! num ||
+      !net.isFinite ||
+      net <= 0) {
+    return null;
+  }
+  final paise = (price / 10) * (cost / (net + cost));
+  if (!paise.isFinite || paise <= 0) return null;
+  return (paise.ceil() / 100).toStringAsFixed(2);
+}
+
+/// Reprice the same saleable quantity used by the verified financial model.
+/// This includes the model's existing selling costs exactly once.
+({double kg, double cost})? projectedSale(Map? row) {
+  if (row == null ||
+      !isVerifiedFinancialScenario(row) ||
+      breakEvenPrice(row) == null) {
+    return null;
+  }
+  final cost = (row['total_cultivation_cost_inr'] as num).toDouble();
+  final gross = (row['expected_net_profit_inr'] as num) + cost;
+  final kg = gross * 1000 / (row['expected_price_inr_per_tonne'] as num);
+  if (!kg.isFinite || kg < 1) return null;
+  return (kg: kg, cost: cost);
+}
+
+String? projectedOffer(({double kg, double cost}) sale, double price, bool ml) {
+  if (!price.isFinite || price <= 0 || price > 100000) return null;
+  final sales = sale.kg * price;
+  if (!sales.isFinite) return null;
+  final net = (sales - sale.cost).round();
+  final result = net < 0
+      ? (ml ? '₹${-net} നഷ്ടം' : '₹${-net} loss')
+      : (ml ? '₹$net മിച്ചം' : '₹$net left');
+  final rate = price.toStringAsFixed(2);
+  return ml
+      ? 'കിലോയ്ക്ക് ₹$rate നിരക്കിൽ ഏകദേശം ${sale.kg.round()} കിലോ വിറ്റാൽ ₹${sales.round()}. പ്രതീക്ഷിക്കുന്ന ചെലവ് ₹${sale.cost.round()} കഴിഞ്ഞാൽ $result.'
+      : 'At ₹$rate/kg for about ${sale.kg.round()} kg, sales would be ₹${sales.round()}. After estimated costs of ₹${sale.cost.round()}, $result.';
+}
+
 String planText(List<String> ids, Map<String, String> names,
     Map<String, Map> rows, Set<String>? common, bool ml) {
   String t(String a, String b) => ml ? b : a;
@@ -56,15 +134,26 @@ String planText(List<String> ids, Map<String, String> names,
     final net = (row['expected_net_profit_inr'] as num).round();
     final cost = (row['total_cultivation_cost_inr'] as num).round();
     final down = stress(row).round();
-    return t(
-        '${names[id]} costs about $cost rupees. Estimated net $net rupees. If price falls 10% with the same yield, net $down rupees.',
-        '${names[id]} ചെലവ് ഏകദേശം $cost രൂപ. മിച്ചം $net രൂപ. വിളവ് മാറാതെ വില പത്തു ശതമാനം കുറഞ്ഞാൽ മിച്ചം $down രൂപ.');
+    final floor = breakEvenPrice(row);
+    final low = row['conservative_return_inr'];
+    return [
+      t('${names[id]} costs about $cost rupees. Estimated net $net rupees.',
+          '${names[id]} ചെലവ് ഏകദേശം $cost രൂപ. മിച്ചം $net രൂപ.'),
+      if (low is num && low.isFinite && low <= net)
+        t('Conservative estimate ${low.round()} rupees.',
+            'കുറഞ്ഞ കണക്കിൽ ${low.round()} രൂപ.')
+      else
+        t('If price falls 10% with the same yield, net $down rupees.',
+            'വിളവ് മാറാതെ വില പത്തു ശതമാനം കുറഞ്ഞാൽ മിച്ചം $down രൂപ.'),
+      if (floor != null)
+        t('At the expected yield, costs are covered at $floor rupees per kilo.',
+            'പ്രതീക്ഷിച്ച വിളവ് കിട്ടിയാൽ കിലോയ്ക്ക് $floor രൂപ ലഭിച്ചാൽ ചെലവ് കിട്ടും.')
+    ].join(' ');
   }
 
   return [
     if (rows.isNotEmpty)
-      t('Highest estimated net for one harvest.',
-          'ഒരു വിളവെടുപ്പിൽ പ്രതീക്ഷിക്കുന്ന ഏറ്റവും കൂടുതൽ മിച്ചം.'),
+      t('Estimates for one harvest.', 'ഒരു വിളവെടുപ്പിലെ ഏകദേശ കണക്ക്.'),
     if (rows.isNotEmpty) scenario(first),
     if (busy)
       t('$main accounts for at least 40% of planted area on average across 20 or more reporting farms in this district this month. Check buyer demand before expanding.',

@@ -457,8 +457,10 @@ class CropFeasibilityEngine:
 
         # 3. Soil type compatibility
         soil_type = context.get("soil_type")
-        if soil_type is None:
-            record_unknown("soil_type", "Soil type not provided; field soil verification required.")
+        # The onboarding form also accepts colour alone. It establishes
+        # neither a texture match (e.g. red loam) nor an incompatibility.
+        if soil_type in (None, "RED", "BLACK", "RED_SOIL", "BLACK_SOIL"):
+            record_unknown("soil_type", "Soil texture unconfirmed; field soil verification required.")
         else:
             core_checks_observed += 1
             if soil_type in soil_spec.preferred_soils:

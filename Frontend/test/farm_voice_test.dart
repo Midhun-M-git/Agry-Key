@@ -228,6 +228,14 @@ void main() {
     await say('അതെ');
     expect(spoken.last, contains('ഉറപ്പില്ല'));
     expect(listens, greaterThan(firstListen));
+    await tester.tap(find.byKey(const Key('voice-yes')));
+    await tester.pumpAndSettle();
+    expect(spoken.last, contains('ആദ്യ വാങ്ങുന്നയാൾ'));
+    for (final input in ['10000', '1000', '9500', '100']) {
+      await say(input);
+    }
+    expect(spoken.last, contains('400 രൂപ കൂടുതൽ'));
+    expect(calls.length, 4);
     await say(question);
     expect(spoken.last, contains('മില്ലിൽ'));
     price = 'verified price range';
@@ -265,6 +273,19 @@ void main() {
     await say('stop');
     expect(tester.widget<FarmVoice>(find.byType(FarmVoice)).phase,
         VoicePhase.paused);
+    tester.widget<FarmVoice>(find.byType(FarmVoice)).toggle();
+    await tester.pumpAndSettle();
+    await say('compare offers');
+    await say('10000');
+    tester.widget<FarmVoice>(find.byType(FarmVoice)).chat();
+    await tester.pumpAndSettle();
+    for (final input in ['1000', '9500', '100']) {
+      await tester.enterText(find.byType(TextField).last, input);
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pumpAndSettle();
+    }
+    expect(find.textContaining('400 രൂപ കൂടുതൽ'), findsWidgets);
+    expect(calls.length, 4);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 46));
   });

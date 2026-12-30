@@ -75,12 +75,16 @@ void main() {
   test('only repeated plot evidence can lower the planning yield', () {
     CropScenario estimate(int count, num yieldRate) => cropScenarios({
           ...status,
+          'plot_id': 1,
           'telemetry': {
             ...status['telemetry'],
+            'yield_plot_id': 1,
             'plot_yields': {
               'banana': {
                 'source': 'FARMER_CONFIRMED',
                 'harvests': count,
+                'latest':
+                    DateTime.now().toUtc().toIso8601String().split('T').first,
                 'yield_t_ha': yieldRate
               }
             }

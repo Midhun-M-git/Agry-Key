@@ -1,4 +1,5 @@
 import 'crop_guide.dart';
+import 'farm_income.dart';
 import 'plot_outlook.dart';
 import '../services/market_service.dart';
 
@@ -12,12 +13,101 @@ typedef PlotVoiceData = ({
   String? reason,
 });
 
-enum _Topic { rain, price, action, reason, today, detail }
+enum _Topic { rain, price, action, reason, today, detail, compare }
 
 class PlotDialogue {
   final PlotVoiceData Function() read;
   final bool ml;
-  PlotDialogue(this.read, this.ml, {this.quote});
+  PlotDialogue(this.read, this.ml,
+      {this.quote,
+      this.options,
+      this.household,
+      this.offer,
+      this.survey,
+      this.canCheckOffer});
+  final SurveyMargin? Function(String cropId)? survey;
+  String? _surveyCrop;
+  final String? Function(double price)? offer;
+  final bool Function()? canCheckOffer;
+  String? _offerCrop;
+  bool get awaitingOffer => _offerCrop != null;
+  String askOffer(String crop, {String? surveyId}) {
+    _surveyCrop = surveyId;
+    _offerCrop = crop;
+    return t('What does the buyer offer per kilo of $crop?',
+        '$crop ഒരു കിലോയ്ക്ക് എത്ര രൂപ കിട്ടും?');
+  }
+
+  // Speech services sometimes transcribe small rupee amounts as words.
+  // Only accept an entire price, never a number extracted from a sentence.
+  static double? _spokenPrice(String text) {
+    final raw = _amount.firstMatch(text)?[1];
+    if (raw != null) return double.tryParse(raw);
+    final words =
+        text.replaceFirst(RegExp(r' (?:rupees?|രൂപ|rupa|roopa)$'), '');
+    final units = ' one two three four five six seven eight nine'.split(' ');
+    final teens =
+        'ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'
+            .split(' ');
+    final tens =
+        'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
+    final mlUnits =
+        ' ഒന്ന് രണ്ട് മൂന്ന് നാല് അഞ്ച് ആറ് ഏഴ് എട്ട് ഒമ്പത്'.split(' ');
+    final mlTeens =
+        'പത്ത് പതിനൊന്ന് പന്ത്രണ്ട് പതിമൂന്ന് പതിനാല് പതിനഞ്ച് പതിനാറ് പതിനേഴ് പതിനെട്ട് പത്തൊമ്പത്'
+            .split(' ');
+    final mlTens = 'ഇരുപത് മുപ്പത് നാൽപ്പത് അമ്പത് അറുപത് എഴുപത് എൺപത് തൊണ്ണൂറ്'
+        .split(' ');
+    for (final (names, offset) in [
+      (units, 0),
+      (mlUnits, 0),
+      (teens, 10),
+      (mlTeens, 10)
+    ]) {
+      final index = names.indexOf(words);
+      if (index >= 0 && words.isNotEmpty) return (index + offset).toDouble();
+    }
+    final parts = words.split(RegExp('[ -]'));
+    final ten = tens.indexOf(parts.first);
+    final unit = parts.length == 1 ? 0 : units.indexOf(parts.last);
+    if (ten >= 0 && (parts.length == 1 || (parts.length == 2 && unit > 0))) {
+      return (ten + 2) * 10.0 + unit;
+    }
+    final local = mlTens.indexOf(words);
+    if (local >= 0) return (local + 2) * 10.0;
+    return const <String, double>{
+      'one hundred': 100,
+      'നൂറ്': 100,
+      'നൂറു': 100,
+      'നാല്പത്': 40,
+      'മുപ്പതു': 30,
+      'ഇരുപതു': 20,
+      'muppathu': 30,
+      'മുപ്പത്തഞ്ച്': 35,
+      'ഇരുപത്തഞ്ച്': 25
+    }[words];
+  }
+
+  static bool mayContainPrice(String text) => RegExp(
+          r'[₹0-9൦-൯]|രൂപ|കിലോ|rupee|\b(?:kg|kilo|rupa|roopa|kilokku|kiloykku)\b',
+          caseSensitive: false)
+      .hasMatch(text);
+
+  static final _amount = RegExp(
+      r'^(?:₹\s*|rs\.?\s*)?(\d{1,6}(?:\.\d{1,2})?)(?:\s*(?:rupees?|rs|രൂപ|രൂപയ്ക്ക്|rupa|roopa))?$');
+  static final _perKg = RegExp(
+      r'^(?:(?:the )?buyer (?:offers?|says|will pay) |what if i get )?(.+?)\s*(?:/|per |a |ഒരു )(?:kg|kilo|kilogram|കിലോ)$');
+  static final _kiloFirst = RegExp(
+      r'^(?:ഒരു )?(?:കിലോയ്ക്ക്|കിലോക്ക്|kilokku|kiloykku|per kg|per kilo) (.+)$');
+  final Map<FarmUnit, String> Function()? household;
+  final ({String? alternative, String? profit}) Function()? options;
+  bool _startComparison = false;
+  bool takeComparisonRequest() {
+    final result = _startComparison;
+    _startComparison = false;
+    return result;
+  }
+
   final Future<String?> Function(String)? quote;
   String? _requestedCrop;
   Future<String> resolve(String fallback) async {
@@ -44,6 +134,10 @@ class PlotDialogue {
   String? _rest;
   String t(String en, String mal) => ml ? mal : en;
   void clear() {
+    _surveyCrop = null;
+    _offerCrop = null;
+    _startComparison = false;
+    _requestedCrop = null;
     _pending = null;
     _subject = null;
     _rest = null;
@@ -65,27 +159,190 @@ class PlotDialogue {
     'ഉം',
     'athe',
     'venam',
-    'parayu'
+    'parayu',
+    'venum',
+    'aam',
+    'aanu',
+    'വേണം പറയൂ',
+    'അതെ പറയൂ',
+    'yes go ahead',
+    'please do',
+    'yes tell me'
   };
   static const _no = {'no', 'no thanks', 'വേണ്ട', 'ഇല്ല', 'venda'};
-  bool shortFollowUp(String words) =>
-      _pending != null &&
-      (_yes.contains(CropGuide.clean(words)) ||
-          _no.contains(CropGuide.clean(words)));
+  bool shortFollowUp(String words) {
+    final q = CropGuide.clean(words);
+    // Only recover complete read-only intents from partial recognition.
+    return const {
+          'rain',
+          'weather',
+          'profit',
+          'price',
+          'why',
+          'മഴ',
+          'കാലാവസ്ഥ',
+          'ലാഭം',
+          'വില',
+          'എന്തുകൊണ്ട്',
+          'വില എത്ര',
+          'labham',
+          'mazha',
+          'other crops',
+          'മറ്റു വിളകൾ',
+          'വേറെ വിള',
+          'vere vila'
+        }.contains(q) ||
+        (_pending != null && (_yes.contains(q) || _no.contains(q)));
+  }
+
   String? answer(String words) {
     _requestedCrop = null;
-    final q = CropGuide.clean(words);
+    _startComparison = false;
+    final q = CropGuide.clean(words).replaceAll(RegExp(r'[,，\s]+'), ' ').trim();
+    final waiting = _offerCrop;
+    final requestedId = _surveyCrop;
+    _surveyCrop = null;
+    _offerCrop = null;
     final pending = _pending;
     _pending = null;
     final yes = _yes.contains(q);
-    if (pending != null && _no.contains(q)) {
+    if ((pending != null || waiting != null) && _no.contains(q)) {
       return t('Okay. What else would you like to ask?',
           'ശരി. വേറെ എന്താണ് അറിയേണ്ടത്?');
     }
     final data = read();
     final crop = data.planted ?? data.suggested;
+    if (data.planted == null && survey != null) {
+      final match = RegExp(
+              r'^(?:(?:what about|how about|profit from|profit for) )?(paddy|banana|tapioca|നെല്ല്|നെല്ലിന്|വാഴ|വാഴയ്ക്ക്|കപ്പ|നെല്ലിന്റെ|വാഴയുടെ|കപ്പയുടെ|nellu|vazha|kappa)(?: profit| ലാഭം| ലാഭം എത്ര| labham)?$')
+          .firstMatch(q);
+      if (match != null) {
+        final id = switch (match[1]) {
+          'paddy' ||
+          'നെല്ല്' ||
+          'നെല്ലിന്' ||
+          'നെല്ലിന്റെ' ||
+          'nellu' =>
+            'paddy',
+          'banana' || 'വാഴ' || 'വാഴയ്ക്ക്' || 'വാഴയുടെ' || 'vazha' => 'banana',
+          _ => 'tapioca',
+        };
+        final basis = survey!(id);
+        if (basis != null) {
+          final name = cropLabel(id, ml);
+          final target = basis.buyerTarget(ml);
+          return [
+            '$name.',
+            if (basis.scenario != null || target == null)
+              '${basis.headline(ml)}.',
+            if (target != null) target,
+            if (target != null) askOffer(name, surveyId: id),
+          ].join(' ');
+        }
+      }
+    }
+    if (waiting != null &&
+        const {
+          "i don't know",
+          "don't know",
+          "no offer",
+          "not sure",
+          "അറിയില്ല",
+          "വില അറിയില്ല",
+          "ariyilla"
+        }.contains(q)) {
+      return t(
+          'Ask two buyers what they pay per kilo after pickup. You can also say “other crops”.',
+          'വണ്ടിക്കൂലി കഴിഞ്ഞ് കിലോയ്ക്ക് എത്ര കിട്ടുമെന്ന് രണ്ടു പേരോട് ചോദിക്കൂ. വേണമെങ്കിൽ “മറ്റു വിളകൾ” എന്ന് പറയൂ.');
+    }
+    if ((offer != null || requestedId != null) && data.planted == null) {
+      final input = CropGuide.clean(words)
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .replaceAllMapped(RegExp(r'[൦-൯]'),
+              (m) => (m[0]!.codeUnitAt(0) - 0x0D66).toString());
+      final explicit =
+          _perKg.firstMatch(input)?[1] ?? _kiloFirst.firstMatch(input)?[1];
+      final price = _spokenPrice((explicit ?? input).trim());
+      if ((explicit != null || waiting != null) &&
+          (price != null ||
+              RegExp(r'\d|₹|രൂപ|rupee|rupa|roopa').hasMatch(input) ||
+              yes)) {
+        // Re-read named alternatives on every turn. An expired alternative
+        // must never transfer a buyer's quote to the leading crop.
+        final selected = requestedId == null ? null : survey?.call(requestedId);
+        final subject = requestedId == null ? crop : cropLabel(requestedId, ml);
+        if (subject == null ||
+            (waiting != null && waiting != subject) ||
+            (requestedId != null && selected == null)) {
+          return t('Check the selected crop before giving the price.',
+              'വില പറയുന്നതിന് മുമ്പ് വിള നോക്കൂ.');
+        }
+        if (price == null || price <= 0 || price > 100000) {
+          return askOffer(subject, surveyId: requestedId);
+        }
+        if (selected != null) {
+          final reply = selected.offer(price, ml);
+          // Keep an immediately following per-kilo counteroffer on this crop.
+          // A bare number still needs a fresh prompt.
+          if (reply != null) _surveyCrop = requestedId;
+          return reply == null
+              ? t('Check the selected crop again.', 'വിള വീണ്ടും നോക്കൂ.')
+              : '$subject. $reply';
+        }
+        final result = offer!(price);
+        if (result != null) return result;
+        return t(
+            'I need a yield and cost estimate for $crop. Say “check profit” to use your own figures.',
+            '$crop വിളവും ചെലവും വേണം. സ്വന്തം കണക്കിന് “ലാഭം നോക്കാം” എന്ന് പറയൂ.');
+      }
+    }
     _Topic? topic;
     final named = crop?.trim().toLowerCase();
+    final steps = data.planted == null ? null : household?.call();
+    final unit = switch (q) {
+      'eggs' ||
+      'poultry' ||
+      'chickens' ||
+      'what about poultry' ||
+      'കോഴി' ||
+      'മുട്ട' ||
+      'kozhi' ||
+      'mutta' =>
+        FarmUnit.birds,
+      'animals' ||
+      'dairy' ||
+      'milk' ||
+      'cattle' ||
+      'പാൽ' ||
+      'പശു' ||
+      'പശുക്കൾ' ||
+      'pashu' ||
+      'paal' =>
+        FarmUnit.animals,
+      'fish' ||
+      'pond' ||
+      'fish farming' ||
+      'what about fish' ||
+      'മീൻ' ||
+      'മീൻ കൃഷി' ||
+      'meen' ||
+      'meen krishi' =>
+        FarmUnit.fish,
+      _ => null,
+    };
+    if (unit != null && steps?[unit] != null) return steps![unit];
+    if (steps != null &&
+        steps.isNotEmpty &&
+        const {
+          'other income',
+          'more income',
+          'what else can i do',
+          'വേറെ വരുമാനം',
+          'വേറെ എന്ത് ചെയ്യാം',
+          'vere enthu cheyyam'
+        }.contains(q)) {
+      return steps.values.join(' ');
+    }
     if ((yes ||
             (pending == _Topic.detail &&
                 const {'more', 'tell me more', 'കൂടുതൽ', 'കൂടുതൽ പറയൂ'}
@@ -96,6 +353,57 @@ class PlotDialogue {
             'വിളയുടെ വിവരം മാറി. സ്ഥലം വീണ്ടും പരിശോധിക്കട്ടേ?');
       }
       topic = pending;
+    } else if (data.planted == null &&
+        const {
+          'other crops',
+          'another crop',
+          'any other crop',
+          'what else can i grow',
+          'side crop',
+          'alternative',
+          'what else',
+          'വേറെ വിള',
+          'മറ്റു വിളകൾ',
+          'വേറെ എന്ത് നടാം',
+          'വേറെ എന്ത് കൃഷി ചെയ്യാം',
+          'ഉപവിള',
+          'vere vila',
+          'vere enthu nadam',
+          'vere entha nadam'
+        }.contains(q)) {
+      return options?.call().alternative ??
+          t('I can’t confirm another crop for this plot. Check water and soil before splitting the field.',
+              'ഈ സ്ഥലത്തിന് മറ്റൊരു വിള ഉറപ്പിക്കാനായില്ല. സ്ഥലം വിഭജിക്കും മുമ്പ് മണ്ണും വെള്ളവും പരിശോധിക്കൂ.');
+    } else if (const {
+      'profit',
+      'my profit',
+      'how much profit',
+      'will i make a profit',
+      'how much can i earn',
+      'ലാഭം',
+      'എത്ര ലാഭം കിട്ടും',
+      'ലാഭം ഉണ്ടാകുമോ',
+      'ലാഭം എത്ര',
+      'labham',
+      'labham ethra',
+      'ethra labham kittum',
+      'laabham',
+      'labham undakumo'
+    }.contains(q)) {
+      _subject = crop;
+      if (data.planted != null) {
+        _pending = _Topic.compare;
+        return t(
+            'Profit depends on costs and the price you get. Shall I compare two buyer offers after deductions?',
+            'ചെലവും കിട്ടുന്ന വിലയും അനുസരിച്ചാണ് ലാഭം. കിഴിവുകൾ കഴിഞ്ഞ് ഏത് വാങ്ങുന്നയാൾ കൂടുതൽ തരുമെന്ന് നോക്കട്ടേ?');
+      }
+      final advice = options?.call().profit;
+      if (crop != null && canCheckOffer?.call() == true) {
+        return [if (advice != null) advice, askOffer(crop)].join(' ');
+      }
+      return advice ??
+          t('I can’t verify profit for this plot yet.',
+              'ഈ സ്ഥലത്തെ ലാഭം ഇപ്പോൾ ഉറപ്പിക്കാനായില്ല.');
     } else if (const {
           'today’s price',
           "today's price",
@@ -130,8 +438,22 @@ class PlotDialogue {
             r'^(price|market price|what about (the )?price|how much per kg|വില|വില എത്ര|വില എത്രയാണ്|വില കൂടുമോ|വില കുറയുമോ|വിലയോ|vila ethra)$')
         .hasMatch(q)) {
       topic = _Topic.price;
-    } else if (RegExp(
-                r'^(what now|what should i do|my farm|എന്ത് ചെയ്യണം|എന്തു ചെയ്യണം|എന്റെ കൃഷി)$')
+    } else if ((data.planted == null &&
+            const {
+              'what should i grow',
+              'what should i plant',
+              'best crop',
+              'which crop is best',
+              'which crop is best for my field',
+              'entha nadendath',
+              'ethu vila nadanam',
+              'enthu krishi cheyyanam',
+              'എന്ത് നടണം',
+              'ഏതു വിളയാണ് നല്ലത്',
+              'എന്ത് കൃഷി ചെയ്യണം',
+              'ഏറ്റവും നല്ല വിള ഏതാണ്'
+            }.contains(q)) ||
+        RegExp(r'^(what now|what should i do|my farm|എന്ത് ചെയ്യണം|എന്തു ചെയ്യണം|എന്റെ കൃഷി)$')
             .hasMatch(q) ||
         (RegExp(r'my farm|ente krishi|എന്റെ കൃഷി|എൻറെ കൃഷി').hasMatch(q) &&
             RegExp(r'how (is|.s) my farm|my farm doing|കൃഷി എങ്ങ|ലാഭ|engh?ane|enghne|pokunnu|labham|profit')
@@ -142,15 +464,19 @@ class PlotDialogue {
     }
     if (topic == null) return null;
     _subject = crop;
+    final label = crop == null ? '' : cropLabel(crop, ml);
     switch (topic) {
+      case _Topic.compare:
+        _startComparison = true;
+        return null;
       case _Topic.today:
         if (crop == null) {
           return t('Which crop do you want a price for?',
               'ഏത് വിളയുടെ വിലയാണ് അറിയേണ്ടത്?');
         }
         _requestedCrop = crop;
-        return t('I couldn’t verify today’s price for $crop here.',
-            '$crop ഇന്നത്തെ വില ഇവിടെ ഉറപ്പിക്കാനായില്ല.');
+        return t('I couldn’t verify today’s price for $label here.',
+            '$label ഇന്നത്തെ വില ഇവിടെ ഉറപ്പിക്കാനായില്ല.');
       case _Topic.rain:
         return data.rain ??
             t('I don’t have a fresh rain forecast for this plot.',
@@ -160,10 +486,17 @@ class PlotDialogue {
           return t('Which crop do you want a price for?',
               'ഏത് വിളയുടെ വിലയാണ് അറിയേണ്ടത്?');
         }
-        return data.price == null
-            ? t('I can’t verify a price forecast for $crop. Check a local buyer’s offer before deciding.',
-                '$crop വില എത്രയാകുമെന്ന് ഉറപ്പില്ല. തീരുമാനിക്കും മുമ്പ് നാട്ടിലെ വാങ്ങുന്നവരോട് വില ചോദിക്കൂ.')
-            : '$crop. ${data.price}';
+        if (data.price != null) return '$label. ${data.price}';
+        if (data.planted != null) {
+          _pending = _Topic.compare;
+          return t(
+              'I can’t verify a price forecast for $label. Shall I compare two buyer offers after selling costs?',
+              '$label വില എത്രയാകുമെന്ന് ഉറപ്പില്ല. വിൽപ്പനച്ചെലവ് കഴിഞ്ഞ് ഏത് വാങ്ങുന്നയാൾ കൂടുതൽ തരുമെന്ന് നോക്കട്ടേ?');
+        }
+        if (canCheckOffer?.call() == true) return askOffer(crop);
+        return t(
+            'I can’t verify a price forecast for $label. Check a local buyer’s offer before deciding.',
+            '$label വില എത്രയാകുമെന്ന് ഉറപ്പില്ല. തീരുമാനിക്കും മുമ്പ് നാട്ടിലെ വാങ്ങുന്നവരോട് വില ചോദിക്കൂ.');
       case _Topic.detail:
         final remaining = _rest;
         _rest = null;
@@ -181,12 +514,20 @@ class PlotDialogue {
       case _Topic.action:
         if (data.planted != null) {
           _pending = _Topic.price;
-          return '$crop. ${sellingStep(crop!, ml)} ${t("Would you like me to check the price outlook?", "വില എങ്ങനെയാകുമെന്ന് നോക്കട്ടേ?")}';
+          return [
+            '$label. ${sellingStep(crop!, ml)}',
+            if (steps != null && steps.isNotEmpty) steps.values.first,
+            t("Would you like me to check the price outlook?",
+                "വില എങ്ങനെയാകുമെന്ന് നോക്കട്ടേ?")
+          ].join(' ');
         }
         if (data.summary.trim().isEmpty) {
           return t(
               'I don’t have a crop choice for this plot yet. Is anything planted here?',
               'ഈ സ്ഥലത്ത് ഏത് വിള ചേരുമെന്ന് ഉറപ്പായിട്ടില്ല. ഇപ്പോൾ എന്തെങ്കിലും നട്ടിട്ടുണ്ടോ?');
+        }
+        if (crop != null && canCheckOffer?.call() == true) {
+          return '${data.summary} ${askOffer(crop)}';
         }
         if (data.reason != null && crop != null) {
           _pending = _Topic.reason;

@@ -3,6 +3,36 @@ import 'package:agrikey/models/farm.dart';
 import 'package:agrikey/utils/crop_mix.dart';
 
 void main() {
+  test('risk preferences, price thresholds and losses use the same harvest',
+      () {
+    Map row(int net, int low) => {
+          'expected_net_profit_inr': net,
+          'conservative_return_inr': low,
+          'total_cultivation_cost_inr': 1000,
+          'expected_price_inr_per_tonne': 20000,
+        };
+    final rows = {
+      'a': row(800, -250),
+      'b': row(500, 100),
+      'c': row(400, 200),
+      'd': row(-10, -100)
+    };
+    expect(rankedReturns(rows, 'BALANCED'), ['b', 'c', 'a']);
+    expect(rankedReturns(rows, 'CONSERVATIVE'), ['c', 'b', 'a']);
+    expect(rankedReturns(rows, 'AGGRESSIVE'), ['a', 'b', 'c']);
+    expect(breakEvenPrice(rows['b']!), '13.34');
+    expect(breakEvenPrice(rows['d']!), isNull);
+    expect(projectedSale(rows['b']), isNull);
+    final verified = {...rows['b']!, 'forecast_verified': true};
+    final sale = projectedSale(verified)!;
+    expect(sale.kg, 75);
+    expect(projectedOffer(sale, 20, false), contains('₹500 left'));
+    expect(projectedOffer(sale, 10, true), contains('₹250 നഷ്ടം'));
+    expect(projectedOffer(sale, double.nan, false), isNull);
+    expect(projectedSale({...verified, 'price_is_stale': true}), isNull);
+    rows['b']!.remove('conservative_return_inr');
+    expect(rankedReturns(rows, 'BALANCED').first, 'a');
+  });
   test('only confirmed planted acreage counts', () {
     Plot plot(String id, double a, bool planted) => Plot(
         plotName: id,

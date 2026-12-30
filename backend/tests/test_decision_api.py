@@ -247,6 +247,33 @@ def test_auto_recommend_request_forwards_not_applicable_farmer_cost_to_plan(monk
     assert "agmarknet" not in warning.lower()
     assert "diesel" not in warning.lower()
 
+    # A shared weather/soil cache must never acquire another plot's history.
+    profile.plots = [SimpleNamespace(
+        id=15, farmer_confirmed=True, plot_name="South", crop_sowed=False,
+        current_crop=None, latitude=10.60, longitude=76.48, acreage=1.0,
+    )]
+    observation = {"paddy": {"yield_t_ha": 2.0, "harvests": 3,
+                              "latest": "2026-12-01", "source": "FARMER_CONFIRMED"}}
+
+    def own_yield(db, owner, pid, crops):
+        assert (owner, pid, crops) == (7, 15, {"paddy"})
+        return observation
+
+    monkeypatch.setattr(decision_router, "plot_yield_evidence", own_yield)
+    dated = {"Banana": {"inr_per_kg": 41, "markets": 5, "day": "2026-12-28"}}
+    monkeypatch.setattr(decision_router, "recent_plot_quotes", lambda *_: dated)
+    result = asyncio.run(decision_router.auto_recommend_crops_endpoint(
+        request.model_copy(update={"plot_id": 15}), profile, object()))
+    assert result.data_collection_status["recent_plot_quotes"] == dated
+    assert result.recommendation_status == "CROP_IDEAS_ONLY"
+    assert not result.recommended_alternatives
+    assert "recent_plot_quotes" not in legacy_status
+    private = result.data_collection_status["telemetry"]
+    assert private["plot_yields"] == observation
+    assert private["yield_plot_id"] == 15
+    assert "plot_yields" not in telemetry
+    assert "plot_yields" not in legacy_status["telemetry"]
+
 
 def test_financial_gate_blockers_are_auditable_and_reject_nonfinite_money():
     def make_item(**financial_overrides):
@@ -403,6 +430,18 @@ def test_financial_gate_blockers_are_auditable_and_reject_nonfinite_money():
     )
     assert conditional[0].status == "BLOCKED"
     assert conditional[0].blocking_evidence == ["primary_ranking"]
+
+    conditional_ranking.conditional_ranked_crops[0].feasibility_status = SimpleNamespace(
+        value="CONDITIONALLY_FEASIBLE"
+    )
+    for budget, allowed in [(None, True), (100, False)]:
+        gate, = decision_router._crop_financial_gate_results(
+            seasonal_ideas=[idea], ranking=conditional_ranking,
+            eligible_crop_ids={"paddy"}, budget_inr=budget,
+        )
+        assert gate.conditional_field_option is allowed
+        assert gate.status == "BLOCKED"
+        assert "crop_feasibility" in gate.blocking_evidence
 
 
 def test_unauthenticated_requests_rejected_401():
@@ -1586,3 +1625,17 @@ def test_non_plot_units_survive_plot_only_reonboarding_no_duplicates_explicit_de
     assert len(g_after["aquaculture"]) == 1
 
 
+
+
+def test_saved_plot_summary_preserves_planted_empty_and_unknown_states():
+    from types import SimpleNamespace
+
+    plots = [
+        SimpleNamespace(id=1, plot_name="Paddy", acreage=1, crop_sowed=True, current_crop="paddy"),
+        SimpleNamespace(id=2, plot_name="Dry", acreage=1, crop_sowed=False, current_crop=None),
+        SimpleNamespace(id=3, plot_name="Unknown", acreage=1),
+    ]
+    saved = summarize_saved_plots(plots)["plots"]
+    assert [item["crop_sowed"] for item in saved] == [True, False, None]
+    assert saved[0]["current_crop"] == "paddy"
+    assert [item["crops_currently_grown"] for item in saved] == [["paddy"], [], []]

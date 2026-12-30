@@ -105,6 +105,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   late final _budget =
       PlotBudget(AppState.language == 'Malayalam' || AppState.language == 'ml');
   bool _comparing = false;
+  bool get _enteringAmount =>
+      _comparing ||
+      _budget.active ||
+      widget.plotDialogue?.awaitingOffer == true;
   CropGuide? _field;
   bool isListening = false;
   MicTurn? _turn;
@@ -201,10 +205,12 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     _generation++;
     _isLoading = false;
     _playing = '';
-    if (!keepQuestion) widget.plotDialogue?.clear();
-    _comparing = false;
-    _budget.clear();
-    _offers.clear();
+    if (!keepQuestion) {
+      widget.plotDialogue?.clear();
+      _comparing = false;
+      _budget.clear();
+      _offers.clear();
+    }
     _micSession++;
     _turn?.close();
     _talking = false;
@@ -258,6 +264,14 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       isListening = false;
       _handsFree = false;
     });
+    if (_voiceView && _enteringAmount) {
+      setState(() => _notice = null);
+      if (_speak) {
+        TTSService.speak(L10n.get('Tap the number pad or say the amount again.',
+            'സംഖ്യ നൽകാം എന്ന ബട്ടൺ തൊടൂ. അല്ലെങ്കിൽ മൈക്ക് തൊട്ട് തുക വീണ്ടും പറയൂ.'));
+      }
+      return;
+    }
     if (_speak && !_talking) {
       if (widget.plotDialogue?.awaitingAnswer == true) {
         setState(() => _notice = null);
@@ -324,8 +338,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       // Recover a question only from this listening session. Never execute
       // a tool request from an unfinished recognition result.
       bool recoverQuestion() {
-        if (_comparing ||
-            _budget.active ||
+        if (_enteringAmount ||
+            PlotDialogue.mayContainPrice(partial) ||
             !_voiceView ||
             _talking ||
             !isListening ||
@@ -510,6 +524,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   String? _compareOffers(String question) {
     if (const {
       'compare offers',
+      'compare buyers',
+      'which buyer pays more',
+      'ആരാണ് കൂടുതൽ തരുന്നത്',
+      'വില താരതമ്യം ചെയ്യൂ',
       'വില താരതമ്യം ചെയ്യാം',
       'vila tharathamyam cheyyam'
     }.contains(CropGuide.clean(question))) {
@@ -560,13 +578,17 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     _comparing = false;
     _offers.clear();
     final difference = (first - second).abs();
-    final best = first == second
-        ? L10n.get('Both are equal.', 'രണ്ടും തുല്യമാണ്.')
-        : first > second
-            ? L10n.get('The first pays $difference rupees more.',
-                'ആദ്യത്തേതിൽ $difference രൂപ കൂടുതൽ കിട്ടും.')
-            : L10n.get('The second pays $difference rupees more.',
-                'രണ്ടാമത്തേതിൽ $difference രൂപ കൂടുതൽ കിട്ടും.');
+    final best = first <= 0 && second <= 0
+        ? L10n.get(
+            'Neither leaves money after selling costs. Ask for another offer.',
+            'വിൽപ്പനച്ചെലവ് കഴിഞ്ഞാൽ രണ്ടിലും തുക ബാക്കിയില്ല. വേറെ വില ചോദിക്കൂ.')
+        : first == second
+            ? L10n.get('Both are equal.', 'രണ്ടും തുല്യമാണ്.')
+            : first > second
+                ? L10n.get('The first pays $difference rupees more.',
+                    'ആദ്യത്തേതിൽ $difference രൂപ കൂടുതൽ കിട്ടും.')
+                : L10n.get('The second pays $difference rupees more.',
+                    'രണ്ടാമത്തേതിൽ $difference രൂപ കൂടുതൽ കിട്ടും.');
     return L10n.get(
         'After selling costs, the first leaves $first rupees and the second $second rupees. $best Growing costs still need to come off.',
         'വിൽപ്പനച്ചെലവ് കഴിഞ്ഞ് ആദ്യത്തേതിൽ $first രൂപയും രണ്ടാമത്തേതിൽ $second രൂപയും ബാക്കി. $best കൃഷിച്ചെലവ് കൂടി കുറയ്ക്കണം.');
@@ -577,12 +599,16 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     if (question.isEmpty || _isLoading || isListening) return;
     final q = CropGuide.clean(question);
     questionController.clear();
-    final localTurn = !_comparing && !_budget.active && _voiceView
-        ? widget.plotDialogue?.answer(question)
-        : null;
-    final tool = localTurn == null && !PlotBudget.requested(question)
-        ? FarmTool.requested(q)
-        : null;
+    final localTurn =
+        !_comparing && !_budget.active && (_voiceView || widget.voiceFirst)
+            ? widget.plotDialogue?.answer(question)
+            : null;
+    final startComparison =
+        widget.plotDialogue?.takeComparisonRequest() == true;
+    final tool =
+        !startComparison && localTurn == null && !PlotBudget.requested(question)
+            ? FarmTool.requested(q)
+            : null;
     if (tool != null && !SoilVoice.requested(q) && !CropGuide.opens(q)) {
       if (tool == FarmTool.harvest && widget.onHarvest == null) {
         _notice = L10n.get('Choose your field before recording the harvest.',
@@ -591,7 +617,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         await _readAndListen(_notice!, _generation);
         return;
       }
-      _pauseVoice();
+      _pauseVoice(keepQuestion: tool == FarmTool.chat);
       if (tool == FarmTool.chat) {
         setState(() => _voiceView = false);
         _scrollToBottom();
@@ -720,7 +746,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         _comparing = false;
         _offers.clear();
       }
-      final comparison = _budget.reply(question) ?? _compareOffers(question);
+      final comparison = _budget.reply(question) ??
+          _compareOffers(startComparison ? 'compare offers' : question);
       if (localTurn != null) {
         localOnly = true;
         _messages.last['localOnly'] = true;
@@ -990,11 +1017,16 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   Future<void> _budgetTap() async {
     var input = 'check profit';
-    if (_budget.active) {
+    if (_enteringAmount) {
       final value = await showDialog<String>(
         context: context,
         builder: (dialog) => AlertDialog(
-          title: Text(_budget.prompt),
+          title: Text(widget.plotDialogue?.awaitingOffer == true
+              ? L10n.get(
+                  'Buyer’s price per kilo (₹)', 'കിലോയ്ക്ക് കിട്ടുന്ന വില (₹)')
+              : _comparing
+                  ? _messages.last['text'] as String
+                  : _budget.prompt),
           content: TextField(
             autofocus: true,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -1004,7 +1036,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         ),
       );
       if (!mounted ||
-          !_budget.active ||
+          !_enteringAmount ||
           value == null ||
           value.trim().isEmpty) {
         return;
@@ -1019,9 +1051,9 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     await _sendQuestion(input);
   }
 
-  void _pauseVoice() {
+  void _pauseVoice({bool keepQuestion = false}) {
     if (isListening) questionController.clear();
-    _endVoice();
+    _endVoice(keepQuestion: keepQuestion);
   }
 
   void _scrollToBottom() {
@@ -1233,10 +1265,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
               budget: phase == VoicePhase.paused &&
                       !_cloudBusy &&
                       !_isLoading &&
-                      (_budget.active || widget.plotDialogue == null)
+                      (_enteringAmount || widget.plotDialogue == null)
                   ? _budgetTap
                   : null,
-              entering: _budget.active,
+              entering: _enteringAmount,
               tools: phase == VoicePhase.paused
                   ? () {
                       _pauseVoice();
@@ -1292,7 +1324,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   return;
                 }
                 if (isListening || phase == VoicePhase.connecting) {
-                  _pauseVoice();
+                  _pauseVoice(keepQuestion: true);
                   return;
                 }
                 _resumeVoice();
@@ -1301,7 +1333,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                   ? null
                   : () => _resumeVoice(replay: last),
               chat: () {
-                _pauseVoice();
+                _pauseVoice(keepQuestion: true);
                 setState(() => _voiceView = false);
                 _scrollToBottom();
               },
@@ -1716,7 +1748,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
                     ),
                     onPressed: () async {
                       if (isListening) {
-                        _endVoice();
+                        _endVoice(keepQuestion: true);
                       } else {
                         if (_isLoading) {
                           _generation++;

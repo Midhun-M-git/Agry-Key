@@ -137,10 +137,11 @@ class SeasonalFit {
             g['crop_id'] == id &&
             (g['status'] == 'BUDGET_CONSTRAINED' ||
                 (g['blocking_evidence'] is List &&
-                    (g['blocking_evidence'] as List).any(const {
-                      'budget_match',
-                      'crop_feasibility'
-                    }.contains))))) {
+                    (g['blocking_evidence'] as List).any((block) =>
+                        block == 'budget_match' ||
+                        (block == 'crop_feasibility' &&
+                            !(g['conditional_field_option'] == true &&
+                                g['status'] == 'BLOCKED'))))))) {
       return null;
     }
     final soil = data['screening_soil'] ?? data['soilgrids'];

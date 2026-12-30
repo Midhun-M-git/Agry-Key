@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 import logging
+import os
+import re
 from typing import Optional
 from fastapi import APIRouter, Depends, status
 from fastapi.responses import JSONResponse
@@ -92,9 +94,11 @@ def verify_startup_provenance(db: Session, force: bool = False) -> Optional[str]
 @router.api_route("/liveness", methods=["GET", "HEAD"])
 def liveness_check():
     """Liveness probe confirming the server process is responsive."""
+    commit = os.getenv("RENDER_GIT_COMMIT", "")
     return {
         "status": "alive",
         "service": settings.PROJECT_NAME,
+        **({"commit": commit} if re.fullmatch(r"[0-9a-f]{40}", commit) else {}),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 

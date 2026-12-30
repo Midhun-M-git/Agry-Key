@@ -72,6 +72,19 @@ String? rainOutlook(List<ForecastDay> days, DateTime now, bool ml,
       : '$outlook. Keep harvested produce under cover.';
 }
 
+const malayalamCropNames = {
+  'paddy': 'നെല്ല്',
+  'banana': 'വാഴ',
+  'groundnut': 'നിലക്കടല',
+  'coconut': 'തെങ്ങ്',
+  'tapioca': 'കപ്പ',
+  'ginger': 'ഇഞ്ചി',
+  'vegetables': 'പച്ചക്കറികൾ'
+};
+
+String cropLabel(String crop, bool ml) =>
+    ml ? malayalamCropNames[crop.trim().toLowerCase()] ?? crop : crop;
+
 String sellingStep(String crop, bool ml) {
   switch (canonicalCrop(crop)) {
     case 'banana':

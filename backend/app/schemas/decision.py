@@ -740,6 +740,7 @@ class CropFinancialGateResult(BaseModel):
         "BUDGET_CONSTRAINED",
         "FINANCIAL_CHECKS_PASSED",
     ]
+    conditional_field_option: bool = False
     blocking_evidence: List[str] = Field(default_factory=list)
     explanation: List[str] = Field(default_factory=list)
 

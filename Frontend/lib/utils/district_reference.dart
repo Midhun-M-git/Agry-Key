@@ -75,6 +75,9 @@ const _annual = <String, Map<String, (String, double)>>{
   },
 };
 
+(String, double)? referenceYield(String district, String crop) =>
+    _annual[district]?[crop];
+
 final _history = {
   for (final district in _annual.entries)
     district.key: {

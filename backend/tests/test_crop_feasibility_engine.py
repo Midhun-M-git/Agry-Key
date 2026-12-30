@@ -142,6 +142,19 @@ def _make_farm(
     )
 
 
+def test_soil_colour_alone_does_not_establish_texture_or_financial_feasibility():
+    for colour in ("RED", "Black"):
+        farm = _make_farm(
+            soil_type=colour, area_ha=1.5, available_water_m3=5000.0,
+            effective_rainfall_m3_per_ha=7000.0, available_budget_inr=250000.0,
+        )
+        result = crop_feasibility_engine.evaluate_crop(
+            crop_name="Paddy", farm=farm, cost_per_ha_inr=130000.0,
+        )
+        assert result.status == FeasibilityStatus.CONDITIONALLY_FEASIBLE
+        assert "soil_type" in result.missing_inputs
+
+
 def test_all_material_constraints_verified_returns_feasible():
     farm = _make_farm(
         area_ha=1.5,

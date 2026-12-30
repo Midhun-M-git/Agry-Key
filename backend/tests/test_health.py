@@ -27,6 +27,13 @@ def test_liveness_endpoint():
     assert response.json()["status"] == "alive"
 
 
+def test_liveness_reports_only_a_valid_deployed_commit(monkeypatch):
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "a1" * 20)
+    assert client.get("/api/v1/health/liveness").json()["commit"] == "a1" * 20
+    monkeypatch.setenv("RENDER_GIT_COMMIT", "invalid")
+    assert "commit" not in client.get("/api/v1/health/liveness").json()
+
+
 def test_readiness_endpoint_healthy():
     response = client.get("/api/v1/health/readiness")
     assert response.status_code == 200
