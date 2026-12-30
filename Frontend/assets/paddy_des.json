@@ -1,0 +1,99 @@
+{
+  "source": "https://www.ecostat.kerala.gov.in/dataset/69?search=Paddy+Local+High+Yielding&page=1&sort_by=date&sort_order=desc",
+  "state": "Kerala",
+  "crop": "paddy",
+  "item": "Paddy Local High Yielding",
+  "kind": "farm_wholesale_monthly",
+  "is_live": false,
+  "rows": [
+    {
+      "district": "Alappuzha",
+      "month": "2026-10",
+      "taluk_inr_per_quintal": {
+        "Ambalappuzha": 3000,
+        "Kuttanad": 3000
+      }
+    },
+    {
+      "district": "Ernakulam",
+      "month": "2026-10",
+      "taluk_inr_per_quintal": {
+        "Muvattupuzha": 3000,
+        "Paravur": 3000
+      }
+    },
+    {
+      "district": "Kannur",
+      "month": "2026-10",
+      "taluk_inr_per_quintal": {
+        "Iritty": 3000,
+        "Kannur": 3000,
+        "Payyannoor": 3000,
+        "Taliparamba": 3000,
+        "Thalassery": 3000
+      }
+    },
+    {
+      "district": "Kasaragod",
+      "month": "2026-10",
+      "taluk_inr_per_quintal": {
+        "Hosdurg": 2500,
+        "Kasaragod": 2500,
+        "Manjeswaram": 2500,
+        "Vellarikkund": 2500
+      }
+    },
+    {
+      "district": "Kottayam",
+      "month": "2026-10",
+      "taluk_inr_per_quintal": {
+        "Meenachil": 3012,
+        "Vaikom": 3012
+      }
+    },
+    {
+      "district": "Malappuram",
+      "month": "2026-10",
+      "taluk_inr_per_quintal": {
+        "Ernad": 3000,
+        "Kondotty": 3000,
+        "Nilambur": 3000,
+        "Perinthalmanna": 3000,
+        "Tirur": 3000,
+        "Tirurangadi": 3000
+      }
+    },
+    {
+      "district": "Palakkad",
+      "month": "2026-10",
+      "taluk_inr_per_quintal": {
+        "Alathur": 3012,
+        "Palakkad": 3030
+      }
+    },
+    {
+      "district": "Thiruvananthapuram",
+      "month": "2026-10",
+      "taluk_inr_per_quintal": {
+        "Chirayinkeezhu": 3000,
+        "Neyyattinkara": 2800,
+        "Varkkala": 3000
+      }
+    },
+    {
+      "district": "Thrissur",
+      "month": "2026-10",
+      "taluk_inr_per_quintal": {
+        "Chalakkudi": 3000,
+        "Mukundapuram": 3000
+      }
+    },
+    {
+      "district": "Wayanad",
+      "month": "2026-08",
+      "taluk_inr_per_quintal": {
+        "Mananthavady": 2800
+      }
+    }
+  ]
+}

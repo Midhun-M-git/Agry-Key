@@ -46,6 +46,7 @@ import '../services/voice_navigation_service.dart';
 import '../services/token_service.dart';
 import '../utils/plot_outlook.dart';
 import '../utils/plot_dialogue.dart';
+import '../services/farm_reference.dart';
 import '../services/market_service.dart'
     show MarketService, MarketServiceException, MarketPrice, DistrictPriceCache;
 import '../widgets/weather_alert_banner.dart';
@@ -326,6 +327,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ? <String>[]
         : incomeSteps(_plotProfile, crop, ml).values.toList();
     final price = forecast ??
+        (crop == null
+            ? null
+            : SupportPrice.lookup(_place.state, crop, now)?.speak(ml)) ??
         (ml
             ? 'വില പ്രവചിക്കാൻ വിവരങ്ങൾ പോരാ.'
             : 'No verified price forecast yet.');
@@ -1207,6 +1211,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     : null,
             survey: (id) => mounted && plotId == _homePlotId && _planted == null
                 ? _optionsKey.currentState?.surveyFor(id)
+                : null,
+            support: (crop) => mounted && plotId == _homePlotId
+                ? SupportPrice.lookup(
+                    _place.state, marketCropQuery(crop), DateTime.now())
                 : null,
             canCheckOffer: () =>
                 mounted &&

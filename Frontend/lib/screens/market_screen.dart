@@ -1,4 +1,6 @@
 import '../services/tts_service.dart';
+import '../services/farm_reference.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -25,6 +27,8 @@ String marketCropQuery(String words) {
     'വാഴപ്പഴം': 'Banana',
     'വാഴ': 'Banana',
     'നിലക്കടല': 'Groundnut',
+    'നിലക്കടലയുടെ': 'Groundnut',
+    'നിലക്കടലയ്ക്ക്': 'Groundnut',
     'തേങ്ങ': 'Coconut',
     'തേങ്ങയുടെ': 'Coconut',
     'ഇഞ്ചി': 'Ginger',
@@ -39,7 +43,16 @@ String marketCropQuery(String words) {
       .replaceFirst(
           RegExp(r' +(ഇന്ന് |ഇന്നത്തെ )?(വില|എന്ത് വില)( എത്ര| എത്രയാണ്)?$'),
           '');
-  return names[crop] ?? query;
+  if (names.containsKey(crop)) return names[crop]!;
+  final plain = crop
+      .toLowerCase()
+      .replaceFirst(RegExp(r"^(?:today['’]s |price of |innu |innathe )"), '')
+      .replaceFirst(RegExp(r' (?:price(?: today)?|vila(?: ethra)?)$'), '');
+  return switch (SupportPrice.key(plain)) {
+    'paddy' when !plain.contains('common') => 'Paddy',
+    'groundnut' => 'Groundnut',
+    _ => query,
+  };
 }
 
 class MarketScreen extends ConsumerStatefulWidget {
@@ -68,6 +81,34 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
   bool isLoading = true;
   int _visible = 20;
   String? _packDate;
+  SupportPrice? _support;
+  FarmHistory? _history;
+
+  Future<void> _readHistory(
+      String state, String district, String crop, int request) async {
+    for (final refresh in [false, true]) {
+      final row =
+          await FarmHistory.load(state, district, crop, refresh: refresh);
+      if (!mounted ||
+          request != _request ||
+          _district != district ||
+          _loadedFarm != _farm) {
+        return;
+      }
+      if (row != null) setState(() => _history = row);
+    }
+  }
+
+  String _referenceSpeech(bool ml) => [
+        if (prices.isEmpty && !isLoading)
+          ml
+              ? 'ഇന്നത്തെ പ്രാദേശിക വില ഉറപ്പിക്കാനായില്ല.'
+              : 'No verified local quote today.',
+        if (_support != null) _support!.speak(ml),
+        if (_history != null) _history!.describe(ml),
+      ].join(' ');
+
+  bool get _hasReference => _support != null || _history != null;
   String? errorMessage;
   Map? _regional;
   int _fuelRequest = 0;
@@ -113,10 +154,12 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
           '${context.l10n.isMalayalam ? "പെട്രോൾ" : "Petrol"} ₹${rates['petrol_rate_per_liter']}',
         if (rates['diesel_rate_per_liter'] != null)
           '${context.l10n.isMalayalam ? "ഡീസൽ" : "Diesel"} ₹${rates['diesel_rate_per_liter']}',
-        if (isLoading)
+        if (isLoading && !_hasReference)
           (context.l10n.isMalayalam ? 'വിലകൾ തിരയുന്നു' : 'Loading prices')
         else if (prices.isEmpty)
-          context.l10n.marketPriceUnavailable,
+          _hasReference
+              ? _referenceSpeech(context.l10n.isMalayalam)
+              : context.l10n.marketPriceUnavailable,
         for (final p in prices.take(5))
           '${p.isLive ? "" : context.l10n.isMalayalam ? "പഴയ നിരക്ക് " : "Reference price "}${p.description(ml: context.l10n.isMalayalam)} ₹${p.price} / ${p.unit}'
               '${p.mandi == null ? "" : ", ${p.mandi}"}'
@@ -159,7 +202,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
           : 'Tap the right arrow to hear each district. When you hear yours, tap the check mark in the middle.');
     } else {
       _say(
-          '${ml ? _names[_district] ?? _district : _district}. ${prices.isEmpty ? (errorMessage ?? summary) : summary}');
+          '${ml ? _names[_district] ?? _district : _district}. ${prices.isEmpty && !_hasReference ? (errorMessage ?? summary) : summary}');
     }
   }
 
@@ -272,6 +315,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
         _packDate = null;
         prices = const [];
         if (crop != null) activeCrop = crop;
+        _support = null;
+        _history = null;
       });
     }
 
@@ -282,8 +327,13 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
           : AppState.activeFarm.state;
       _visible = 20;
       if (district.isNotEmpty) {
+        setState(() =>
+            _support = SupportPrice.lookup(state, activeCrop, DateTime.now()));
+        unawaited(_readHistory(state, district, activeCrop, request));
         final saved =
-            await DistrictPriceCache.read(state, district, activeCrop);
+            (await DistrictPriceCache.read(state, district, activeCrop))
+                .where((row) => SupportPrice.matches(activeCrop, row.crop))
+                .toList();
         if (!mounted || request != _request || farm != _farm) return;
         if (saved.isNotEmpty) {
           setState(() => prices = saved..sort(_comparePrices));
@@ -313,7 +363,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                       observationDate: r['observation_date']?.toString(),
                       isLive: false,
                     ))
-                .where((p) => p.price > 0)
+                .where((p) =>
+                    p.price > 0 && SupportPrice.matches(activeCrop, p.crop))
                 .toList()
               ..sort(_comparePrices);
             if (offlineRows.isNotEmpty) {
@@ -335,7 +386,10 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
               )
               .timeout(Duration(seconds: prices.isEmpty ? 30 : 12));
       if (!mounted || request != _request || farm != _farm) return;
-      result = result.toList()..sort(_comparePrices);
+      result = result
+          .where((row) => SupportPrice.matches(activeCrop, row.crop))
+          .toList()
+        ..sort(_comparePrices);
       setState(() {
         if (result.isNotEmpty) {
           _packDate = null;
@@ -361,7 +415,12 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
 
   Future<void> _spokenSearch(String query) async {
     final request = _request + 1;
-    await _searchCrop(query);
+    final search = _searchCrop(query);
+    if (_support == null) {
+      await search;
+    } else {
+      await search.timeout(const Duration(seconds: 4), onTimeout: () {});
+    }
     if (mounted && request == _request && _preview == null) {
       _listen();
     }
@@ -376,6 +435,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       ++_fuelRequest;
       _regional = const {};
       _packDate = null;
+      _support = null;
+      _history = null;
       prices = const [];
       errorMessage = null;
       isLoading = true;
@@ -574,9 +635,10 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                           onPressed: _loadPrices,
                           icon: const Icon(Icons.refresh)),
                 ),
-              if (prices.isEmpty && errorMessage != null)
+              if (_hasReference && prices.isEmpty) _referenceCard(ml),
+              if (prices.isEmpty && !_hasReference && errorMessage != null)
                 _ErrorState(message: errorMessage!, onRetry: _loadPrices)
-              else if (prices.isEmpty && !isLoading)
+              else if (prices.isEmpty && !_hasReference && !isLoading)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 48),
                   child: Center(
@@ -589,6 +651,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                 )
               else
                 ...prices.take(_visible).map((p) => _marketCard(p, l10n)),
+              if (_hasReference && prices.isNotEmpty) _referenceCard(ml),
               if (prices.length > _visible)
                 OutlinedButton.icon(
                     onPressed: () => setState(() => _visible += 20),
@@ -633,6 +696,58 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       return Icons.spa_rounded;
     }
     return Icons.eco_rounded;
+  }
+
+  Widget _referenceCard(bool ml) {
+    final policy = _support;
+    final history = _history;
+    return Card(
+        child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Expanded(
+                      child: Text(
+                          policy?.title(ml) ??
+                              (ml ? 'പഴയ വില' : 'Historical reference'),
+                          style: const TextStyle(fontWeight: FontWeight.bold))),
+                  IconButton(
+                      tooltip: ml ? 'വില കേൾക്കുക' : 'Listen to reference',
+                      icon: const Icon(Icons.volume_up_rounded),
+                      onPressed: () => TTSService.speak(_referenceSpeech(ml),
+                          language: ml ? 'ml' : 'en')),
+                ]),
+                if (prices.isEmpty && !isLoading)
+                  Text(ml
+                      ? 'ഇന്നത്തെ പ്രാദേശിക വില ഉറപ്പിക്കാനായില്ല.'
+                      : 'No verified local quote today.'),
+                if (policy != null) ...[
+                  Text('₹${policy.amount}/${ml ? "കിലോ" : "kg"}',
+                      style: Theme.of(context).textTheme.headlineSmall),
+                  Text(policy.advice(ml)),
+                  TextButton(
+                      onPressed: () => launchUrl(Uri.parse(policy.url)),
+                      child: Text(policy.source)),
+                ],
+                if (history != null) ...[
+                  const Divider(),
+                  Text(history.describe(ml)),
+                  TextButton(
+                      onPressed: () => launchUrl(Uri.parse(
+                          'https://www.ecostat.kerala.gov.in/dataset/69?search=${history.crop}&sort_by=date&sort_order=desc')),
+                      child: const Text('Kerala DES · 69')),
+                ],
+                if (prices.isEmpty && !isLoading)
+                  TextButton.icon(
+                      onPressed: _loadPrices,
+                      icon: const Icon(Icons.refresh),
+                      label: Text(ml
+                          ? 'ഇന്നത്തെ വില വീണ്ടും നോക്കൂ'
+                          : 'Retry today’s local price')),
+              ],
+            )));
   }
 
   Widget _marketCard(MarketPrice marketPrice, AppLocalizations l10n) {
@@ -717,8 +832,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                    marketPrice.priceLabel,
+                Text(marketPrice.priceLabel,
                     style: const TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 17,

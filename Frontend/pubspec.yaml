@@ -76,5 +76,7 @@ flutter:
   uses-material-design: true
 
   assets:
+    - assets/paddy_des.json
+    - assets/groundnut_des.json
     - assets/images/
     - assets/videos/

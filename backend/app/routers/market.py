@@ -1,6 +1,6 @@
 """Live Mandi market prices and agricultural commodity historical price trends."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from app.routers.onboarding import get_authorized_farmer_profile
 from app.services.market_routes import road_options
+from app.services.kerala_farm_prices import monthly_prices
 from fastapi.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/market", tags=["Market Prices"])
@@ -257,6 +258,12 @@ def _latest_market_entries(
     if limit is not None:
         rows = rows.limit(limit)
     return [_format_price_entry(_db_row_to_dict(row)) for row in rows]
+
+
+@router.get("/farm-references")
+async def farm_references(crop: Literal["paddy", "groundnut"]):
+    """Historical Kerala farm wholesale observations, separate from daily prices."""
+    return await monthly_prices(crop)
 
 
 @router.get("/prices")

@@ -1,4 +1,5 @@
 import 'indic_digits.dart';
+import '../services/farm_reference.dart';
 import 'crop_guide.dart';
 import 'farm_income.dart';
 import 'plot_outlook.dart';
@@ -21,6 +22,7 @@ class PlotDialogue {
   final bool ml;
   PlotDialogue(this.read, this.ml,
       {this.quote,
+      this.support,
       this.options,
       this.household,
       this.offer,
@@ -110,6 +112,7 @@ class PlotDialogue {
   }
 
   final Future<String?> Function(String)? quote;
+  final SupportPrice? Function(String crop)? support;
   String? _requestedCrop;
   int _lookup = 0;
   Future<String> resolve(String fallback) async {
@@ -133,6 +136,8 @@ class PlotDialogue {
     if (lookup != _lookup || (current.planted ?? current.suggested) != name) {
       return fallback;
     }
+    final policy = support?.call(name);
+    if (policy != null) fallback = '$fallback ${policy.speak(ml)}';
     if (current.planted != null) {
       _pending = _Topic.compare;
       return '$fallback ${t("Shall I compare two buyer offers after selling costs?", "വിൽപ്പനച്ചെലവ് കഴിഞ്ഞ് രണ്ട് വിലകളും താരതമ്യം ചെയ്യട്ടേ?")}';
@@ -207,6 +212,19 @@ class PlotDialogue {
           'vere vila'
         }.contains(q) ||
         (_pending != null && (_yes.contains(q) || _no.contains(q)));
+  }
+
+  static bool _namedPrice(String query, String selected) {
+    final name = switch (SupportPrice.key(selected)) {
+      'paddy' => r'(?:paddy|നെല്ല്|നെല്ലിന്റെ|നെല്ലിന്|nellu|nellinte)',
+      'groundnut' =>
+        r'(?:groundnut|നിലക്കടല|നിലക്കടലയുടെ|നിലക്കടലയ്ക്ക്|nilakkadala)',
+      _ => null,
+    };
+    return name != null &&
+        RegExp("^(?:ഇന്നത്തെ |ഇന്ന് |innathe |innu |today['’]s )?$name"
+                r' (?:ഇന്ന് |ഇന്നത്തെ )?(?:വില(?: എത്ര| എത്രയാണ്)?|vila(?: ethra)?|price(?: today)?)$')
+            .hasMatch(query);
   }
 
   String? answer(String words) {
@@ -429,6 +447,7 @@ class PlotDialogue {
           'innathe vila',
           'innu vila ethra'
         }.contains(q) ||
+        (named != null && _namedPrice(q, named)) ||
         (named != null &&
             {
               '$named price today',
@@ -500,6 +519,17 @@ class PlotDialogue {
               'ഏത് വിളയുടെ വിലയാണ് അറിയേണ്ടത്?');
         }
         if (data.price != null) return '$label. ${data.price}';
+        final policy = support?.call(crop);
+        if (policy != null) {
+          final info = policy.speak(ml);
+          if (data.planted != null) {
+            _pending = _Topic.compare;
+            return '$info ${t("Shall I compare two buyer offers after selling costs?", "വിൽപ്പനച്ചെലവ് കഴിഞ്ഞ് രണ്ട് വിലകളും താരതമ്യം ചെയ്യട്ടേ?")}';
+          }
+          return canCheckOffer?.call() == true
+              ? '$info ${askOffer(crop)}'
+              : info;
+        }
         if (data.planted != null) {
           _pending = _Topic.compare;
           return t(

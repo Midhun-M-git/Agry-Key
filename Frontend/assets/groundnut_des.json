@@ -1,0 +1,17 @@
+{
+  "source": "https://www.ecostat.kerala.gov.in/dataset/69?search=Groundnut+With+Husk&page=1&sort_by=date&sort_order=desc",
+  "state": "Kerala",
+  "crop": "groundnut",
+  "item": "Groundnut With Husk",
+  "kind": "farm_wholesale_monthly",
+  "is_live": false,
+  "rows": [
+    {
+      "district": "Palakkad",
+      "month": "2025-12",
+      "taluk_inr_per_quintal": {
+        "Chittur": 5800
+      }
+    }
+  ]
+}
