@@ -405,6 +405,8 @@ class MarketService {
     }
   }
 
+  static final _pending = <String, Future<List<MarketPrice>>>{};
+
   Future<List<MarketPrice>> fetchMandiPrices(
     String district,
     String crop, {
@@ -414,7 +416,18 @@ class MarketService {
     if (state != null && state.trim().isNotEmpty) query['state'] = state.trim();
     if (district.trim().isNotEmpty) query['district'] = district.trim();
     if (crop.trim().isNotEmpty) query['crop'] = crop.trim();
-    return _getList('/api/v1/market/prices', query);
+    // The daily district view needs only the same week kept on the phone.
+    // Explicit crop searches still include the last known older observation.
+    if (query.containsKey('district') && !query.containsKey('crop')) {
+      query['recent_only'] = 'true';
+    }
+    final key = jsonEncode([ApiConfig.baseUrl, query]);
+    final pending = _pending.putIfAbsent(
+        key,
+        () => _getList('/api/v1/market/prices', query).whenComplete(() {
+              _pending.remove(key);
+            }));
+    return List.of(await pending);
   }
 
   Future<List<MarketPrice>> searchCrops(String query) async {

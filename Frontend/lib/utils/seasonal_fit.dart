@@ -80,6 +80,32 @@ class SeasonalFit {
   }
 
   static SeasonalFit? check(Map status, String id, Map info, String today) {
+    if (status['calendar_only'] == true) return null;
+    return _screen(status, id, info, today, calendar: false);
+  }
+
+  // A local calendar can identify crops to check, never a financial winner.
+  static SeasonalFit? calendarMatch(
+      Map status, String id, Map info, String today) {
+    final district = status['plot_district'];
+    if (status['calendar_only'] != true ||
+        status['calendar_month'] != DateTime.tryParse(today)?.month ||
+        status['snapshot_utc'] != null ||
+        status['explicit_ideas'] == true ||
+        status['recommendation_status'] != null ||
+        district is! String ||
+        district.trim().isEmpty ||
+        info['region'] != 'Kerala' ||
+        status['irrigation'] is! bool ||
+        (seasonalProfiles[id]?.irrigation == true &&
+            status['irrigation'] != true)) {
+      return null;
+    }
+    return _screen(status, id, info, today, calendar: true);
+  }
+
+  static SeasonalFit? _screen(Map status, String id, Map info, String today,
+      {required bool calendar}) {
     final rule = seasonalProfiles[id];
     final data = status['telemetry'];
     final months = info['planting_months'];
@@ -89,7 +115,7 @@ class SeasonalFit {
       return null;
     }
     final snapshot = status['snapshot_utc'];
-    if (snapshot != null || info['as_of'] != today) {
+    if (!calendar && (snapshot != null || info['as_of'] != today)) {
       final saved = snapshot is String ? DateTime.tryParse(snapshot) : null;
       // The Kerala banana catalog uses an explicit year-round window.
       final yearRound = id == 'banana' && info['window'] == 'ALL_SEASON';
@@ -117,7 +143,6 @@ class SeasonalFit {
         status['plot_id'] == null ||
         status['plot_state'] != 'Kerala' ||
         status['cache_expired'] == true ||
-        status['calendar_only'] == true ||
         const {
           'BUDGET_CONSTRAINED',
           'LOCATION_REQUIRED',

@@ -174,6 +174,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
   }
 
   int _request = 0;
+  (String, String, String)? _priceQuery;
   String get _district =>
       widget.report?.district ??
       (AppState.activeFarm.district.trim().isEmpty
@@ -303,9 +304,13 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       setState(() {
         isLoading = true;
         errorMessage = null;
-        _packDate = null;
-        prices = const [];
         if (crop != null) activeCrop = crop;
+        final query = (_state, _district, activeCrop);
+        if (_priceQuery != query) {
+          _packDate = null;
+          prices = const [];
+          _priceQuery = query;
+        }
         _support = null;
         _history = null;
       });
@@ -324,9 +329,9 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                 .where((row) => SupportPrice.matches(activeCrop, row.crop))
                 .toList();
         if (!mounted || request != _request || farm != _farm) return;
-        if (saved.isNotEmpty) {
+        if (prices.isEmpty && saved.isNotEmpty) {
           setState(() => prices = saved..sort(_comparePrices));
-        } else {
+        } else if (prices.isEmpty) {
           final pack = await EdgeKnowledgeService().loadLocalPack(state);
           if (!mounted || request != _request || farm != _farm) return;
           if (pack != null && pack.districtPricePriors.isNotEmpty) {
@@ -669,6 +674,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                     ? 'വിലകൾ പരിശോധിക്കുന്നു. കുറച്ചു സമയം എടുത്തേക്കാം.'
                     : 'Checking market prices. This may take a minute.'),
               ],
+              if (prices.isEmpty && activeCrop.isEmpty && !_hasReference)
+                _listenToSupportPrices(ml),
               if (_packDate != null)
                 Text('Saved knowledge pack \u00b7 $_packDate'),
               if (prices.isNotEmpty && (isLoading || errorMessage != null))
@@ -744,6 +751,29 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       return Icons.spa_rounded;
     }
     return Icons.eco_rounded;
+  }
+
+  Widget _listenToSupportPrices(bool ml) {
+    final now = DateTime.now();
+    final policies = [
+      for (final crop in ['paddy', 'groundnut'])
+        SupportPrice.lookup(_state, crop, now)
+    ].whereType<SupportPrice>();
+    if (policies.isEmpty) return const SizedBox.shrink();
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const SizedBox(height: 12),
+      Text(ml
+          ? 'സർക്കാർ നിരക്കുകൾ • ചന്തവിലയല്ല'
+          : 'Government rates • local offers may differ'),
+      for (final policy in policies)
+        OutlinedButton.icon(
+          icon: const Icon(Icons.volume_up_rounded),
+          label: Text(
+              '${policy.title(ml)} • ₹${policy.amount}/${ml ? "കിലോ" : "kg"}'),
+          onPressed: () =>
+              TTSService.speak(policy.speak(ml), language: ml ? 'ml' : 'en'),
+        ),
+    ]);
   }
 
   Widget _referenceCard(bool ml) {

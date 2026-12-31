@@ -259,10 +259,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   void _endVoice({bool keepQuestion = false}) {
     _generation++;
-    _markets.clear();
     _isLoading = false;
     _playing = '';
     if (!keepQuestion) {
+      _markets.clear();
       widget.plotDialogue?.clear();
       _budget.clear();
       _offers.clear();

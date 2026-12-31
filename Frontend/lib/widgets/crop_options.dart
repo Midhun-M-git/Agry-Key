@@ -218,6 +218,12 @@ class CropOptionsState extends State<CropOptions> {
         .split('T')
         .first;
     final fits = <String, SeasonalFit>{};
+    final calendar = <SeasonalFit>[];
+    final local = status['calendar_only'] == true &&
+        widget.compact &&
+        current?.trim().isNotEmpty != true &&
+        count == 0;
+    bool temperatureRisk = false;
     if (!blocked) {
       for (final idea in candidates) {
         final id = idea['crop_id'];
@@ -246,6 +252,22 @@ class CropOptionsState extends State<CropOptions> {
         final label = ml ? (malayalamCropNames[id] ?? name) : name;
 
         final fit = SeasonalFit.check(status, id, info, today);
+        final outlook = telemetry['crop_outlook'];
+        final forecast = outlook is Map ? outlook[id] : null;
+        if (forecast is Map &&
+            forecast['as_of'] == today &&
+            forecast['district'] == status['plot_district'] &&
+            forecast['forecast_days'] is int &&
+            forecast['forecast_days'] > 0 &&
+            forecast['temperature_days_in_range'] is int &&
+            forecast['temperature_days_in_range'] < forecast['forecast_days']) {
+          temperatureRisk = true;
+        }
+        if (local && status['irrigation'] is bool) {
+          final match = SeasonalFit.calendarMatch(status, id, info, today);
+          if (match == null) continue;
+          calendar.add(match);
+        }
         // An irrigation-dependent calendar match can remain in details,
         // but cannot lead the field plan until water is confirmed.
         final needsWater =
@@ -353,9 +375,13 @@ class CropOptionsState extends State<CropOptions> {
         onPressed: () => widget.onMarket!(name),
         label: Text(
             ml ? 'വിപണി വില നോക്കാം • $name' : 'Check market prices • $name'));
-    if (count > 0 && eligible.isNotEmpty) {
+    calendar.sort((a, b) => a.compare(b));
+    final preview = calendar.firstOrNull;
+    if ((count > 0 && eligible.isNotEmpty) || preview != null) {
       // The expanded cards, voice guide and compact choice must agree.
-      for (final id in eligible.reversed) {
+      for (final id
+          in (preview == null ? eligible : calendar.map((f) => f.id).toList())
+              .reversed) {
         final index = _cropIds.indexOf(id);
         _items.insert(0, _items.removeAt(index));
         _cropIds.insert(0, _cropIds.removeAt(index));
@@ -544,60 +570,101 @@ class CropOptionsState extends State<CropOptions> {
     ]);
     if (!widget.compact) return expandedAdvice;
     final picked = eligible.isNotEmpty;
-    final name = picked ? _items.first.name : '';
-    final title = oldLoss
-        ? (ml
-            ? '$name • ആദ്യം വില ഉറപ്പാക്കൂ'
-            : '$name • confirm a buyer first')
-        : picked
-            ? (current?.trim().isNotEmpty == true
-                ? (ml ? 'അടുത്ത വിള • $name' : 'Next crop • $name')
-                : (ml ? 'പരിഗണിക്കാം • $name' : 'Consider $name'))
-            : (ml ? 'വിള തീരുമാനിച്ചിട്ടില്ല' : 'No crop confirmed');
+    final name = picked || preview != null ? _items.first.name : '';
+    final title = preview != null
+        ? (ml ? 'ഈ മാസത്തെ സാധ്യത • $name' : 'Seasonal option • $name')
+        : oldLoss
+            ? (ml
+                ? '$name • ആദ്യം വില ഉറപ്പാക്കൂ'
+                : '$name • confirm a buyer first')
+            : picked
+                ? (current?.trim().isNotEmpty == true
+                    ? (ml ? 'അടുത്ത വിള • $name' : 'Next crop • $name')
+                    : (ml ? 'പരിഗണിക്കാം • $name' : 'Consider $name'))
+                : (ml ? 'വിള തീരുമാനിച്ചിട്ടില്ല' : 'No crop confirmed');
     final stale = status['cache_expired'] == true;
     final net = picked && count > 0
         ? (rows[eligible.first]!['expected_net_profit_inr'] as num).round()
         : null;
     final volume = reference?.saleKg;
     final needsPrice = volume != null && reference?.scenario == null;
-    final hint = needsPrice
-        ? [
-            ml
-                ? 'ഏകദേശം ${volume.round()} കിലോ വിൽക്കാം.'
-                : 'About ${volume.round()} kg to sell.',
-            if (oldLoss)
-              ml
-                  ? '2023–24 ജില്ലാ കണക്കിൽ മുഴുവൻ ചെലവും കിട്ടിയില്ല.'
-                  : 'The 2023–24 district survey showed a loss after full costs.'
-            else
-              ml ? 'ഇന്നത്തെ വില ചോദിക്കൂ.' : 'Ask a buyer for today’s price.'
-          ].join(' ')
-        : reference?.headline(ml) ??
-            trial ??
-            (stale
-                ? (ml
-                    ? 'പഴയ വിവരം. പുതുക്കൂ.'
-                    : 'Advice expired. Refresh first.')
-                : blocked
+    String nextCheck() {
+      if (status['recommendation_status'] == 'BUDGET_CONSTRAINED') {
+        return ml
+            ? 'ഈ വിളകൾക്ക് ചെലവ് കൂടുതലാണ്. കുറഞ്ഞ ചെലവുള്ള വിള നോക്കാം.'
+            : 'These crops exceed your budget. Check lower-cost options.';
+      }
+      if (temperatureRisk) {
+        return ml
+            ? 'വരുന്ന ദിവസങ്ങളിൽ താപനില ചേരില്ല. നടീൽ മാറ്റിവച്ച് കാലാവസ്ഥ വീണ്ടും നോക്കൂ.'
+            : 'Forecast temperatures are outside the crop range. Wait and check the forecast again.';
+      }
+      if (local && status['irrigation'] == null) {
+        return ml
+            ? 'താഴെ നനയ്ക്കാൻ കഴിയുമോ എന്ന് പറയൂ.'
+            : 'Tell me below if you can irrigate.';
+      }
+      if (local && weather == null && status['recent_temperature'] == null) {
+        return ml
+            ? 'പുതിയ കാലാവസ്ഥ ലഭിക്കാൻ മുകളിലെ പുതുക്കൽ അമർത്തൂ.'
+            : 'Tap refresh above to check local temperatures.';
+      }
+      if (status['irrigation'] is bool) {
+        final water = status['irrigation'] == true
+            ? (ml ? 'നനയ്ക്കാം.' : 'Irrigation confirmed.')
+            : (ml ? 'മഴയെ ആശ്രയിച്ചുള്ള കൃഷി.' : 'Rain-fed plot.');
+        return ml
+            ? '$water വിള ഉറപ്പാക്കാൻ മണ്ണിന്റെ വിവരം താഴെ പരിശോധിക്കൂ.'
+            : '$water Check the soil details below before choosing a crop.';
+      }
+      return ml
+          ? 'മണ്ണും വെള്ളവും പരിശോധിക്കൂ.'
+          : 'Check soil and water first.';
+    }
+
+    final hint = preview != null
+        ? (ml
+            ? 'ഏകദേശം ${preview.days} ദിവസം. നടും മുമ്പ് മണ്ണും വാങ്ങൽവിലയും ഉറപ്പാക്കൂ. ലാഭം കണക്കാക്കിയിട്ടില്ല.'
+            : 'About ${preview.days} days. Check soil and buyer price before planting. No profit estimate.')
+        : needsPrice
+            ? [
+                ml
+                    ? 'ഏകദേശം ${volume.round()} കിലോ വിൽക്കാം.'
+                    : 'About ${volume.round()} kg to sell.',
+                if (oldLoss)
+                  ml
+                      ? '2023–24 ജില്ലാ കണക്കിൽ മുഴുവൻ ചെലവും കിട്ടിയില്ല.'
+                      : 'The 2023–24 district survey showed a loss after full costs.'
+                else
+                  ml
+                      ? 'ഇന്നത്തെ വില ചോദിക്കൂ.'
+                      : 'Ask a buyer for today’s price.'
+              ].join(' ')
+            : reference?.headline(ml) ??
+                trial ??
+                (stale
                     ? (ml
-                        ? 'സ്ഥലവും വിസ്തീർണവും ഉറപ്പാക്കൂ.'
-                        : 'Confirm your plot and area.')
-                    : count > 0 && !picked
+                        ? 'പഴയ വിവരം. പുതുക്കൂ.'
+                        : 'Advice expired. Refresh first.')
+                    : blocked
                         ? (ml
-                            ? 'ലാഭം കാണുന്നില്ല. വില വീണ്ടും നോക്കൂ.'
-                            : 'No positive return. Check buyer prices.')
-                        : !picked
+                            ? 'സ്ഥലവും വിസ്തീർണവും ഉറപ്പാക്കൂ.'
+                            : 'Confirm your plot and area.')
+                        : count > 0 && !picked
                             ? (ml
-                                ? 'മണ്ണും വെള്ളവും പരിശോധിക്കൂ.'
-                                : 'Check soil and water first.')
-                            : net != null
-                                ? harvestSummary(rows[eligible.first]!, ml) ??
-                                    (ml
-                                        ? 'കണക്ക് പരിശോധിക്കൂ.'
-                                        : 'Check the amounts first.')
-                                : (ml
-                                    ? 'ഏകദേശം ${ordered.first.days} ദിവസം • ലാഭം ഉറപ്പില്ല'
-                                    : 'About ${ordered.first.days} days • profit uncertain'));
+                                ? 'ലാഭം കാണുന്നില്ല. വില വീണ്ടും നോക്കൂ.'
+                                : 'No positive return. Check buyer prices.')
+                            : !picked
+                                ? nextCheck()
+                                : net != null
+                                    ? harvestSummary(
+                                            rows[eligible.first]!, ml) ??
+                                        (ml
+                                            ? 'കണക്ക് പരിശോധിക്കൂ.'
+                                            : 'Check the amounts first.')
+                                    : (ml
+                                        ? 'ഏകദേശം ${ordered.first.days} ദിവസം • ലാഭം ഉറപ്പില്ല'
+                                        : 'About ${ordered.first.days} days • profit uncertain'));
     final leadRow = net == null ? null : rows[eligible.first];
     final floor = leadRow == null ? null : breakEvenPrice(leadRow);
     final downside = leadRow == null ? null : downsideSummary(leadRow, ml);
@@ -669,7 +736,17 @@ class CropOptionsState extends State<CropOptions> {
       if (outlook != null) outlook
     ].map((sentence) => sentence.replaceFirst(RegExp(r'[.]+$'), '')).join('. ');
     summaryForHome = '${spoken.trim()}.';
-    suggestedCrop = picked ? name : null;
+    suggestedCrop = picked || preview != null ? name : null;
+    if (preview != null) {
+      _firstChoice = summaryForHome;
+      profitAdvice = summaryForHome;
+      if (calendar.length > 1) {
+        final secondName = _items[1].name;
+        alternative = ml
+            ? 'ഈ മാസത്തെ മറ്റൊരു സാധ്യത $secondName. ലാഭം കണക്കാക്കിയിട്ടില്ല.'
+            : 'Another seasonal option is $secondName. No profit estimate.';
+      }
+    }
     _offerBasis = reference;
     _projected = projectedSale(leadRow);
     if (picked) {
@@ -701,8 +778,11 @@ class CropOptionsState extends State<CropOptions> {
                       .whereType<String>()
                       .join('. ');
     }
-    suggestedReason =
-        !picked ? null : (_items.first.brief?.why ?? _items.first.check);
+    suggestedReason = preview != null
+        ? preview.reason(ml, status['lab_ph'] != null)
+        : !picked
+            ? null
+            : (_items.first.brief?.why ?? _items.first.check);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(title,
           key: const Key('compact-choice'),
@@ -740,7 +820,8 @@ class CropOptionsState extends State<CropOptions> {
                 : TTSService.speak(spoken, language: ml ? 'ml' : 'en'),
             icon: const Icon(Icons.volume_up),
             label: Text(ml ? 'കേൾക്കാം' : 'Listen')),
-      if (picked && widget.onMarket != null) marketLink(name),
+      if ((picked || preview != null) && widget.onMarket != null)
+        marketLink(name),
       ExpansionTile(
           key: PageStorageKey('why-${status["plot_id"]}-$name'),
           tilePadding: EdgeInsets.zero,

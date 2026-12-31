@@ -296,6 +296,69 @@ void main() {
         74874);
   });
 
+  testWidgets(
+      'saved irrigated Palakkad plot offers a spoken calendar option without inventing profit',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final now =
+        DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+    final key = GlobalKey<CropOptionsState>();
+    String? market;
+    String? spoken;
+    Future<void> showPlot(Map<String, dynamic> changes,
+        {bool ml = true, double temp = 34}) async {
+      final status = planningStatus({
+        'plot_id': 11,
+        'plot_district': 'Palakkad',
+        'irrigation': true,
+        ...changes,
+      }, state: 'Kerala', acres: 2.13, temperature: temp, month: now.month);
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: SingleChildScrollView(
+        child: SizedBox(
+            width: 300,
+            child: CropOptions(
+              compact: true,
+              key: key,
+              status: status,
+              ml: ml,
+              onListen: (v) => spoken = v,
+              onMarket: (v) => market = v,
+            )),
+      ))));
+    }
+
+    await showPlot({});
+    final state = key.currentState!;
+    expect(find.textContaining('ഈ മാസത്തെ സാധ്യത'), findsOneWidget);
+    expect(state.suggestedCrop, isNotNull);
+    expect(state.canCheckOffer, isFalse);
+    expect(state.summaryForHome, contains('ലാഭം കണക്കാക്കിയിട്ടില്ല'));
+    await tester.tap(find.text('കേൾക്കാം'));
+    expect(spoken, contains(state.suggestedCrop!));
+    await tester.tap(find.textContaining('വിപണി വില നോക്കാം'));
+    expect(market, state.suggestedCrop);
+    await showPlot({'plot_soil': 'CLAY_LOAM'}, ml: false, temp: 37.5);
+    expect(state.suggestedCrop, 'Banana');
+    await showPlot({'irrigation': false}, ml: false);
+    expect(state.suggestedCrop, isNot(anyOf('Paddy', 'Banana')));
+    for (final change in [
+      {'irrigation': null},
+      {'lab_ph': 9.0},
+      {'plot_id': null},
+      {'geo_resolution_status': 'AMBIGUOUS'},
+      {'cache_expired': true},
+      {'recommendation_status': 'BUDGET_CONSTRAINED'},
+      {'explicit_ideas': true, 'seasonal_crop_ideas': []},
+    ]) {
+      await showPlot(change, ml: false);
+      expect(state.suggestedCrop, isNull, reason: change.toString());
+      expect(state.canCheckOffer, isFalse);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('modern ideas without telemetry withhold projections',
       (tester) async {
     await show(

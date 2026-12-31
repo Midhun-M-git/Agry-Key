@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi import BackgroundTasks
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -123,6 +124,24 @@ def test_stale_district_rechecks_feed_while_preserving_last_known_quotes(db, mon
     assert [(r["crop"], r["is_live"]) for r in quotes] == [
         ("Paddy(Fine/Superfine/Grade A)", True), ("Banana", False)
     ]
+
+
+def test_daily_prices_return_before_gap_lookup_and_merge_cached_grades(db, monkeypatch):
+    bulletin.refresh_reports(db, Feed([price()]), delay=0)
+    monkeypatch.setattr(market, "has_recent_report", lambda *_: False)
+    monkeypatch.setattr(market, "cached_records", lambda *_: [
+        price(grade="B"), price(grade="C", age=8), price("Thrissur"),
+    ])
+    calls = []
+    monkeypatch.setattr(market, "district_records", lambda *args: calls.append(args) or [])
+    tasks = BackgroundTasks()
+    rows = market.get_mandi_prices("Palakkad", "", "Kerala", db, background_tasks=tasks, recent_only=True)
+    assert not calls
+    assert {row["grade"] for row in rows} == {"A", "B"}
+    assert len(tasks.tasks) == 1
+    assert tasks.tasks[0].args == ("Palakkad", "Kerala", today_ist())
+    assert not market.get_mandi_prices("Palakkad", "tomato", "Kerala", db, background_tasks=tasks)
+    assert calls == [("Palakkad", "Kerala", today_ist())]
 
 
 def test_rollover_and_expiry(db, monkeypatch):

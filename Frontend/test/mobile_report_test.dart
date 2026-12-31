@@ -56,6 +56,28 @@ void main() {
     }, () => slow);
   });
 
+  test('overlapping district loads share a request, then permit a new refresh',
+      () async {
+    const service = MarketService();
+    final calls = <Map<String, String>>[];
+    await http.runWithClient(() async {
+      Future<List<MarketPrice>> prices(String district, [String crop = '']) =>
+          service.fetchMandiPrices(district, crop, state: 'Kerala');
+      await Future.wait(
+          [prices('Palakkad'), prices('Palakkad'), prices('Kollam')]);
+      expect(calls, hasLength(2));
+      expect(calls.every((q) => q['recent_only'] == 'true'), isTrue);
+      await prices('Palakkad');
+      await prices('Palakkad', 'Banana');
+      expect(calls, hasLength(4));
+      expect(calls.last.containsKey('recent_only'), isFalse);
+    },
+        () => MockClient((r) async {
+              calls.add(r.url.queryParameters);
+              return http.Response('[]', 200);
+            }));
+  });
+
   for (final embedded in [true, false]) {
     testWidgets(
         'offline report uses the displayed district, embedded=$embedded',

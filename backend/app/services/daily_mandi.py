@@ -13,6 +13,14 @@ _lock = Lock()
 _slots = BoundedSemaphore(3)
 
 
+def cached_records(district: str, state: str | None, day: date) -> list[dict]:
+    """Read an already completed gap refresh without waiting on the provider."""
+    key = (day, (state or "").strip().casefold(), district.strip().casefold())
+    with _lock:
+        expiry, rows = _cache.get(key, (0, []))
+        return rows if expiry > monotonic() else []
+
+
 def district_records(district: str, state: str | None, day: date) -> list[dict]:
     """Share the daily district feed across crops, including variety suffixes."""
     if not agmarknet_fetcher.is_configured():

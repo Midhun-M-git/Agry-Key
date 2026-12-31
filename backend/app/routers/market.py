@@ -1,7 +1,9 @@
 """Live Mandi market prices and agricultural commodity historical price trends."""
 
 from typing import Any, Dict, List, Literal, Optional
-from fastapi import APIRouter, Depends, Query
+from datetime import timedelta
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -10,7 +12,7 @@ from app.intelligence.constants import DataQuality, ValidationStatus
 from app.intelligence.processing.normalizer import compute_market_data_quality, normalize_district_name, normalize_state_name, parse_observation_date
 from app.models.economics import FuelPriceIndex, MarketPriceTrend
 from app.services.agmarknet_fetcher import agmarknet_fetcher
-from app.services.daily_mandi import district_records
+from app.services.daily_mandi import cached_records, district_records
 from app.services.market_bulletin import coverage, has_recent_report, report_records
 from app.services.crop_advice_availability import crop_advice_availability
 from app.intelligence.processing.evidence import market_evidence, today_ist
@@ -229,7 +231,7 @@ def _db_row_to_dict(r: MarketPriceTrend) -> Dict[str, Any]:
 
 def _latest_market_entries(
     db: Session, *, district: Optional[str] = None, state: Optional[str] = None,
-    crop: Optional[str] = None, limit: Optional[int] = None,
+    crop: Optional[str] = None, limit: Optional[int] = None, recent_only: bool = False,
 ) -> List[Dict[str, Any]]:
     """Rank valid observations in SQL so the API only loads the latest rows."""
     m = MarketPriceTrend
@@ -243,6 +245,8 @@ def _latest_market_entries(
         order_by=ordering,
     )
     query = db.query(m.id.label("price_id"), rank.label("position")).filter(*market_evidence())
+    if recent_only:
+        query = query.filter(m.observation_date >= today_ist() - timedelta(days=7))
     if district and district.strip():
         query = query.filter(func.lower(m.district) == district.strip().lower())
     if state and state.strip():
@@ -281,6 +285,8 @@ def get_mandi_prices(
     state: Optional[str] = Query(default=None, description="Filter by state name"),
     db: Session = Depends(get_db),
     limit: Optional[int] = Query(default=None, ge=1, le=1000, description="Maximum number of rows to return"),
+    background_tasks: BackgroundTasks = None,
+    recent_only: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Returns latest APMC mandi prices per commodity/mandi filtered by district, state, or crop.
@@ -293,7 +299,9 @@ def get_mandi_prices(
             return []
     if state:
         state = normalize_state_name(state)
-    entries = _latest_market_entries(db, district=district, state=state, crop=crop, limit=limit_value)
+    entries = _latest_market_entries(
+        db, district=district, state=state, crop=crop, limit=limit_value, recent_only=recent_only,
+    )
     today = today_ist()
     if district and district.strip():
         published = report_records(db, district, state, crop, today)
@@ -301,7 +309,15 @@ def get_mandi_prices(
         # Never allow a single existing market to hide another town or grade.
         live_items = published
         if not has_recent_report(published, today):
-            live_items = published + district_records(district, state, today)
+            # Return today's publication immediately. Refresh other grades after
+            # the response without passing the request's DB session to a task.
+            if background_tasks is not None and any(
+                row.get("observation_date") == today.isoformat() for row in published
+            ):
+                live_items = published + cached_records(district, state, today)
+                background_tasks.add_task(district_records, district, state, today)
+            else:
+                live_items = published + district_records(district, state, today)
     elif entries:
         return entries
     else:
@@ -317,6 +333,8 @@ def get_mandi_prices(
         check = validate_market_record(item, today=today)
         row = check.normalized
         if not row or check.status != ValidationStatus.VALID or row["observation_date"] > today:
+            continue
+        if recent_only and row["observation_date"] < today - timedelta(days=7):
             continue
         if district and district.strip().lower() != row["district"].lower():
             continue

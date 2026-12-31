@@ -242,6 +242,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   int _plantingRevision = 0;
   final _updatedPlantings = <String, Plot>{};
   int? _chosenPlot;
+  int? _editingWaterFor;
   SavedFarmProfile? _plotProfile;
   int _loadVersion = 0;
   Iterable<Plot> _plots(SavedFarmProfile profile) => profile.plots.where((p) =>
@@ -434,6 +435,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   ] else ...[
                     if (rain != null) Text(rain),
                     if (_refreshing &&
+                        _water(id) == null &&
                         _homeDataStatus['telemetry'] == null &&
                         _homeDataStatus['byCrop'] == null)
                       Text(ml ? 'വിളകൾ പരിശോധിക്കുന്നു…' : 'Checking crops…')
@@ -688,8 +690,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           }
           _secondaryLocation = location;
           AppState.activeFarm = location;
+          if (plot.farmerConfirmed) {
+            unawaited(const MarketService()
+                .warmDistrict(location.state, location.district));
+          }
           setState(() {
-            _homePlotId = plot.id;
+            _homePlotId = plot.farmerConfirmed ? plot.id : null;
             _restorePlot(profile, plot);
             final acres = plot.planningAcres;
             final farm = AppState.activeFarm;
@@ -708,7 +714,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     state: farm.state,
                     formattedAddress: '${farm.district}, ${farm.state}'),
               );
-              _homeDataStatus = {'plot_soil': plot.soilType};
+              _homeDataStatus = {
+                'plot_soil': plot.soilType,
+                'irrigation': _water(_homePlotId),
+              };
             }
             _restorePlanting(
                 'agrykey_home_sowed_${profile.farmerProfileId}_${plot.id}',
@@ -2044,19 +2053,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
     final weatherAt = _weatherData?.updatedAt;
     final recent = weatherAt != null &&
-        DateTime.now().difference(weatherAt).inMinutes.abs() < 120;
+        _weatherData!.isRecent(DateTime.now()) &&
+        DateTime.now().difference(weatherAt) < const Duration(hours: 2);
     final planning = plot == null
         ? _homeDataStatus
         : planningStatus(_homeDataStatus,
             state: plot.location.state,
             acres: plot.areaAcres,
             month: now.month,
-            temperature:
-                recent && !_weatherCached ? _weatherData?.temperature : null);
+            temperature: recent ? _weatherData?.temperature : null);
     if (plot != null) {
       addDistrictReference(planning, plot.location.district, _homePlotId);
     }
-    if (plot != null && recent && !_weatherCached && _weatherData != null) {
+    if (plot != null &&
+        recent &&
+        (!_weatherCached || planning['calendar_only'] == true) &&
+        _weatherData != null) {
       final data = planning['telemetry'] as Map;
       final daily = _weatherData!.upcoming(DateTime.now());
       final outlook =
@@ -2108,6 +2120,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final mal = languageCode == 'ml';
     final id = _homePlotId;
     final water = _water(id);
+    // Use the same plot-scoped answer shown by the controls, including when
+    // the profile refresh failed or the saved answer just expired.
+    if (plot != null && id != null) {
+      planning['irrigation'] = water;
+      final lab = _plotProfile?.latestSoilHealthCard;
+      final issued = lab?.issueDate;
+      if (lab?.plotId == id &&
+          issued != null &&
+          !issued.isAfter(DateTime.now()) &&
+          DateTime.now().difference(issued).inDays <= 365 &&
+          lab?.phLevel != null) {
+        planning['lab_ph'] = lab!.phLevel;
+      }
+    }
     final note = plot == null
         ? ''
         : surveyNote(plot.location.state, plot.location.district, mal);
@@ -2143,6 +2169,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         return;
       }
       setState(() {
+        _editingWaterFor = null;
         if (value != water) _announcedAdvicePlot = null;
         _homeDataStatus = {
           ..._homeDataStatus,
@@ -2257,39 +2284,51 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Row(children: [
-                            Expanded(
-                                child: Text(question,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleMedium)),
-                            IconButton(
-                                tooltip: mal ? 'കേൾക്കാം' : 'Listen',
-                                icon: const Icon(Icons.volume_up),
-                                onPressed: () => _read(question))
-                          ]),
-                          Wrap(spacing: 8, children: [
-                            for (final v in <bool?>[true, false, null])
-                              ChoiceChip(
-                                  avatar: Icon(
-                                      v == true
-                                          ? Icons.water_drop
-                                          : v == false
-                                              ? Icons.water_drop_outlined
-                                              : Icons.help_outline,
-                                      size: 18),
-                                  label: Text(v == true
-                                      ? (mal ? 'കഴിയും' : 'Yes')
-                                      : v == false
-                                          ? (mal ? 'കഴിയില്ല' : 'No')
-                                          : (mal ? 'അറിയില്ല' : 'Unsure')),
-                                  selected: v == water,
-                                  onSelected: (_) => answer(v))
-                          ]),
-                          if (water != null)
-                            Text(mal
-                                ? 'ഈ മറുപടി 30 ദിവസം ഉപയോഗിക്കും.'
-                                : 'We use this answer for 30 days.'),
+                          if (water != null && _editingWaterFor != id)
+                            TextButton.icon(
+                              key: const Key('edit-irrigation'),
+                              icon: const Icon(Icons.edit_outlined),
+                              onPressed: () =>
+                                  setState(() => _editingWaterFor = id),
+                              label: Text(water
+                                  ? (mal
+                                      ? 'നനയ്ക്കാം • മാറ്റാം'
+                                      : 'Can irrigate • Change')
+                                  : (mal
+                                      ? 'നനയ്ക്കാൻ കഴിയില്ല • മാറ്റാം'
+                                      : 'No irrigation • Change')),
+                            )
+                          else ...[
+                            Row(children: [
+                              Expanded(
+                                  child: Text(question,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium)),
+                              IconButton(
+                                  tooltip: mal ? 'കേൾക്കാം' : 'Listen',
+                                  icon: const Icon(Icons.volume_up),
+                                  onPressed: () => _read(question))
+                            ]),
+                            Wrap(spacing: 8, children: [
+                              for (final v in <bool?>[true, false, null])
+                                ChoiceChip(
+                                    avatar: Icon(
+                                        v == true
+                                            ? Icons.water_drop
+                                            : v == false
+                                                ? Icons.water_drop_outlined
+                                                : Icons.help_outline,
+                                        size: 18),
+                                    label: Text(v == true
+                                        ? (mal ? 'കഴിയും' : 'Yes')
+                                        : v == false
+                                            ? (mal ? 'കഴിയില്ല' : 'No')
+                                            : (mal ? 'അറിയില്ല' : 'Unsure')),
+                                    selected: v == water,
+                                    onSelected: (_) => answer(v))
+                            ]),
+                          ],
                           ExpansionTile(
                               key: PageStorageKey('soil-$id'),
                               tilePadding: EdgeInsets.zero,

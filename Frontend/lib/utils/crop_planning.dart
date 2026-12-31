@@ -100,5 +100,6 @@ Map<String, dynamic> planningStatus(
       }
   };
   result['calendar_only'] = true;
+  result['calendar_month'] = month;
   return result;
 }

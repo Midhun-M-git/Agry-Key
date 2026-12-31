@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 import 'dart:async';
+import 'dart:convert';
+import 'package:agrikey/models/weather.dart';
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -198,6 +200,13 @@ class _FakeWorkflowDecisionService extends DecisionService {
   }
 }
 
+class _OfflineProfileService extends _FakeWorkflowDecisionService {
+  @override
+  Future<SavedFarmProfile> getSavedFarmProfile() async {
+    throw const ApiException(message: 'Offline', isNetworkError: true);
+  }
+}
+
 Widget _wrapApp(Widget home, DecisionService service) {
   return ProviderScope(
     overrides: [decisionServiceProvider.overrideWithValue(service)],
@@ -262,6 +271,39 @@ void main() {
     ApiService.clientOverride = null;
     VisibilityDetectorController.instance.updateInterval =
         const Duration(milliseconds: 500);
+  });
+
+  testWidgets('offline Main Plot restores water and weather without a saved decision', (tester) async {
+    final now = DateTime.now().toUtc();
+    final token = base64Url.encode(utf8.encode(jsonEncode({'sub': 'test'})));
+    final plot = Plot(id: 11, plotName: 'Main Plot', acreage: 2.13,
+        latitude: 10.77, longitude: 76.65, farmerConfirmed: true, cropSowed: false);
+    final place = {'latitude': plot.latitude, 'longitude': plot.longitude,
+      'district': 'Palakkad', 'state': 'Kerala'};
+    SharedPreferences.setMockInitialValues({
+      'access_token': 'test.$token.test',
+      'farm_payload': jsonEncode({...place, 'farmer_profile_id': 77, 'plots': [plot.toJson()]}),
+      'plot_address_v1_77': jsonEncode(place),
+      'farm_v2_test_water_11': jsonEncode({'at': now.toIso8601String(), 'water': true}),
+      'farm_v2_test_weather_11': jsonEncode({
+        'farmLat': plot.latitude, 'farmLng': plot.longitude,
+        ...WeatherData(district: 'Palakkad', state: 'Kerala', temperature: 34,
+            humidity: 38, condition: 'Cloudy', windSpeedKmH: 3, updatedAt: now).toJson()
+      }),
+    });
+    await tester.pumpWidget(_wrapApp(const DashboardScreen(), _OfflineProfileService()));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.textContaining('Seasonal option'), findsOneWidget);
+    expect(find.textContaining('Check soil and water first'), findsNothing);
+    final change = find.byKey(const Key('edit-irrigation'));
+    await tester.ensureVisible(change);
+    await tester.pumpAndSettle();
+    await tester.tap(change);
+    await tester.pumpAndSettle();
+    expect(find.text('Can you irrigate during dry spells?'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('soil help speaks once and rechecks without any typing', (tester) async {
