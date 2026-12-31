@@ -35,6 +35,8 @@ class SupportPrice {
   };
 
   static String key(String crop) => switch (crop.trim().toLowerCase()) {
+        'paddy(dhan) common' ||
+        'paddy(common)' ||
         'paddy (dhan) common' ||
         'paddy (common)' ||
         'common paddy' ||
@@ -69,6 +71,9 @@ class SupportPrice {
     return key(item) == requested ||
         (requested == 'paddy' &&
             const {
+              'paddy(dhan)',
+              'paddy(dhan) grade a',
+              'paddy(dhan) basmati',
               'paddy (dhan)',
               'paddy (dhan) grade a',
               'paddy (dhan) basmati'

@@ -91,11 +91,19 @@ class MarketConversation {
         'और कहाँ',
         'அடுத்த சந்தை'
       }.contains(q)) {
-        if (_index + 1 >= _choices.length) {
+        var next = _index + 1;
+        if (q != 'next' && q != 'അടുത്തത്') {
+          final place = _choices[_index].mandi!.trim().toLowerCase();
+          while (next < _choices.length &&
+              _choices[next].mandi!.trim().toLowerCase() == place) {
+            next++;
+          }
+        }
+        if (next >= _choices.length) {
           return say(_t('No more matching markets here. Check another buyer.',
               'വേറെ വിപണി വില കിട്ടിയില്ല. മറ്റൊരു വാങ്ങുന്നയാളോടും ചോദിക്കൂ.'));
         }
-        _index++;
+        _index = next;
         _askedFare = false;
         _kg = null;
         return say(_describe());
@@ -269,7 +277,18 @@ class MarketConversation {
 
   static bool _sameCrop(String query, String name) {
     final key = SupportPrice.key(query);
-    return name.toLowerCase() == query.toLowerCase() ||
+    // Only merge known synonyms. Green banana, banana, onion greens,
+    // processed products and by-products remain separate commodities.
+    String label(String value) => switch (
+            value.toLowerCase().replaceAll(RegExp(r'\s*\(\s*'), '(').trim()) {
+          'bhindi(ladies finger)' || 'ladies finger' || 'okra' => 'bhindi',
+          'cucumbar(kheera)' || 'cucumber(kheera)' || 'kheera' => 'cucumber',
+          'french beans(frasbean)' => 'french beans',
+          'brinjal' || 'eggplant' => 'brinjal',
+          'ginger(green)' => 'green ginger',
+          final label => label
+        };
+    return label(name) == label(query) ||
         ((key == 'paddy' || key == 'groundnut') &&
             SupportPrice.matches(query, name));
   }

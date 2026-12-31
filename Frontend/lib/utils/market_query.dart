@@ -22,6 +22,15 @@ String marketCropQuery(String words) {
     'മരച്ചീനി': 'Tapioca',
     'കപ്പ': 'Tapioca',
     'വെണ്ടയ്ക്ക': 'Bhindi',
+    'വെണ്ടക്ക': 'Bhindi',
+    'വെണ്ട': 'Bhindi',
+    'भिंडी': 'Bhindi',
+    'വെള്ളരിക്ക': 'Cucumber',
+    'खीरा': 'Cucumber',
+    'വഴുതന': 'Brinjal',
+    'बैंगन': 'Brinjal',
+    'പച്ചമുളക്': 'Green Chilli',
+    'ബീൻസ്': 'French Beans',
   };
   final crop = query
       .replaceFirst(RegExp(r'^(ഇന്ന്|ഇന്നത്തെ) +'), '')

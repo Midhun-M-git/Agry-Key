@@ -6,7 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.intelligence.processing.evidence import today_ist
-from app.models.economics import DistrictMarketReport
+from app.models.economics import DistrictMarketReport, MarketPriceTrend
 from app.routers import market
 from app.services import market_bulletin as bulletin
 from app.services.agmarknet_fetcher import agmarknet_fetcher
@@ -16,6 +16,7 @@ from app.services.agmarknet_fetcher import agmarknet_fetcher
 def db():
     engine = create_engine("sqlite://")
     DistrictMarketReport.__table__.create(engine)
+    MarketPriceTrend.__table__.create(engine)
     with Session(engine) as session:
         yield session
     engine.dispose()
@@ -71,6 +72,24 @@ def test_missing_later_pages_cannot_overwrite_or_duplicate_a_report(db):
     bulletin.refresh_reports(db, Feed([price(age=1, amount=1000), price(grade="C")]), delay=0)
     report = db.query(DistrictMarketReport).one()
     assert report.quotes == 2 and report.commodities == 1 and report.markets == 1
+
+
+def test_directory_fills_gaps_without_turning_yesterdays_quote_into_today(db):
+    bulletin.refresh_reports(db, Feed([price()]), delay=0)
+    for place, age, status in [
+        ("Thrissur", 1, "VALID"), ("Thrissur", 1, "VALID"), ("Palakkad", 0, "VALID"),
+        ("Kollam", 8, "VALID"), ("Wayanad", 0, "REJECTED")
+    ]:
+        db.add(MarketPriceTrend(
+            state="Kerala", district=place, sector="CROP", mandi_name="APMC", commodity_name="Tomato",
+            official_source="Agmarknet Live API (data.gov.in)", validation_status=status,
+            observation_date=today_ist()-timedelta(days=age), fetched_at=datetime.now(timezone.utc),
+            modal_price=3500, min_price=3000, max_price=4100, price_unit="quintal",
+        ))
+    db.commit()
+    report = bulletin.coverage(db)
+    assert report["quotes_today"] == report["reporting_today"] == 1
+    assert [(r["district"], r["quotes"]) for r in report["districts"]] == [("Palakkad", 1), ("Thrissur", 1)]
 
 
 def test_rollover_and_expiry(db, monkeypatch):

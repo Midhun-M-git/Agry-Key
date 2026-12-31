@@ -4,13 +4,14 @@ import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.intelligence.constants import ValidationStatus
-from app.intelligence.processing.evidence import today_ist
+from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.intelligence.processing.normalizer import normalize_district_name, normalize_state_name
 from app.intelligence.processing.validator import validate_market_record
-from app.models.economics import DistrictMarketReport
+from app.models.economics import DistrictMarketReport, MarketPriceTrend
 from app.services.agmarknet_fetcher import agmarknet_fetcher
 
 
@@ -132,6 +133,35 @@ def coverage(db):
                        model.commodities, model.quotes, model.checked_at).filter(
         model.latest.between(today - timedelta(days=7), today)
     ).order_by(model.state, model.district).all()
+    # Existing district imports can predate the first national sync or fill
+    # gaps before trading starts. Count unique quotes on the last published
+    # day, without double-counting the same district from both import paths.
+    by_place = {(r.state, r.district): r for r in reports}
+    m = MarketPriceTrend
+    grouped = db.query(
+        m.state, m.district, m.observation_date.label("latest"),
+        func.lower(m.mandi_name).label("market"), func.lower(m.commodity_name).label("crop"),
+        func.max(m.fetched_at).label("checked"),
+    ).filter(
+        *market_evidence(), m.observation_date >= today - timedelta(days=7),
+        m.official_source == "Agmarknet Live API (data.gov.in)",
+        func.length(func.trim(m.state)) > 0, func.length(func.trim(m.district)) > 0,
+    ).group_by(
+        m.state, m.district, m.observation_date, func.lower(m.mandi_name),
+        func.lower(m.commodity_name), func.lower(func.trim(func.coalesce(m.grade, ""))),
+        func.lower(func.trim(func.coalesce(m.variety, ""))), func.lower(m.price_unit),
+    ).subquery().c
+    history = db.query(
+        grouped.state, grouped.district, grouped.latest,
+        func.count(func.distinct(grouped.market)).label("markets"),
+        func.count(func.distinct(grouped.crop)).label("commodities"),
+        func.count().label("quotes"), func.max(grouped.checked).label("checked_at"),
+    ).group_by(grouped.state, grouped.district, grouped.latest)
+    for row in history:
+        place = row.state, row.district
+        if place not in by_place or row.latest > by_place[place].latest:
+            by_place[place] = row
+    reports = [by_place[key] for key in sorted(by_place)]
     current = [r for r in reports if r.latest == today]
     return {
         "as_of": today, "source": "AGMARKNET via data.gov.in", "reporting_today": len(current),

@@ -42,6 +42,22 @@ void main() {
   Future<String> say(String q, {bool ml = false, bool offline = true}) =>
       talk.prepare(q, 'Kerala', 'Palakkad', ml)!(offline);
 
+  test('official commodity spellings, distinct grades and the next town',
+      () async {
+    await DistrictPriceCache.write('Kerala', 'Palakkad', [
+      {...row, 'crop': 'Paddy(Common)', 'price': 2441},
+      {...row, 'crop': 'Paddy Straw', 'price': 320},
+      {...row, 'crop': 'Bhindi(Ladies Finger)', 'price': 2250},
+      {...row, 'crop': 'Bhindi(Ladies Finger)', 'price': 2180, 'grade': 'B'},
+      {...row, 'crop': 'Bhindi(Ladies Finger)', 'price': 2230, 'mandi': 'Town'},
+    ]);
+    expect(await say('paddy price'), contains('24.41 rupees'));
+    expect(await say('next'), contains('No more'));
+    expect(await say('വെണ്ടയ്ക്ക വില', ml: true), contains('Bhindi'));
+    expect(await say('where else'), contains('Town'));
+    expect(await say('next'), contains('No more'));
+  });
+
   test(
       'daily report continues into a quote, weight and replacement fares without a network call',
       () async {

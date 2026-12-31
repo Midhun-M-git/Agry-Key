@@ -4,6 +4,22 @@ import '../services/tts_service.dart';
 import 'voice_text_field.dart';
 
 class MarketDirectory extends StatefulWidget {
+  static const kerala = {
+    'Palakkad': 'പാലക്കാട്',
+    'Thrissur': 'തൃശ്ശൂർ',
+    'Ernakulam': 'എറണാകുളം',
+    'Malappuram': 'മലപ്പുറം',
+    'Kozhikode': 'കോഴിക്കോട്',
+    'Wayanad': 'വയനാട്',
+    'Kannur': 'കണ്ണൂർ',
+    'Kasaragod': 'കാസർഗോഡ്',
+    'Idukki': 'ഇടുക്കി',
+    'Kottayam': 'കോട്ടയം',
+    'Alappuzha': 'ആലപ്പുഴ',
+    'Pathanamthitta': 'പത്തനംതിട്ട',
+    'Kollam': 'കൊല്ലം',
+    'Thiruvananthapuram': 'തിരുവനന്തപുരം',
+  };
   final bool ml;
   const MarketDirectory({super.key, required this.ml});
   @override
@@ -51,9 +67,13 @@ class _MarketDirectoryState extends State<MarketDirectory> {
                             }
                             final data = snapshot.data;
                             final rows = data?.rows
-                                    .where((r) => '${r.district} ${r.state}'
-                                        .toLowerCase()
-                                        .contains(_query))
+                                    .where((r) =>
+                                        ('${r.district} ${r.state}')
+                                            .toLowerCase()
+                                            .contains(_query) ||
+                                        (r.state == 'Kerala' &&
+                                            ('${MarketDirectory.kerala[r.district] ?? ""} കേരളം')
+                                                .contains(_query)))
                                     .toList() ??
                                 [];
                             if (rows.isEmpty) {
@@ -95,7 +115,9 @@ class _MarketDirectoryState extends State<MarketDirectory> {
                                   final detail = ml
                                       ? '$date · ${row.markets} വിപണി · ${row.commodities} ഇനം'
                                       : '$date · ${row.markets} markets · ${row.commodities} items';
-                                  final place = '${row.district}, ${row.state}';
+                                  final place = ml && row.state == 'Kerala'
+                                      ? '${MarketDirectory.kerala[row.district] ?? row.district}, കേരളം'
+                                      : '${row.district}, ${row.state}';
                                   return ListTile(
                                       contentPadding: EdgeInsets.zero,
                                       title: Text(place),

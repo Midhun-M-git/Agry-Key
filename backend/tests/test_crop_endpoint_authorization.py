@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional
@@ -16,6 +17,20 @@ from app.models.soil import FarmerSoilHealthCard
 from app.models.user import FarmerProfile, User, UserRole
 from app.routers.auth import create_access_token
 from app.services.agricultural_data_service import agricultural_data_service
+
+
+def _assert_no_other_ph(body):
+    # Ignore only ISO timestamps (for example 02:32:58.608791+00:00).
+    # Retain measurements and free-text reasons, including numeric JSON 8.6.
+    fields = re.sub(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?', '', body)
+    assert not re.search(r'(?<![\d.])8\.60*(?!\d)', fields)
+
+
+def test_other_ph_check_keeps_values_and_excludes_timestamps():
+    _assert_no_other_ph('{"time":"2026-12-31T02:32:58.608791+00:00"}')
+    for value in ('{"soil_ph":8.6}', 'Alkaline soil pH 8.60.'):
+        with pytest.raises(AssertionError):
+            _assert_no_other_ph(value)
 
 
 _TEST_PHONES = ("+919988770001", "+919988770002", "+919988770003", "+919988770004")
@@ -246,7 +261,7 @@ def test_invalid_and_expired_bearer_tokens_on_both_endpoints(
         assert yield_public.status_code == 200
         assert queried_ids[-1] is None
         assert "SecretLab-FarmerB" not in yield_public.text
-        assert "8.60" not in yield_public.text
+        _assert_no_other_ph(yield_public.text)
         assert shc_sql == []
 
         # 2. With explicit farmer_profile_id -> rejected 401 with zero SHC lookup on both endpoints
@@ -317,7 +332,7 @@ def test_authenticated_farmer_uses_own_shc_and_is_blocked_from_other_farmer(
     # Yield response incorporates Farmer A's acidic pH (5.30), never Farmer B's alkaline pH (8.60) or lab
     assert "5.30" in own_yield.text
     assert "SecretLab-FarmerB" not in own_yield.text
-    assert "8.60" not in own_yield.text
+    _assert_no_other_ph(own_yield.text)
     assert "Alkaline soil pH" not in own_yield.text
     assert any(
         adj["factor"] == "soil_ph" and adj["is_observed"] and "5.30" in adj["reason"]
@@ -335,7 +350,7 @@ def test_authenticated_farmer_uses_own_shc_and_is_blocked_from_other_farmer(
     assert queried_ids[-1] == prof_a
     _assert_shc_sql_for_profile(shc_sql_implicit_yield, prof_a)
     assert "SecretLab-FarmerB" not in implicit_yield.text
-    assert "8.60" not in implicit_yield.text
+    _assert_no_other_ph(implicit_yield.text)
 
     # 4. Farmer A attempting Farmer B's profile ID -> 403 Forbidden and ZERO SHC lookup on both endpoints
     calls_before_attack = len(queried_ids)
@@ -355,7 +370,7 @@ def test_authenticated_farmer_uses_own_shc_and_is_blocked_from_other_farmer(
         )
         assert idor_yield.status_code == 403
         assert "SecretLab-FarmerB" not in idor_yield.text
-        assert "8.60" not in idor_yield.text
+        _assert_no_other_ph(idor_yield.text)
         assert "Alkaline soil pH" not in idor_yield.text
         assert len(queried_ids) == calls_before_attack
         assert shc_sql_idor == []
@@ -430,7 +445,7 @@ def test_admin_and_buyer_access_and_cross_farmer_shc_denial(
         assert buyer_public_yield.status_code == 200
         assert queried_ids[-1] is None
         assert "SecretLab-FarmerB" not in buyer_public_yield.text
-        assert "8.60" not in buyer_public_yield.text
+        _assert_no_other_ph(buyer_public_yield.text)
 
         # 4. Buyer attempting farmer_profile_id is rejected 403 on BOTH endpoints with zero SHC lookup
         calls_before_buyer_attack = len(queried_ids)

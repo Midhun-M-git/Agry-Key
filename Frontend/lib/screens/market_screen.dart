@@ -131,22 +131,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       ].join('. ');
   String? _guestDistrict;
   String? _preview;
-  static const _names = {
-    'Palakkad': 'പാലക്കാട്',
-    'Thrissur': 'തൃശ്ശൂർ',
-    'Ernakulam': 'എറണാകുളം',
-    'Malappuram': 'മലപ്പുറം',
-    'Kozhikode': 'കോഴിക്കോട്',
-    'Wayanad': 'വയനാട്',
-    'Kannur': 'കണ്ണൂർ',
-    'Kasaragod': 'കാസർഗോഡ്',
-    'Idukki': 'ഇടുക്കി',
-    'Kottayam': 'കോട്ടയം',
-    'Alappuzha': 'ആലപ്പുഴ',
-    'Pathanamthitta': 'പത്തനംതിട്ട',
-    'Kollam': 'കൊല്ലം',
-    'Thiruvananthapuram': 'തിരുവനന്തപുരം',
-  };
+  static const _names = MarketDirectory.kerala;
   void _say(String text) {
     if (!mounted ||
         widget.embedded ||
