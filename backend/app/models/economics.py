@@ -21,6 +21,20 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
 
+class DistrictMarketReport(Base):
+    """Bounded public display cache, kept out of training and profit calculations."""
+    __tablename__ = "district_market_reports"
+
+    state: Mapped[str] = mapped_column(Text, primary_key=True)
+    district: Mapped[str] = mapped_column(Text, primary_key=True)
+    latest: Mapped[date] = mapped_column(Date, nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    markets: Mapped[int] = mapped_column(Integer, nullable=False)
+    commodities: Mapped[int] = mapped_column(Integer, nullable=False)
+    quotes: Mapped[int] = mapped_column(Integer, nullable=False)
+    rows_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class FertilizerPriceIndex(Base):
     """Official mFMS manufacturer MRP price index for fertilizers (national MRP, state subsidy offsets vary)."""
     __tablename__ = "fertilizer_price_index"

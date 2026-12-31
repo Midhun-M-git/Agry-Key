@@ -1,0 +1,82 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.intelligence.processing.evidence import today_ist
+from app.models.economics import DistrictMarketReport
+from app.routers import market
+from app.services import market_bulletin as bulletin
+from app.services.agmarknet_fetcher import agmarknet_fetcher
+
+
+@pytest.fixture
+def db():
+    engine = create_engine("sqlite://")
+    DistrictMarketReport.__table__.create(engine)
+    with Session(engine) as session:
+        yield session
+    engine.dispose()
+
+
+def price(district="Palakad", state="Keralam", grade="A", age=0, amount=3400):
+    row = dict(state=state, district=district, market="Central", commodity="Banana",
+               variety="Nendran", grade=grade, modal_price=amount,
+               arrival_date=(today_ist() - timedelta(days=age)).strftime("%d/%m/%Y"))
+    return agmarknet_fetcher.adapter.map_record(row, datetime.now(timezone.utc), "fixture")
+
+
+class Feed:
+    def __init__(self, *pages):
+        self.pages = list(pages)
+        self.offset = 0
+
+    def fetch_page(self, offset, limit):
+        assert offset == self.offset and limit > 0
+        rows = self.pages.pop(0)
+        if rows is None:
+            return {"status": "error"}
+        self.offset += len(rows)
+        return {"status": "ok", "records": rows, "has_more": bool(self.pages)}
+
+
+def test_national_pages_and_district_read(db, monkeypatch):
+    rows = [price(), price(grade="B"), price(age=1, amount=1000), price("Pune", "Maharashtra")]
+    result = bulletin.refresh_reports(db, Feed(rows, [
+        price("Bhopal", "Madhya Pradesh", age=1), price(age=-1), price(age=8), price(amount=0),
+        dict(price(), official_source="demo"), dict(price(), state=""),
+    ]), delay=0)
+    assert result == {"pages": 2, "fetched": 10, "excluded": 5, "districts_updated": 3, "states_and_uts_updated": 3}
+    summary = bulletin.coverage(db)
+    assert summary["quotes_today"] == 3 and summary["reporting_today"] == 2
+    assert "raw_record" not in db.query(DistrictMarketReport).first().rows_json
+    monkeypatch.setattr(market, "_latest_market_entries", lambda *args, **kwargs: [])
+    monkeypatch.setattr(market, "district_records", lambda *args: [])
+    matches = market.get_mandi_prices("Palakkad", "banana", "Kerala", db)
+    assert {item["grade"] for item in matches} == {"A", "B"}
+    assert all(item["is_live"] and item["price"] == 3400 for item in matches)
+    assert not market.get_mandi_prices("Palakkad", "paddy", "Kerala", db)
+    assert not market.get_mandi_prices("Palakkad", "banana", "Maharashtra", db)
+    assert not market.get_mandi_prices("Bhopal", "banana", "Madhya Pradesh", db)[0]["is_live"]
+
+
+def test_missing_later_pages_cannot_overwrite_or_duplicate_a_report(db):
+    bulletin.refresh_reports(db, Feed([price()]), delay=0)
+    for bad in [None, [], [price(amount=1090)]]:
+        with pytest.raises(RuntimeError):
+            bulletin.refresh_reports(db, Feed([price(amount=1090)], bad), delay=0)
+        assert json.loads(db.query(DistrictMarketReport).one().rows_json)[0]["modal_price"] == 3400
+    bulletin.refresh_reports(db, Feed([price(age=1, amount=1000), price(grade="C")]), delay=0)
+    report = db.query(DistrictMarketReport).one()
+    assert report.quotes == 2 and report.commodities == 1 and report.markets == 1
+
+
+def test_rollover_and_expiry(db, monkeypatch):
+    bulletin.refresh_reports(db, Feed([price()]), delay=0)
+    monkeypatch.setattr(bulletin, "today_ist", lambda: today_ist() + timedelta(days=1))
+    assert bulletin.coverage(db)["reporting_today"] == 0
+    monkeypatch.setattr(bulletin, "today_ist", lambda: today_ist() + timedelta(days=8))
+    assert bulletin.coverage(db)["districts"] == []
+    assert not bulletin.report_records(db, "Palakkad", "Kerala", "", bulletin.today_ist())

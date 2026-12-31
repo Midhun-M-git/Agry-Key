@@ -1,0 +1,44 @@
+name: India daily market reports
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3,8,15 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: national-market-reports
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - name: Refresh dated public quotes in one transaction
+        env:
+          ENVIRONMENT: production
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          CORS_ORIGINS: ${{ vars.CORS_ORIGINS || 'https://agry-key.onrender.com' }}
+          OTP_PROVIDER: twilio
+          TWILIO_VERIFY_SERVICE_SID: ${{ secrets.TWILIO_VERIFY_SERVICE_SID }}
+          DATA_GOV_IN_API_KEY: ${{ secrets.DATA_GOV_IN_API_KEY }}
+          DATA_GOV_IN_TIMEOUT_SECONDS: "35"
+        run: |
+          : "${DATABASE_URL:?Database not configured}"
+          : "${DATA_GOV_IN_API_KEY:?Market source not configured}"
+          python -m scripts.daily_market_reports

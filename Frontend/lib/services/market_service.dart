@@ -300,8 +300,107 @@ class DistrictPriceCache {
   }
 }
 
+class ReportingDistrict {
+  final String state, district, latest;
+  final int markets, commodities;
+  const ReportingDistrict(
+      this.state, this.district, this.latest, this.markets, this.commodities);
+
+  static List<ReportingDistrict> parse(List rows, DateTime now) {
+    final day = MarketPrice.indiaTime(now);
+    final today = day.toIso8601String().split('T').first;
+    final cutoff = day
+        .subtract(const Duration(days: 7))
+        .toIso8601String()
+        .split('T')
+        .first;
+    final result = <ReportingDistrict>[];
+    for (final r in rows.whereType<Map>()) {
+      final date = r['latest'];
+      if (date is! String ||
+          date.compareTo(today) > 0 ||
+          date.compareTo(cutoff) < 0 ||
+          DateTime.tryParse(date)?.toIso8601String().split('T').first != date ||
+          r['state'] is! String ||
+          r['district'] is! String ||
+          r['state'].trim().isEmpty ||
+          r['district'].trim().isEmpty ||
+          r['markets'] is! int ||
+          r['markets'] < 1 ||
+          r['commodities'] is! int ||
+          r['commodities'] < 1) {
+        continue;
+      }
+      result.add(ReportingDistrict(
+          r['state'], r['district'], date, r['markets'], r['commodities']));
+    }
+    return result
+      ..sort((a, b) {
+        final byDay = b.latest.compareTo(a.latest);
+        if (byDay != 0) return byDay;
+        return a.state == b.state
+            ? a.district.compareTo(b.district)
+            : a.state.compareTo(b.state);
+      });
+  }
+}
+
 class MarketService {
   const MarketService();
+
+  Future<({List<ReportingDistrict> rows, bool saved})> directory() async {
+    final key = 'market_directory_v1:${ApiConfig.baseUrl}';
+    try {
+      final data = decodeJsonUtf8(await _get('/api/v1/market/reporting', {}));
+      final raw = data['districts'] as List;
+      final rows = ReportingDistrict.parse(raw, DateTime.now());
+      if (raw.isNotEmpty && rows.isEmpty) throw const FormatException();
+      try {
+        await (await SharedPreferences.getInstance())
+            .setString(key, jsonEncode(raw));
+      } catch (_) {/* Online reports still work without storage. */}
+      return (rows: rows, saved: false);
+    } catch (_) {
+      try {
+        final raw = (await SharedPreferences.getInstance()).getString(key);
+        if (raw != null) {
+          return (
+            rows: ReportingDistrict.parse(
+                jsonDecode(raw) as List, DateTime.now()),
+            saved: true
+          );
+        }
+      } catch (_) {
+        /* Show a retry action if the saved directory is unreadable. */
+      }
+      throw const MarketServiceException('Market directory unavailable');
+    }
+  }
+
+  static final _refreshing = <String>{};
+  Future<void> warmDistrict(String state, String district) async {
+    if (state.trim().isEmpty || district.trim().isEmpty) return;
+    final key = 'refresh:${DistrictPriceCache._key(state, district)}';
+    if (!_refreshing.add(key)) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final previous = DateTime.tryParse(prefs.getString(key) ?? '');
+      final now = MarketPrice.indiaTime(DateTime.now());
+      if (previous != null &&
+          !now.isBefore(previous) &&
+          now.day == previous.day &&
+          now.difference(previous) < const Duration(hours: 3)) {
+        return;
+      }
+      final rows = await fetchMandiPrices(district, '', state: state);
+      if (rows.any((row) =>
+          row.validated && row.district == district && row.state == state)) {
+        await prefs.setString(key, now.toIso8601String());
+      }
+    } catch (_) {/* Keep dated prices when the phone loses signal. */} finally {
+      _refreshing.remove(key);
+    }
+  }
 
   Future<List<MarketPrice>> fetchMandiPrices(
     String district,
@@ -364,7 +463,8 @@ class MarketService {
     if (path == '/api/v1/market/prices' &&
         query.containsKey('district') &&
         query.containsKey('state') &&
-        decoded is List) {
+        decoded is List &&
+        values.isNotEmpty) {
       await DistrictPriceCache.write(
           query['state']!, query['district']!, values,
           partial: query.containsKey('crop'));

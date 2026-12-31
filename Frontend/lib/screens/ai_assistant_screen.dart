@@ -1,5 +1,6 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../utils/farm_questions.dart';
+import '../utils/market_conversation.dart';
 import '../utils/farm_tool.dart';
 import 'all_services_screen.dart';
 import 'package:geolocator/geolocator.dart';
@@ -106,6 +107,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   late final _offers = BuyerComparison(_budget.ml);
   late final _budget =
       PlotBudget(AppState.language == 'Malayalam' || AppState.language == 'ml');
+  final _markets = MarketConversation();
   bool get _comparing => _offers.active;
   bool get _enteringAmount =>
       _comparing ||
@@ -248,6 +250,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
 
   void _endVoice({bool keepQuestion = false}) {
     _generation++;
+    _markets.clear();
     _isLoading = false;
     _playing = '';
     if (!keepQuestion) {
@@ -395,6 +398,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       // a tool request from an unfinished recognition result.
       bool recoverQuestion() {
         if (_enteringAmount ||
+            _markets.discussingQuote ||
             PlotDialogue.mayContainPrice(partial) ||
             !_voiceView ||
             _talking ||
@@ -518,6 +522,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
             if (!result.finalResult) return;
             if (words.isNotEmpty) {
               final safeToRecover = widget.plotDialogue != null &&
+                  !_markets.discussingQuote &&
                   !_enteringAmount &&
                   !_comparing &&
                   !_budget.active &&
@@ -609,16 +614,28 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     if (question.isEmpty || _isLoading || isListening) return;
     final q = CropGuide.clean(question);
     questionController.clear();
-    final localTurn =
-        !_comparing && !_budget.active && (_voiceView || widget.voiceFirst)
-            ? widget.plotDialogue?.answer(question)
-            : null;
+    final marketLocation = widget.voiceLocation ?? AppState.advisoryLocation;
+    final marketTurn = !_comparing &&
+            !_budget.active &&
+            widget.plotDialogue?.awaitingOffer != true
+        ? _markets.prepare(
+            question, marketLocation.state, marketLocation.district, _budget.ml)
+        : null;
+    if (marketTurn != null) widget.plotDialogue?.clear();
+    final localTurn = marketTurn == null &&
+            !_comparing &&
+            !_budget.active &&
+            (_voiceView || widget.voiceFirst)
+        ? widget.plotDialogue?.answer(question)
+        : null;
     final startComparison =
         widget.plotDialogue?.takeComparisonRequest() == true;
-    final tool =
-        !startComparison && localTurn == null && !PlotBudget.requested(question)
-            ? FarmTool.requested(q)
-            : null;
+    final tool = marketTurn == null &&
+            !startComparison &&
+            localTurn == null &&
+            !PlotBudget.requested(question)
+        ? FarmTool.requested(q)
+        : null;
     if (tool != null && !SoilVoice.requested(q) && !CropGuide.opens(q)) {
       if (tool == FarmTool.harvest && widget.onHarvest == null) {
         _notice = L10n.get('Choose your field before recording the harvest.',
@@ -650,8 +667,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         const {'help', 'what can you do', 'സഹായം', 'എന്തൊക്കെ ചെയ്യാം'}
             .contains(q)) {
       final hint = L10n.get(
-          'Ask about your field, or say show my orders, open the farm map, or show all services.',
-          'കൃഷിയെക്കുറിച്ച് എന്തും ചോദിക്കാം. ഓർഡറുകൾ കാണിക്കൂ, മാപ്പ് തുറക്കൂ, അല്ലെങ്കിൽ എല്ലാ സേവനങ്ങളും കാണിക്കൂ എന്നും പറയാം.');
+          'Ask about your field, say “market report” or “tomato price”, or ask to open the farm map.',
+          'കൃഷിയെക്കുറിച്ച് ചോദിക്കാം. വിപണി വിവരം, തക്കാളി വില, അല്ലെങ്കിൽ മാപ്പ് തുറക്കൂ എന്ന് പറയാം.');
       setState(() => _messages.add({'isUser': false, 'text': hint}));
       await _readAndListen(hint, _generation);
       return;
@@ -695,7 +712,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         _endVoice();
         return;
       }
-      if (localTurn == null &&
+      if (marketTurn == null &&
+          localTurn == null &&
           command != null &&
           const {
             VoiceCommand.openMarket,
@@ -758,9 +776,16 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       if (PlotBudget.requested(question)) {
         _offers.clear();
       }
-      final comparison = _budget.reply(question) ??
-          _offers.reply(startComparison ? 'compare offers' : question);
-      if (localTurn != null) {
+      final comparison = marketTurn != null
+          ? null
+          : _budget.reply(question) ??
+              _offers.reply(startComparison ? 'compare offers' : question);
+      if (marketTurn != null) {
+        localOnly = true;
+        _messages.last['localOnly'] = true;
+        guided = await marketTurn(_offline);
+        if (!mounted || generation != _generation) return;
+      } else if (localTurn != null) {
         localOnly = true;
         _messages.last['localOnly'] = true;
         guided =

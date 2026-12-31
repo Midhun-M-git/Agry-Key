@@ -1,5 +1,8 @@
 import 'package:agrikey/screens/all_services_screen.dart';
 import 'package:agrikey/utils/farm_tool.dart';
+import 'package:agrikey/core/app_state.dart' show LocationState;
+import 'package:agrikey/services/market_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:agrikey/utils/plot_dialogue.dart';
 import 'dart:convert';
 import 'dart:async';
@@ -227,6 +230,7 @@ void main() {
             home: AIAssistantScreen(
       client: client,
       voiceFirst: true,
+      voiceLocation: const LocationState(state: 'Kerala', district: 'Palakkad'),
       plotDialogue: dialogue,
       startReview: true,
     ))));
@@ -289,6 +293,32 @@ void main() {
     tester.widget<FarmVoice>(find.byType(FarmVoice)).toggle();
     await tester.pumpAndSettle();
     expect(offlineListen, isTrue);
+    SharedPreferences.setMockInitialValues({});
+    await DistrictPriceCache.write('Kerala', 'Palakkad', [
+      {
+        'crop': 'Banana',
+        'mandi': 'Palakkad',
+        'price': 4250,
+        'unit': 'quintal',
+        'state': 'Kerala',
+        'district': 'Palakkad',
+        'official_source': 'AGMARKNET',
+        'validation_status': 'VALID',
+        'observation_date': MarketPrice.indiaTime(DateTime.now())
+            .toIso8601String()
+            .split('T')
+            .first
+      }
+    ]);
+    await say('വിപണി വിവരം');
+    expect(spoken.last, contains('Banana'));
+    await say('വാഴ');
+    expect(spoken.last, contains('42.50 രൂപ'));
+    await say('നൂറ് കിലോ');
+    expect(spoken.last, contains('4250.00'));
+    await say('വണ്ടിക്കൂലി ഇരുനൂറ് രൂപ');
+    expect(spoken.last, contains('4050.00'));
+    expect(calls.length, 4);
     await say('മഴ വരുമോ');
     expect(spoken.last, contains('Rain tomorrow'));
     await say('unknown question about mango leaves');

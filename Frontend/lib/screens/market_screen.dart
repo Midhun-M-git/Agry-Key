@@ -15,47 +15,12 @@ import '../services/api_service.dart';
 import '../widgets/voice_text_field.dart';
 import '../widgets/market_trip_card.dart';
 
-String marketCropQuery(String words) {
-  final query = words.trim().replaceFirst(RegExp(r'[?.!]+$'), '').trim();
-  const names = {
-    'നെല്ല്': 'Paddy',
-    'നെല്ലിന്റെ': 'Paddy',
-    'നെല്ലിന്': 'Paddy',
-    'തക്കാളി': 'Tomato',
-    'തക്കാളിയുടെ': 'Tomato',
-    'തക്കാളിക്ക്': 'Tomato',
-    'വാഴപ്പഴം': 'Banana',
-    'വാഴ': 'Banana',
-    'നിലക്കടല': 'Groundnut',
-    'നിലക്കടലയുടെ': 'Groundnut',
-    'നിലക്കടലയ്ക്ക്': 'Groundnut',
-    'തേങ്ങ': 'Coconut',
-    'തേങ്ങയുടെ': 'Coconut',
-    'ഇഞ്ചി': 'Ginger',
-    'കുരുമുളക്': 'Black Pepper',
-    'മഞ്ഞൾ': 'Turmeric',
-    'മരച്ചീനി': 'Tapioca',
-    'കപ്പ': 'Tapioca',
-    'വെണ്ടയ്ക്ക': 'Bhindi',
-  };
-  final crop = query
-      .replaceFirst(RegExp(r'^(ഇന്ന്|ഇന്നത്തെ) +'), '')
-      .replaceFirst(
-          RegExp(r' +(ഇന്ന് |ഇന്നത്തെ )?(വില|എന്ത് വില)( എത്ര| എത്രയാണ്)?$'),
-          '');
-  if (names.containsKey(crop)) return names[crop]!;
-  final plain = crop
-      .toLowerCase()
-      .replaceFirst(RegExp(r"^(?:today['’]s |price of |innu |innathe )"), '')
-      .replaceFirst(RegExp(r' (?:price(?: today)?|vila(?: ethra)?)$'), '');
-  return switch (SupportPrice.key(plain)) {
-    'paddy' when !plain.contains('common') => 'Paddy',
-    'groundnut' => 'Groundnut',
-    _ => query,
-  };
-}
+import '../utils/market_query.dart';
+import '../widgets/market_directory.dart';
+export '../utils/market_query.dart' show marketCropQuery;
 
 class MarketScreen extends ConsumerStatefulWidget {
+  final ReportingDistrict? report;
   final String initialCrop;
   final bool embedded;
   final dynamic fuel;
@@ -63,6 +28,7 @@ class MarketScreen extends ConsumerStatefulWidget {
   final int? plotId;
   const MarketScreen(
       {super.key,
+      this.report,
       this.initialCrop = '',
       this.embedded = false,
       this.fuel,
@@ -160,10 +126,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
           _hasReference
               ? _referenceSpeech(context.l10n.isMalayalam)
               : context.l10n.marketPriceUnavailable,
-        for (final p in prices.take(5))
-          '${p.isLive ? "" : context.l10n.isMalayalam ? "പഴയ നിരക്ക് " : "Reference price "}${p.description(ml: context.l10n.isMalayalam)} ₹${p.price} / ${p.unit}'
-              '${p.mandi == null ? "" : ", ${p.mandi}"}'
-              '${p.observationDate == null ? "" : ", ${p.observationDate}"}'
+        for (final p in prices.take(2))
+          p.spokenPrice(ml: context.l10n.isMalayalam)
       ].join('. ');
   String? _guestDistrict;
   String? _preview;
@@ -231,9 +195,11 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
   }
 
   int _request = 0;
-  String get _district => AppState.activeFarm.district.trim().isEmpty
-      ? _guestDistrict ?? ''
-      : AppState.activeFarm.district.trim();
+  String get _district =>
+      widget.report?.district ??
+      (AppState.activeFarm.district.trim().isEmpty
+          ? _guestDistrict ?? ''
+          : AppState.activeFarm.district.trim());
 
   String activeCrop = '';
   Timer? _rollover;
@@ -322,9 +288,10 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
 
     try {
       final district = _district;
-      final state = AppState.activeFarm.district.trim().isEmpty
-          ? 'Kerala'
-          : AppState.activeFarm.state;
+      final state = widget.report?.state ??
+          (AppState.activeFarm.district.trim().isEmpty
+              ? 'Kerala'
+              : AppState.activeFarm.state);
       _visible = 20;
       if (district.isNotEmpty) {
         setState(() =>
@@ -449,7 +416,9 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
     final l10n = context.l10n;
     final ml = l10n.isMalayalam;
     final diesel = rates['diesel_rate_per_liter'] as num?;
-    final location = _district;
+    final location = widget.report == null
+        ? _district
+        : '$_district, ${widget.report!.state}';
     Widget rate(String title, num? amount, Color accent) => Expanded(
         child: Container(
             padding: const EdgeInsets.all(14),
@@ -553,7 +522,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                   rates: rates,
                   ml: ml),
             const SizedBox(height: 18),
-            if (AppState.activeFarm.district.trim().isEmpty)
+            if (widget.report == null &&
+                AppState.activeFarm.district.trim().isEmpty)
               Column(children: [
                 if (!widget.embedded)
                   Row(children: [
@@ -601,6 +571,23 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                   style: const TextStyle(
                       fontWeight: FontWeight.bold, fontSize: 18)),
             const SizedBox(height: 12),
+            if (widget.report == null)
+              OutlinedButton.icon(
+                  icon: const Icon(Icons.travel_explore),
+                  label:
+                      Text(ml ? 'ഇന്ത്യയിലെ വിപണികൾ' : 'Markets across India'),
+                  onPressed: () async {
+                    final selected = await Navigator.push<ReportingDistrict>(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => MarketDirectory(ml: ml)));
+                    if (!context.mounted || selected == null) return;
+                    await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                            builder: (_) => MarketScreen(
+                                report: selected, initialCrop: activeCrop)));
+                  }),
             if (location.isEmpty)
               Text(ml
                   ? 'വിപണി വിലകൾ കാണാൻ ജില്ല തിരഞ്ഞെടുക്കുക.'

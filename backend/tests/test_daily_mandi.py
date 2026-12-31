@@ -17,6 +17,7 @@ def test_district_gap_refresh(monkeypatch, scenario):
     old = market._format_price_entry(dict(base, observation_date=today - timedelta(days=1), modal_price=2500))
     other = dict(old, mandi="Village", mandi_name="Village")
     monkeypatch.setattr(market, "_latest_market_entries", lambda *args, **kwargs: [old, other][:kwargs['limit']])
+    monkeypatch.setattr(market, "report_records", lambda *args: [])
     calls = []
 
     def fetch(self, **kwargs):

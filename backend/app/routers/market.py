@@ -7,10 +7,11 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.intelligence.constants import DataQuality, ValidationStatus
-from app.intelligence.processing.normalizer import compute_market_data_quality, normalize_district_name, parse_observation_date
+from app.intelligence.processing.normalizer import compute_market_data_quality, normalize_district_name, normalize_state_name, parse_observation_date
 from app.models.economics import FuelPriceIndex, MarketPriceTrend
 from app.services.agmarknet_fetcher import agmarknet_fetcher
 from app.services.daily_mandi import district_records
+from app.services.market_bulletin import coverage, report_records
 from app.services.crop_advice_availability import crop_advice_availability
 from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.intelligence.processing.validator import validate_market_record
@@ -237,7 +238,7 @@ def _latest_market_entries(
         partition_by=(
             func.lower(m.state), func.lower(m.district), func.lower(m.mandi_name),
             func.lower(m.commodity_name), func.lower(func.trim(func.coalesce(m.variety, ""))),
-            func.lower(func.trim(func.coalesce(m.grade, ""))),
+            func.lower(func.trim(func.coalesce(m.grade, ""))), func.lower(m.price_unit),
         ),
         order_by=ordering,
     )
@@ -267,6 +268,12 @@ async def farm_references(crop: Literal["paddy", "groundnut"]):
     return await monthly_prices(crop)
 
 
+@router.get("/reporting")
+def market_reporting(db: Session = Depends(get_db)):
+    """Published district observations from the last national sync, dates in IST."""
+    return coverage(db)
+
+
 @router.get("/prices")
 def get_mandi_prices(
     district: Optional[str] = Query(default=None, description="Filter by district name"),
@@ -280,12 +287,19 @@ def get_mandi_prices(
     Excludes REJECTED and demo_seed records, and preserves honest LIVE/HISTORICAL/STALE labels.
     """
     limit_value = limit if isinstance(limit, int) else None
+    if district:
+        district = normalize_district_name(district)
+        if not district:
+            return []
+    if state:
+        state = normalize_state_name(state)
     entries = _latest_market_entries(db, district=district, state=state, crop=crop, limit=limit_value)
     today = today_ist()
     if district and district.strip():
-        if entries and all(row["is_live"] for row in entries) and crop:
-            return entries
-        live_items = district_records(district, state, today)
+        published = report_records(db, district, state, crop, today)
+        # Priority-district history and the national bulletin are independent.
+        # Never allow a single existing market to hide another town or grade.
+        live_items = published + district_records(district, state, today)
     elif entries:
         return entries
     else:
@@ -318,7 +332,7 @@ def get_mandi_prices(
         reverse=True,
     ):
         key = tuple((result.get(k) or "").strip().casefold() for k in (
-            "state", "district", "mandi_name", "commodity_name", "variety", "grade",
+            "state", "district", "mandi_name", "commodity_name", "variety", "grade", "price_unit",
         ))
         newest.setdefault(key, result)
     return list(newest.values())[:limit_value]

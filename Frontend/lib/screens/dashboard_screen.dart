@@ -977,7 +977,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             : null;
         _isHomeCropLoading = false;
       });
-      if (pid != null && profileKey != null) _announceAdvice(profileKey);
+      if (pid != null && profileKey != null) {
+        _announceAdvice(profileKey);
+        unawaited(
+            const MarketService().warmDistrict(_place.state, _place.district));
+      }
     } catch (e) {
       if (!mounted || version != _loadVersion) return;
       if (e is ApiException &&
