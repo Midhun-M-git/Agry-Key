@@ -1,4 +1,5 @@
 import 'indic_digits.dart';
+import 'spoken_amount.dart';
 import 'crop_guide.dart';
 
 class PlotBudget {
@@ -42,8 +43,29 @@ class PlotBudget {
   String? reply(String words) {
     if (requested(words)) return start();
     if (!active) return null;
-    final input = normalizeIndicDigits(words.trim().toLowerCase());
+    final original = normalizeIndicDigits(words.trim().toLowerCase())
+        .replaceFirst(RegExp(r'[.!?।]+$'), '');
+    if (const {'repeat', 'again', 'വീണ്ടും', 'ഒന്നുകൂടി'}.contains(original)) {
+      return prompt;
+    }
+    if (const {'cancel', 'വേണ്ട', 'നിർത്തൂ'}.contains(original)) {
+      clear();
+      return t('Calculation cleared.', 'കണക്ക് നിർത്തി.');
+    }
+    var raw = original;
+    if (_values.length == 2) {
+      raw = raw
+          .replaceFirst(
+              RegExp(r'^(?:ഒരു )?(?:കിലോയ്ക്ക്|കിലോക്ക്|per kg|per kilo) '), '')
+          .replaceFirst(RegExp(r' (?:per |a )(?:kg|kilo|kilogram)$'), '');
+    }
+    final input = SpokenAmount.normalize(raw);
     if (!RegExp(r'\d').hasMatch(input)) {
+      if (RegExp(
+              r'rupee|രൂപ|കിലോ|किलो|रुपये|thousand|hundred|lakh|ആയിര|നൂറ|ലക്ഷ|\b(?:kg|kilos?|litres?)\b')
+          .hasMatch(input)) {
+        return prompt;
+      }
       clear();
       return null;
     }

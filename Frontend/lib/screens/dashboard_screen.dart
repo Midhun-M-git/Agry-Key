@@ -6,7 +6,6 @@ import '../widgets/farm_voice.dart';
 import '../utils/crop_planning.dart';
 import '../widgets/crop_options.dart';
 import '../widgets/decision_evidence.dart';
-import '../utils/date_time_utils.dart';
 import '../utils/decision_evidence_utils.dart';
 import '../services/planting_cycle.dart';
 import '../widgets/planting_picker.dart';
@@ -101,10 +100,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   String _growingSummary(String crop, bool ml) {
     final now = DateTime.now();
-    final rain = _weatherCached
-        ? null
-        : rainOutlook(_weatherData?.upcoming(now) ?? [], now, ml,
-            planted: true);
+    final rain =
+        plotRain(_weatherData, now, ml, cached: _weatherCached, planted: true);
     return [
       cropLabel(crop, ml),
       rain,
@@ -217,6 +214,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   void _deferRefresh() {
     _networkFailed = true;
     _retryFarm ??= Timer(const Duration(seconds: 30), () {
+      _retryFarm = null;
       if (mounted &&
           _networkFailed &&
           ModalRoute.of(context)?.isCurrent == true) {
@@ -242,6 +240,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   bool _refreshing = false;
   bool _fetchingAdvice = false;
   int _plantingRevision = 0;
+  final _updatedPlantings = <String, Plot>{};
   int? _chosenPlot;
   SavedFarmProfile? _plotProfile;
   int _loadVersion = 0;
@@ -252,10 +251,33 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   Plot? _chosen(SavedFarmProfile profile) =>
       _plots(profile).where((p) => p.id == _chosenPlot).firstOrNull ??
       profile.primaryPlot;
+  LocationState? _secondaryLocation;
+  Future<LocationState> _locate(SavedFarmProfile profile, Plot plot) async {
+    final primary = plot.id == profile.primaryPlot?.id;
+    final located = primary
+        ? profile
+        : await resolveFarmProfile({
+            'farmer_profile_id': profile.farmerProfileId,
+            'plots': [plot.toJson()],
+          }, secondary: true);
+    return LocationState(
+        state: located.state ?? '',
+        district: located.district ?? '',
+        latitude: plot.latitude!,
+        longitude: plot.longitude!);
+  }
+
   LocationState get _place {
     final profile = _plotProfile;
     if (profile == null) return AppState.activeFarm;
     final plot = _chosen(profile);
+    if (plot != null && plot.id != profile.primaryPlot?.id) {
+      final saved = _secondaryLocation;
+      return saved?.latitude == plot.latitude &&
+              saved?.longitude == plot.longitude
+          ? saved!
+          : LocationState(latitude: plot.latitude!, longitude: plot.longitude!);
+    }
     return plot == null
         ? AppState.activeFarm
         : LocationState(
@@ -270,6 +292,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     if (_reading != null) unawaited(_read(''));
     setState(() {
       _chosenPlot = id;
+      _secondaryLocation = null;
+      _mix = null;
+      _weatherFarm = null;
+      _weatherCached = false;
       _loadVersion++;
       _weatherRequest++;
       _waitingForWeather = false;
@@ -323,10 +349,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final id = _homePlotId;
     final crop = _planted;
     final now = DateTime.now();
-    final rain = _weatherCached
-        ? null
-        : rainOutlook(_weatherData?.upcoming(now) ?? [], now, ml,
-            planted: crop != null);
+    final rain = plotRain(_weatherData, now, ml,
+        cached: _weatherCached, planted: crop != null);
     if (id == null || _homeMeasuredPlot == null) {
       if (_refreshing || _isHomeCropLoading) {
         return const LinearProgressIndicator();
@@ -437,64 +461,64 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           }
         }
       }, onError: (_) {});
-      final snap = _store!.read('home');
+    } catch (_) {
+      debugPrint('Could not watch farm connectivity');
+    }
+  }
+
+  // Called only after the current profile has confirmed the plot and coordinates.
+  void _restorePlot(SavedFarmProfile profile, Plot plot) {
+    final store = _store;
+    if (store == null || plot.id == null) return;
+    final place = _place;
+    final id = plot.id!;
+    try {
+      final weather = store.read('weather_$id');
+      if (_weatherData == null &&
+          weather != null &&
+          weather['farmLat'] == plot.latitude &&
+          weather['farmLng'] == plot.longitude) {
+        _weatherData = WeatherData.fromJson(weather);
+        _weatherFarm = place;
+        _weatherCached = true;
+      }
+    } catch (_) {
+      debugPrint('Could not read saved plot weather');
+    }
+    if (_homeDataStatus.containsKey('byCrop')) return;
+    try {
+      final snap = store.savedPlot(profile, plot,
+          state: place.state,
+          district: place.district,
+          water: _water(id),
+          now: DateTime.now());
       if (snap == null) return;
-      final district = snap['district'] as String;
-      final area = (snap['acres'] as num).toDouble();
-      final loc = DetectedLocation(
-          locality: district,
-          district: district,
-          state: snap['state'],
-          formattedAddress: district);
-      final plot = MeasuredPlot(
-          location: loc, areaAcres: area, lat: snap['lat'], lng: snap['lng']);
       final result = snap['result'] as Map<String, dynamic>;
-      final saved = tryParseTimestamp(snap['time']);
-      final savedAge = saved == null ? null : DateTime.now().difference(saved);
-      final fresh = snap['irrigation'] == _water(snap['id']) &&
-          savedAge != null &&
-          !savedAge.isNegative &&
-          savedAge < const Duration(hours: 24);
-      final kb = fresh
-          ? _knowledgeBaseFromAutoRecommendation(result,
-              areaAcres: area, location: loc, district: district)
-          : null;
-      final profileId = snap['profileId'] ?? AppState.farmerProfileId;
-      final key = profileId == null
-          ? null
-          : 'agrykey_home_sowed_${profileId}_${snap["id"]}';
-      final weather = _store!.read('weather_${snap["id"]}');
-      setState(() {
-        _homePlotId = snap['id'];
-        _homeMeasuredPlot = plot;
-        _homeDataStatus = fresh
-            ? {
-                ...comparisonStatus(result),
-                'snapshot_utc': saved?.toUtc().toIso8601String(),
-                'plot_soil': snap['plot_soil'],
-                'irrigation': snap['irrigation'],
-                'lab_ph': snap['lab_ph']
-              }
-            : {'cache_expired': true};
-        _homeKnowledgeBase = kb;
-        _restorePlanting(
-            key, snap['reported'] as String?, snap['cropSowed'] as bool?);
-        _savedAt = saved?.toLocal().toString().substring(0, 16);
-        AppState.activeFarm = LocationState(
-            district: district,
-            state: loc.state,
-            latitude: plot.lat ?? 0,
-            longitude: plot.lng ?? 0);
-        if (weather != null &&
-            weather['farmLat'] == plot.lat &&
-            weather['farmLng'] == plot.lng) {
-          _weatherData = WeatherData.fromJson(weather);
-          _weatherFarm = AppState.activeFarm;
-          _weatherCached = true;
-        }
-      });
-    } catch (e) {
-      debugPrint('Could not restore saved farm snapshot');
+      final loc = DetectedLocation(
+          locality: place.district,
+          district: place.district,
+          state: place.state,
+          formattedAddress: place.district);
+      final area = plot.planningAcres!;
+      final saved = DateTime.parse(snap['time']);
+      final kb = _knowledgeBaseFromAutoRecommendation(result,
+          areaAcres: area, location: loc, district: place.district);
+      _homeDataStatus = {
+        ...comparisonStatus(result),
+        'snapshot_utc': saved.toUtc().toIso8601String(),
+        'plot_soil': snap['plot_soil'],
+        'irrigation': snap['irrigation'],
+        'lab_ph': snap['lab_ph']
+      };
+      _homeKnowledgeBase = kb;
+      _homeMeasuredPlot = MeasuredPlot(
+          location: loc,
+          areaAcres: area,
+          lat: plot.latitude,
+          lng: plot.longitude);
+      _savedAt = saved.toLocal().toString().substring(0, 16);
+    } catch (_) {
+      debugPrint('Could not read saved plot comparison');
     }
   }
 
@@ -653,26 +677,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         if (!mounted) return;
         AppState.useFarm(profile);
         _plotProfile = profile;
-        if (_homeMeasuredPlot != null &&
-            (_homePlotId != profile.primaryPlot?.id ||
-                _homeMeasuredPlot!.areaAcres !=
-                    profile.primaryPlot?.planningAcres ||
-                _homeMeasuredPlot!.location.district !=
-                    AppState.activeFarm.district ||
-                _homeMeasuredPlot!.lat != AppState.activeFarm.latitude ||
-                _homeMeasuredPlot!.lng != AppState.activeFarm.longitude)) {
-          _homeKnowledgeBase = null;
-          _homeMeasuredPlot = null;
-          _homePlotId = null;
-          _restorePlanting(null, null);
-          _homeDataStatus = {};
-          _activeHomeCrop = null;
-          _savedAt = null;
-        }
-        final plot = profile.primaryPlot;
+        _chosenPlot = _store?.selection(profile.farmerProfileId);
+        final plot = _chosen(profile);
         if (plot != null && plot.id != null && _store != null) {
+          final location = await _locate(profile, plot);
+          if (!mounted ||
+              _plotProfile != profile ||
+              plot.id != _chosen(profile)?.id) {
+            return;
+          }
+          _secondaryLocation = location;
+          AppState.activeFarm = location;
           setState(() {
             _homePlotId = plot.id;
+            _restorePlot(profile, plot);
             final acres = plot.planningAcres;
             final farm = AppState.activeFarm;
             if (_homeMeasuredPlot == null &&
@@ -732,12 +750,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
       if (profile == null) {
         _plotProfile = null;
+        _mix = null;
+        _secondaryLocation = null;
         _chosenPlot = null;
         _homePlotId = null;
         _savedAt = null;
         _homeDataStatus = {};
         _restorePlanting(null, null);
-        await _store?.prefs.remove(_store!.key('home'));
+        await _store?.forgetPlots();
         if (!mounted || version != _loadVersion) return;
         if (!_isWeatherLoading && _weatherData == null) _fetchLiveWeather();
         if (!mounted || version != _loadVersion) return;
@@ -754,19 +774,36 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
       _plotProfile = profile;
       final plot = _chosen(profile);
+      if (plot != null && plot.id != null) {
+        final location = await _locate(profile, plot);
+        if (!mounted || version != _loadVersion) return;
+        _secondaryLocation = location;
+        AppState.activeFarm = location;
+        unawaited(_store?.select(profile.farmerProfileId, plot.id!));
+      }
       final profileKey = plot == null
           ? null
           : 'agrykey_home_sowed_${profile.farmerProfileId}_${plot.id}';
+      final planting =
+          known == null ? plot : _updatedPlantings[profileKey] ?? plot;
+      if (known == null) _updatedPlantings.remove(profileKey);
       final reported =
-          plot?.currentCrop ?? plot?.cropsCurrentlyGrown.firstOrNull;
+          planting?.currentCrop ?? planting?.cropsCurrentlyGrown.firstOrNull;
       final areaAcres =
           plot == null ? profile.totalAcreage : plot.planningAcres;
       if (_homePlotId != plot?.id ||
+          _homePrefsKey != profileKey ||
+          _homeDataStatus['plot_soil'] != plot?.soilType ||
+          _homeDataStatus['irrigation'] != _water(plot?.id) ||
+          _cropSowed != planting?.cropSowed ||
+          (_cropSowed == true && reported != _planted) ||
           (_homeMeasuredPlot != null &&
               (_homeMeasuredPlot!.areaAcres != areaAcres ||
                   _homeMeasuredPlot!.lat != _place.latitude ||
                   _homeMeasuredPlot!.lng != _place.longitude ||
+                  _homeMeasuredPlot!.location.state != _place.state ||
                   _homeMeasuredPlot!.location.district != _place.district))) {
+        _mix = null;
         _weatherData = null;
         _weatherFarm = null;
         _weatherCached = false;
@@ -776,10 +813,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _homePlotId = null;
         _restorePlanting(null, null);
         _savedAt = null;
-        await _store?.prefs.remove(_store!.key('home'));
+        if (plot != null && planting == plot) _restorePlot(profile, plot);
       }
       if (!mounted || version != _loadVersion) return;
-      setState(() => _restorePlanting(profileKey, reported, plot?.cropSowed));
+      setState(
+          () => _restorePlanting(profileKey, reported, planting?.cropSowed));
       _fetchLiveWeather();
       if (areaAcres == null || areaAcres <= 0) {
         if (!mounted || version != _loadVersion) return;
@@ -795,10 +833,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       }
 
       final farm = _place;
-      final district =
-          farm.district.trim().isEmpty ? profile.district ?? '' : farm.district;
-      final state =
-          farm.state.trim().isEmpty ? profile.state ?? '' : farm.state;
+      final district = farm.district;
+      final state = farm.state;
       final latitude = farm.latitude == 0 ? null : farm.latitude;
       final longitude = farm.longitude == 0 ? null : farm.longitude;
       if (district.isEmpty && latitude == null) return;
@@ -892,14 +928,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       );
 
       if (pid != null && result.isNotEmpty) {
-        await _store?.save('home', {
+        await _store?.savePlot({
           'id': pid,
           'profileId': profile.farmerProfileId,
           'plot_soil': dataStatus['plot_soil'],
           'irrigation': dataStatus['irrigation'],
           'lab_ph': dataStatus['lab_ph'],
           'reported': reported,
-          'cropSowed': plot?.cropSowed,
+          'cropSowed': planting?.cropSowed,
           'acres': areaAcres,
           'lat': latitude,
           'lng': longitude,
@@ -931,7 +967,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _retryFarm = null;
         _homeKnowledgeBase = knowledgeBase;
         _homeMeasuredPlot = measuredPlot;
-        _restorePlanting(profileKey, reported, plot?.cropSowed);
+        _restorePlanting(profileKey, reported, planting?.cropSowed);
         _homeDataStatus = dataStatus;
         _adviceVersion++;
         _homeCropMessage = knowledgeBase == null
@@ -1116,16 +1152,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (!mounted || key != _homePrefsKey) return;
       setState(() {
         _plantingRevision++;
+        _updatedPlantings[key] = saved;
+        _homeKnowledgeBase = null;
         _restorePlanting(key, saved.currentCrop, saved.cropSowed);
       });
-      final snapshot = _store?.read('home');
-      if (snapshot != null && snapshot['id'] == id) {
-        await _store?.save('home', {
-          ...snapshot,
-          'reported': saved.currentCrop,
-          'cropSowed': saved.cropSowed
-        });
-      }
+      // A previous season's earnings cannot be relabelled as a new planting.
+      _homeDataStatus = {
+        'plot_soil': _homeDataStatus['plot_soil'],
+        'irrigation': _water(id)
+      };
+      _savedAt = null;
+      final owner = _plotProfile?.farmerProfileId;
+      if (owner != null) await _store?.rememberPlanting(owner, saved);
       if (!mounted || key != _homePrefsKey) return;
       _announcedAdvicePlot = null;
       if (_refreshing) {
@@ -1201,10 +1239,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ? options?.summaryForHome ?? ''
                         : _growingSummary(_planted!, ml),
                 reason: same ? options?.suggestedReason : null,
-                rain: !same || _weatherCached
+                rain: !same
                     ? null
-                    : rainOutlook(_weatherData?.upcoming(now) ?? [], now, ml,
-                        planted: _planted != null),
+                    : plotRain(_weatherData, now, ml,
+                        cached: _weatherCached, planted: _planted != null),
                 price: !same || crop == null
                     ? null
                     : priceOutlook(_homeDataStatus, crop, now, ml),
@@ -1239,6 +1277,27 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 alternative: options?.alternative,
                 profit: options?.profitAdvice
               );
+            },
+            dayRain: (offset) => mounted && plotId == _homePlotId
+                ? plotRain(_weatherData, DateTime.now(), ml,
+                    cached: _weatherCached,
+                    planted: _planted != null,
+                    dayOffset: offset)
+                : null,
+            savedQuote: (crop) async {
+              if (!mounted || plotId != _homePlotId) return null;
+              final location = _place;
+              final commodity = marketCropQuery(crop);
+              final saved = await DistrictPriceCache.read(
+                  location.state, location.district, commodity);
+              if (!mounted ||
+                  plotId != _homePlotId ||
+                  location.district != _place.district ||
+                  location.state != _place.state) {
+                return null;
+              }
+              return localMarketReply(saved, commodity, location.state,
+                  location.district, ml, DateTime.now());
             },
             quote: (crop) async {
               if (!mounted || plotId != _homePlotId) return null;
@@ -2270,7 +2329,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         method: 'POST',
                         endpoint: '/api/v1/learning/planting-model',
                         body: {'consent': true, 'weights': weights});
-                    if (!mounted) return;
+                    if (!mounted || id != _homePlotId) return;
                     setState(() => _mix = model);
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                         content: Text(mal

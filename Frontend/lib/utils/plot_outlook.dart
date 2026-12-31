@@ -42,6 +42,35 @@ String? priceOutlook(Map status, String crop, DateTime now, bool ml) {
   return null;
 }
 
+/// A specific day never borrows another day's probability. The weather model
+/// also bounds the age of saved forecasts and filters malformed dates.
+String? plotRain(WeatherData? weather, DateTime now, bool ml,
+    {required bool cached, required bool planted, int? dayOffset}) {
+  final updated = weather?.updatedAt;
+  if (weather == null || updated == null || updated.isAfter(now)) return null;
+  var days = weather.upcoming(now);
+  if (dayOffset != null) {
+    final target = now
+        .toUtc()
+        .add(Duration(hours: 5, minutes: 30, days: dayOffset))
+        .toIso8601String()
+        .split('T')
+        .first;
+    days = days.where((d) => d.date == target).toList();
+  }
+  final answer = rainOutlook(days, now, ml, planted: planted);
+  if (answer == null || !cached) return answer;
+  final time = updated
+      .toUtc()
+      .add(const Duration(hours: 5, minutes: 30))
+      .toIso8601String();
+  final label =
+      '${time.substring(8, 10)}/${time.substring(5, 7)} ${time.substring(11, 16)}';
+  return ml
+      ? '$label-ന് സൂക്ഷിച്ച പ്രവചനം. $answer'
+      : 'Forecast saved $label IST. $answer';
+}
+
 String? rainOutlook(List<ForecastDay> days, DateTime now, bool ml,
     {bool planted = true}) {
   final today = now.toUtc().add(const Duration(hours: 5, minutes: 30));

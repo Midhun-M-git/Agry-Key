@@ -25,6 +25,7 @@ const keralaDistricts = {
 /// Cache only the most recent address, keyed by profile and both coordinates.
 Future<SavedFarmProfile> resolveFarmProfile(
   Map<String, dynamic> json, {
+  bool secondary = false,
   Future<List<Placemark>> Function(double, double) lookup =
       placemarkFromCoordinates,
 }) async {
@@ -33,7 +34,9 @@ Future<SavedFarmProfile> resolveFarmProfile(
   if (plot == null) return profile;
   final lat = plot.latitude!;
   final lng = plot.longitude!;
-  final key = 'plot_address_v1_${profile.farmerProfileId}';
+  final key = secondary
+      ? 'plot_address_v1_${profile.farmerProfileId}_${plot.id}'
+      : 'plot_address_v1_${profile.farmerProfileId}';
   Map<String, dynamic>? address;
   SharedPreferences? prefs;
   try {

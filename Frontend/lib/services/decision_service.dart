@@ -267,7 +267,8 @@ class DecisionService {
       'risk_preference': riskPreference,
       if (farmerCostsByCrop != null && farmerCostsByCrop.isNotEmpty)
         'farmer_costs_by_crop': farmerCostsByCrop.map(
-          (crop, lines) => MapEntry(crop, lines.map((line) => line.toJson()).toList()),
+          (crop, lines) =>
+              MapEntry(crop, lines.map((line) => line.toJson()).toList()),
         ),
     };
     return ApiService.requestJson(
@@ -362,7 +363,12 @@ class SavedFarmProfileNotifier
       'district': profile.district,
       'latitude': profile.latitude,
       'longitude': profile.longitude,
-      'plots': profile.plots.map((p) => p.toJson()).toList(),
+      ...FarmPortfolio(
+              plots: profile.plots,
+              livestock: profile.livestock,
+              poultry: profile.poultry,
+              aquaculture: profile.aquaculture)
+          .toJson(),
     };
     _ref.read(userProvider.notifier).update(
           farmName:

@@ -1,4 +1,5 @@
 import 'indic_digits.dart';
+import 'spoken_amount.dart';
 import 'farm_questions.dart';
 import '../services/farm_reference.dart';
 import 'crop_guide.dart';
@@ -23,6 +24,8 @@ class PlotDialogue {
   final bool ml;
   PlotDialogue(this.read, this.ml,
       {this.quote,
+      this.savedQuote,
+      this.dayRain,
       this.support,
       this.options,
       this.household,
@@ -45,51 +48,8 @@ class PlotDialogue {
   // Speech services sometimes transcribe small rupee amounts as words.
   // Only accept an entire price, never a number extracted from a sentence.
   static double? spokenPrice(String text) {
-    final raw = _amount.firstMatch(text)?[1];
-    if (raw != null) return double.tryParse(raw);
-    final words =
-        text.replaceFirst(RegExp(r' (?:rupees?|രൂപ|rupa|roopa)$'), '');
-    final units = ' one two three four five six seven eight nine'.split(' ');
-    final teens =
-        'ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'
-            .split(' ');
-    final tens =
-        'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
-    final mlUnits =
-        ' ഒന്ന് രണ്ട് മൂന്ന് നാല് അഞ്ച് ആറ് ഏഴ് എട്ട് ഒമ്പത്'.split(' ');
-    final mlTeens =
-        'പത്ത് പതിനൊന്ന് പന്ത്രണ്ട് പതിമൂന്ന് പതിനാല് പതിനഞ്ച് പതിനാറ് പതിനേഴ് പതിനെട്ട് പത്തൊമ്പത്'
-            .split(' ');
-    final mlTens = 'ഇരുപത് മുപ്പത് നാൽപ്പത് അമ്പത് അറുപത് എഴുപത് എൺപത് തൊണ്ണൂറ്'
-        .split(' ');
-    for (final (names, offset) in [
-      (units, 0),
-      (mlUnits, 0),
-      (teens, 10),
-      (mlTeens, 10)
-    ]) {
-      final index = names.indexOf(words);
-      if (index >= 0 && words.isNotEmpty) return (index + offset).toDouble();
-    }
-    final parts = words.split(RegExp('[ -]'));
-    final ten = tens.indexOf(parts.first);
-    final unit = parts.length == 1 ? 0 : units.indexOf(parts.last);
-    if (ten >= 0 && (parts.length == 1 || (parts.length == 2 && unit > 0))) {
-      return (ten + 2) * 10.0 + unit;
-    }
-    final local = mlTens.indexOf(words);
-    if (local >= 0) return (local + 2) * 10.0;
-    return const <String, double>{
-      'one hundred': 100,
-      'നൂറ്': 100,
-      'നൂറു': 100,
-      'നാല്പത്': 40,
-      'മുപ്പതു': 30,
-      'ഇരുപതു': 20,
-      'muppathu': 30,
-      'മുപ്പത്തഞ്ച്': 35,
-      'ഇരുപത്തഞ്ച്': 25
-    }[words];
+    final raw = _amount.firstMatch(SpokenAmount.normalize(text))?[1];
+    return raw == null ? null : double.tryParse(raw);
   }
 
   static bool mayContainPrice(String text) => RegExp(
@@ -113,6 +73,52 @@ class PlotDialogue {
   }
 
   final Future<String?> Function(String)? quote;
+  final Future<String?> Function(String)? savedQuote;
+  final String? Function(int dayOffset)? dayRain;
+  bool _discussingRain = false;
+
+  static const _rainDays = {
+    'rain today': 0,
+    'will it rain today': 0,
+    'ഇന്ന് മഴ ഉണ്ടോ': 0,
+    'ഇന്ന് മഴ പെയ്യുമോ': 0,
+    'ഇന്ന് മഴയുണ്ടോ': 0,
+    'innu mazha undo': 0,
+    'आज बारिश होगी': 0,
+    'rain tomorrow': 1,
+    'tomorrow rain': 1,
+    'will it rain tomorrow': 1,
+    'നാളെ മഴയുണ്ടോ': 1,
+    'നാളെ മഴ ഉണ്ടോ': 1,
+    'നാളെ മഴ പെയ്യുമോ': 1,
+    'naale mazha undo': 1,
+    'nale mazha undo': 1,
+    'naale mazha peyyumo': 1,
+    'कल बारिश होगी': 1,
+    'நாளை மழை வருமா': 1,
+    'రేపు వర్షం వస్తుందా': 1,
+    'will it rain the day after tomorrow': 2,
+    'മറ്റന്നാൾ മഴ പെയ്യുമോ': 2,
+  };
+  static const _rainFollowUp = {
+    'today': 0,
+    'what about today': 0,
+    'ഇന്നോ': 0,
+    'ഇന്ന്': 0,
+    'innu': 0,
+    'tomorrow': 1,
+    'what about tomorrow': 1,
+    'and tomorrow': 1,
+    'നാളെയോ': 1,
+    'നാളെ': 1,
+    'naale': 1,
+    'nale': 1,
+    'നാളത്തെ കാര്യമോ': 1,
+    'day after tomorrow': 2,
+    'the day after tomorrow': 2,
+    'മറ്റന്നാൾ': 2,
+    'മറ്റന്നാളോ': 2,
+  };
   final SupportPrice? Function(String crop)? support;
   String? _requestedCrop;
   int _lookup = 0;
@@ -120,10 +126,13 @@ class PlotDialogue {
     final lookup = _lookup;
     final name = _requestedCrop;
     _requestedCrop = null;
-    if (name == null || (quote == null && !offline)) return fallback;
-    if (!offline) {
+    if (name == null || (quote == null && !offline && savedQuote == null)) {
+      return fallback;
+    }
+    final fetch = offline ? savedQuote : quote ?? savedQuote;
+    if (fetch != null) {
       try {
-        final value = await quote!(name).timeout(const Duration(seconds: 5));
+        final value = await fetch(name).timeout(const Duration(seconds: 5));
         final current = read();
         if (lookup == _lookup &&
             (current.planted ?? current.suggested) == name &&
@@ -134,7 +143,8 @@ class PlotDialogue {
       } catch (_) {
         // Keep unavailable quotes distinct from model forecasts.
       }
-    } else {
+    }
+    if (offline) {
       fallback = t('I can’t check today’s market offline.',
           'ഓഫ്‌ലൈനിൽ ഇന്നത്തെ വില അറിയാനാകില്ല.');
     }
@@ -158,6 +168,7 @@ class PlotDialogue {
   String? _rest;
   String t(String en, String mal) => ml ? mal : en;
   void clear() {
+    _discussingRain = false;
     _lookup++;
     _surveyCrop = null;
     _offerCrop = null;
@@ -271,6 +282,13 @@ class PlotDialogue {
     _offerCrop = null;
     final pending = _pending;
     _pending = null;
+    final day = _rainDays[q] ?? (_discussingRain ? _rainFollowUp[q] : null);
+    _discussingRain = day != null;
+    if (day != null) {
+      return dayRain?.call(day) ??
+          t('I don’t have a recent forecast for that day.',
+              'ആ ദിവസത്തെ പുതിയ മഴ പ്രവചനം കിട്ടിയിട്ടില്ല.');
+    }
     final yes = _yes.contains(q);
     if ((pending != null || waiting != null) && _no.contains(q)) {
       return t('Okay. What else would you like to ask?',
@@ -560,6 +578,7 @@ class PlotDialogue {
         return t('I couldn’t verify today’s price for $label here.',
             '$label ഇന്നത്തെ വില ഇവിടെ ഉറപ്പിക്കാനായില്ല.');
       case _Topic.rain:
+        _discussingRain = true;
         return data.rain ??
             t('I don’t have a fresh rain forecast for this plot.',
                 'ഈ സ്ഥലത്തെ പുതിയ മഴ പ്രവചനം കിട്ടിയിട്ടില്ല.');

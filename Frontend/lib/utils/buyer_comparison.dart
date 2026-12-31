@@ -1,4 +1,5 @@
 import 'indic_digits.dart';
+import 'spoken_amount.dart';
 import 'plot_dialogue.dart';
 
 /// One private conversation, same lot, two quotes. Money stays in paise.
@@ -141,6 +142,7 @@ class BuyerComparison {
       return t('Comparison cleared.', 'താരതമ്യം നിർത്തി.');
     }
     if (const {'repeat', 'again', 'വീണ്ടും'}.contains(text)) return prompt;
+    text = SpokenAmount.normalize(text);
     if (_values.isNotEmpty && _unit != null && _quantity == null) {
       final m = RegExp(r'^(\d+|\d{1,3}(?:,\d{2})*,\d{3})\s*([^\d\s.,]+)?$')
           .firstMatch(text);

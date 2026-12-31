@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
+import '../models/farm.dart';
 import 'api_service.dart';
 import 'token_service.dart';
 import 'edge_knowledge_service.dart';
@@ -36,6 +37,107 @@ class FarmStore {
 
   Future<bool> save(String name, Map data) =>
       prefs.setString(key(name), jsonEncode(data));
+  // Keep the selected plot separate from its last successful response.
+  // An offline switch must never destroy another plot's saved advice.
+  int? selection(int profileId) =>
+      prefs.getInt(key('selected_plot_$profileId'));
+
+  Future<bool> select(int profileId, int id) =>
+      prefs.setInt(key('selected_plot_$profileId'), id);
+
+  Future<bool> savePlot(Map<String, dynamic> data) =>
+      save('home_${data['profileId']}_${data['id']}', data);
+
+  Map<String, dynamic>? savedPlot(
+    SavedFarmProfile profile,
+    Plot plot, {
+    required String state,
+    required String district,
+    required bool? water,
+    required DateTime now,
+  }) {
+    final id = plot.id;
+    if (id == null ||
+        !plot.farmerConfirmed ||
+        district.isEmpty ||
+        state.isEmpty ||
+        !SavedFarmProfile.validCoordinates(plot.latitude, plot.longitude) ||
+        (plot.planningAcres ?? 0) <= 0) {
+      return null;
+    }
+    final data = read('home_${profile.farmerProfileId}_$id') ??
+        (profile.primaryPlot?.id == id ? read('home') : null);
+    if (data == null ||
+        data['id'] != id ||
+        data['profileId'] != profile.farmerProfileId ||
+        data['lat'] != plot.latitude ||
+        data['lng'] != plot.longitude ||
+        data['acres'] != plot.planningAcres ||
+        data['plot_soil'] != plot.soilType ||
+        data['irrigation'] != water ||
+        data['district'] != district ||
+        data['state'] != state ||
+        data['cropSowed'] != plot.cropSowed ||
+        data['reported'] !=
+            (plot.currentCrop ?? plot.cropsCurrentlyGrown.firstOrNull) ||
+        data['result'] is! Map<String, dynamic>) {
+      return null;
+    }
+    final at = DateTime.tryParse(data['time']?.toString() ?? '');
+    if (at == null ||
+        at.isAfter(now) ||
+        now.difference(at) >= const Duration(hours: 24)) {
+      return null;
+    }
+    return data;
+  }
+
+  Future<void> rememberPlanting(int profileId, Plot saved) async {
+    final id = saved.id;
+    if (id == null) return;
+    try {
+      await prefs.remove(key('home_${profileId}_$id'));
+      if (read('home')?['id'] == id) await prefs.remove(key('home'));
+      final payload = TokenService.savedFarmPayload(prefs);
+      final plots = payload['plots'];
+      if (payload['farmer_profile_id'] != profileId ||
+          plots is! List ||
+          (await open())?.owner != owner) {
+        return;
+      }
+      await TokenService.saveUserDetails(farmPayload: {
+        ...payload,
+        'plots': [
+          for (final plot in plots)
+            if (plot is Map && plot['id'] == id)
+              {
+                ...plot,
+                'current_crop': saved.currentCrop,
+                'crop_sowed': saved.cropSowed,
+                'crops_currently_grown': saved.cropsCurrentlyGrown,
+                'sowed_at': saved.sowedAt?.toIso8601String()
+              }
+            else
+              plot,
+        ],
+      });
+    } catch (_) {
+      // A local storage error must not report a failed server update.
+    }
+  }
+
+  Future<void> forgetPlots() async {
+    for (final k in prefs
+        .getKeys()
+        .where((k) =>
+            k == key('home') ||
+            k.startsWith(key('home_')) ||
+            k.startsWith(key('selected_plot_')))
+        .toList()) {
+      await prefs.remove(k);
+    }
+  }
+
   static final _busy = <String>{};
   Iterable<String> get pending =>
       prefs.getKeys().where((k) => k.startsWith(key('pending_')));

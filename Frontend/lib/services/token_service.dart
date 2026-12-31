@@ -218,15 +218,7 @@ class TokenService {
         accessToken = null;
       }
     }
-    final payloadText = prefs.getString(_farmPayloadKey);
-    Map<String, dynamic> farmPayload = {};
-    if (payloadText != null) {
-      try {
-        farmPayload = Map<String, dynamic>.from(jsonDecode(payloadText));
-      } catch (_) {
-        farmPayload = {};
-      }
-    }
+    final farmPayload = savedFarmPayload(prefs);
     return StoredSession(
       accessToken: accessToken,
       refreshToken: refreshToken,
@@ -246,6 +238,19 @@ class TokenService {
       locationConfirmedByUser: prefs.getBool(_locationConfirmedKey) ?? false,
       farmPayload: farmPayload,
     );
+  }
+
+  static Map<String, dynamic> savedFarmPayload(SharedPreferences prefs) {
+    final payloadText = prefs.getString(_farmPayloadKey);
+    Map<String, dynamic> farmPayload = {};
+    if (payloadText != null) {
+      try {
+        farmPayload = Map<String, dynamic>.from(jsonDecode(payloadText));
+      } catch (_) {
+        farmPayload = {};
+      }
+    }
+    return farmPayload;
   }
 
   static bool isTokenValid(String token) {

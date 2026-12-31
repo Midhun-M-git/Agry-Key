@@ -185,11 +185,23 @@ class DistrictPriceCache {
             district
           ])}';
 
-  static Future<void> write(String state, String district, List rows) async {
+  static Future<void> write(String state, String district, List rows,
+      {bool partial = false}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final selected = rows
-          .whereType<Map>()
+      if (rows.isEmpty) {
+        if (!partial) await prefs.remove(_key(state, district));
+        return;
+      }
+      final old = <Map>[];
+      try {
+        final stored =
+            jsonDecode(prefs.getString(_key(state, district)) ?? '[]');
+        if (stored is List) old.addAll(stored.whereType<Map>());
+      } on FormatException {
+        // A valid refresh replaces an unreadable snapshot.
+      }
+      final selected = [...rows.whereType<Map>(), ...old]
           .where((r) =>
               r['state'] == state &&
               r['district'] == district &&
@@ -211,8 +223,43 @@ class DistrictPriceCache {
                   k: r[k]
               })
           .toList();
-      if (selected.isNotEmpty || rows.isEmpty) {
-        await prefs.setString(_key(state, district), jsonEncode(selected));
+      // A crop-specific response may finish after a district refresh.
+      // Merge by grade and date so neither erases newer or unrelated quotes.
+      final cutoff = MarketPrice.indiaTime(DateTime.now())
+          .subtract(const Duration(days: 7))
+          .toIso8601String()
+          .split('T')
+          .first;
+      final latest = <String, Map>{};
+      for (final row in selected) {
+        try {
+          final price = MarketPrice.fromJson(Map<String, dynamic>.from(row));
+          if (price.observationDate!.compareTo(cutoff) < 0 ||
+              price.source?.isNotEmpty != true) {
+            continue;
+          }
+          final key = jsonEncode([
+            price.crop,
+            price.mandi,
+            price.grade,
+            price.variety,
+            price.unit
+          ]).toLowerCase();
+          final prior = latest[key];
+          if (prior == null ||
+              price.observationDate!.compareTo(prior['observation_date']) > 0) {
+            latest[key] = row;
+          }
+        } on FormatException {
+          continue;
+        }
+      }
+      final ordered = latest.values.toList()
+        ..sort((a, b) =>
+            (b['observation_date'] as String).compareTo(a['observation_date']));
+      if (ordered.isNotEmpty) {
+        await prefs.setString(
+            _key(state, district), jsonEncode(ordered.take(1500).toList()));
       }
     } catch (_) {/* A storage failure must not hide the online response. */}
   }
@@ -315,12 +362,12 @@ class MarketService {
       }
     }
     if (path == '/api/v1/market/prices' &&
-        !query.containsKey('crop') &&
         query.containsKey('district') &&
         query.containsKey('state') &&
         decoded is List) {
       await DistrictPriceCache.write(
-          query['state']!, query['district']!, values);
+          query['state']!, query['district']!, values,
+          partial: query.containsKey('crop'));
     }
     return quotes;
   }
