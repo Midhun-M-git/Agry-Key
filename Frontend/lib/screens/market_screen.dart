@@ -170,15 +170,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
   Future<void> _chooseDistrict(String district) async {
     _preview = null;
     _guestDistrict = district;
-    final request = _request + 1;
-    await _searchCrop(searchController.text)
-        .timeout(const Duration(seconds: 4), onTimeout: () {});
-    if (mounted &&
-        request == _request &&
-        _district == district &&
-        _preview == null) {
-      _listen();
-    }
+    await _spokenSearch(searchController.text);
   }
 
   int _request = 0;
@@ -234,6 +226,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
 
   String activeCrop = '';
   Timer? _rollover;
+  Timer? _speechDelay;
   late final AppLifecycleListener _lifecycle;
   DateTime? _lastRequest;
 
@@ -289,6 +282,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
   void dispose() {
     _lifecycle.dispose();
     _rollover?.cancel();
+    _speechDelay?.cancel();
     searchController.dispose();
     super.dispose();
   }
@@ -408,11 +402,21 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
 
   Future<void> _spokenSearch(String query) async {
     final request = _request + 1;
-    final search = _searchCrop(query);
-    // Speak the saved result promptly while a cold server starts.
-    await search.timeout(const Duration(seconds: 4), onTimeout: () {});
-    if (mounted && request == _request && _preview == null) {
-      _listen();
+    _speechDelay?.cancel();
+    bool spokeSaved = false;
+    final delay = _speechDelay = Timer(const Duration(seconds: 4), () {
+      if (mounted && request == _request && _preview == null) {
+        spokeSaved = prices.isNotEmpty || _hasReference;
+        _listen();
+      }
+    });
+    try {
+      await _searchCrop(query);
+      if (!spokeSaved && mounted && request == _request && _preview == null) {
+        _listen();
+      }
+    } finally {
+      delay.cancel();
     }
   }
 

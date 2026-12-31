@@ -107,6 +107,24 @@ def test_recent_publication_avoids_duplicate_network_lookup_only_for_matching_cr
                                                    fetched_at=fetched.isoformat())], today_ist())
 
 
+def test_stale_district_rechecks_feed_while_preserving_last_known_quotes(db, monkeypatch):
+    bulletin.refresh_reports(db, Feed([price(age=1)]), delay=0)
+    monkeypatch.setattr(market, "_latest_market_entries", lambda *args, **kwargs: [])
+    calls = []
+    fresh = dict(price(grade="B", amount=4100), commodity_name="Paddy(Fine/Superfine/Grade A)")
+
+    def today_only(*args):
+        calls.append(args)
+        return [fresh]
+
+    monkeypatch.setattr(market, "district_records", today_only)
+    quotes = market.get_mandi_prices("Palakkad", "", "Kerala", db)
+    assert len(calls) == 1
+    assert [(r["crop"], r["is_live"]) for r in quotes] == [
+        ("Paddy(Fine/Superfine/Grade A)", True), ("Banana", False)
+    ]
+
+
 def test_rollover_and_expiry(db, monkeypatch):
     bulletin.refresh_reports(db, Feed([price()]), delay=0)
     monkeypatch.setattr(bulletin, "today_ist", lambda: today_ist() + timedelta(days=1))
