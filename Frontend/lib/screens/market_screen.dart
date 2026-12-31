@@ -13,6 +13,7 @@ import '../services/market_service.dart';
 import '../services/farm_location.dart';
 import '../services/api_service.dart';
 import '../widgets/voice_text_field.dart';
+import 'ai_assistant_screen.dart';
 import '../widgets/market_trip_card.dart';
 
 import '../utils/market_query.dart';
@@ -170,7 +171,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
     _preview = null;
     _guestDistrict = district;
     final request = _request + 1;
-    await _searchCrop(searchController.text);
+    await _searchCrop(searchController.text)
+        .timeout(const Duration(seconds: 4), onTimeout: () {});
     if (mounted &&
         request == _request &&
         _district == district &&
@@ -185,6 +187,50 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       (AppState.activeFarm.district.trim().isEmpty
           ? _guestDistrict ?? ''
           : AppState.activeFarm.district.trim());
+
+  String get _state =>
+      widget.report?.state ??
+      (AppState.activeFarm.district.trim().isEmpty
+          ? 'Kerala'
+          : AppState.activeFarm.state);
+
+  Future<void> _talkPrices() async {
+    final place = LocationState(state: _state, district: _district);
+    if (place.state.trim().isEmpty || place.district.trim().isEmpty) return;
+    if (!TTSService.isMuted) {
+      await TTSService.stop()
+          .timeout(const Duration(milliseconds: 800), onTimeout: () {});
+    }
+    if (!mounted || place.state != _state || place.district != _district) {
+      return;
+    }
+    await Navigator.push(
+        context,
+        MaterialPageRoute(
+            builder: (_) => AIAssistantScreen(
+                  voiceFirst: true,
+                  voiceLocation: place,
+                  startOffline: true,
+                  startMarketReport: true,
+                )));
+  }
+
+  bool get _canAskOffline {
+    final week = MarketPrice.indiaTime(DateTime.now())
+        .subtract(const Duration(days: 7))
+        .toIso8601String()
+        .split('T')
+        .first;
+    return _state.isNotEmpty &&
+        prices.any((p) =>
+            p.validated &&
+            p.state == _state &&
+            p.district == _district &&
+            p.observationDate != null &&
+            p.observationDate!.compareTo(week) >= 0 &&
+            p.mandi?.trim().isNotEmpty == true &&
+            p.source?.isNotEmpty == true);
+  }
 
   String activeCrop = '';
   Timer? _rollover;
@@ -273,10 +319,7 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
 
     try {
       final district = _district;
-      final state = widget.report?.state ??
-          (AppState.activeFarm.district.trim().isEmpty
-              ? 'Kerala'
-              : AppState.activeFarm.state);
+      final state = _state;
       _visible = 20;
       if (district.isNotEmpty) {
         setState(() =>
@@ -330,13 +373,11 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
       }
       var result = district.trim().isEmpty
           ? const <MarketPrice>[]
-          : await marketService
-              .fetchMandiPrices(
-                district,
-                crop ?? activeCrop,
-                state: state,
-              )
-              .timeout(Duration(seconds: prices.isEmpty ? 30 : 12));
+          : await marketService.fetchMandiPrices(
+              district,
+              crop ?? activeCrop,
+              state: state,
+            );
       if (!mounted || request != _request || farm != _farm) return;
       result = result
           .where((row) => SupportPrice.matches(activeCrop, row.crop))
@@ -368,11 +409,8 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
   Future<void> _spokenSearch(String query) async {
     final request = _request + 1;
     final search = _searchCrop(query);
-    if (_support == null) {
-      await search;
-    } else {
-      await search.timeout(const Duration(seconds: 4), onTimeout: () {});
-    }
+    // Speak the saved result promptly while a cold server starts.
+    await search.timeout(const Duration(seconds: 4), onTimeout: () {});
     if (mounted && request == _request && _preview == null) {
       _listen();
     }
@@ -449,64 +487,6 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
-            if (widget.embedded)
-              Card(
-                  color: Colors.white,
-                  margin: EdgeInsets.zero,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                      side: const BorderSide(color: Colors.black12),
-                      borderRadius: BorderRadius.circular(24)),
-                  child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(children: [
-                              Expanded(
-                                  child: Text(
-                                      ml
-                                          ? 'പെട്രോൾ & ഡീസൽ വില'
-                                          : 'Petrol & diesel prices',
-                                      style: const TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.w800))),
-                              const Icon(Icons.local_gas_station_outlined,
-                                  color: Colors.deepOrange)
-                            ]),
-                            Text([
-                              if (rates['geographic_resolution'] == 'STATE')
-                                '${AppState.activeFarm.state} (${ml ? "സംസ്ഥാന നിരക്ക്" : "State rate"})'
-                              else
-                                location,
-                              if (rates['source'] != null)
-                                rates['source'].toString(),
-                              if (rates['effective_date'] != null)
-                                rates['effective_date'].toString()
-                            ].join(' · ')),
-                            const SizedBox(height: 16),
-                            Row(children: [
-                              rate(
-                                  ml ? 'പെട്രോൾ' : 'Petrol',
-                                  rates['petrol_rate_per_liter'] as num?,
-                                  Colors.orange.shade900),
-                              const SizedBox(width: 10),
-                              rate(ml ? 'ഡീസൽ' : 'Diesel', diesel,
-                                  Colors.teal.shade800)
-                            ]),
-                            const SizedBox(height: 14),
-                            if (diesel == null)
-                              Text(ml
-                                  ? 'ഡീസൽ നിരക്ക് ലഭ്യമല്ല'
-                                  : 'Diesel price unavailable'),
-                          ]))),
-            if (widget.plotId != null)
-              MarketTripCard(
-                  key: ValueKey(widget.plotId),
-                  plotId: widget.plotId!,
-                  rates: rates,
-                  ml: ml),
-            const SizedBox(height: 18),
             if (widget.report == null &&
                 AppState.activeFarm.district.trim().isEmpty)
               Column(children: [
@@ -551,13 +531,23 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                   },
                 )
               ])
-            else
-              Text('${l10n.marketTitle} · $location',
+            else ...[
+              Text(ml ? 'ദിവസത്തെ വിപണി വില' : 'Daily market report',
+                  key: const Key('daily-market-report'),
                   style: const TextStyle(
-                      fontWeight: FontWeight.bold, fontSize: 18)),
+                      fontWeight: FontWeight.bold, fontSize: 20)),
+              Text([
+                location,
+                if (prices.isNotEmpty && prices.first.observationDate != null)
+                  prices.first.isLive
+                      ? (ml ? 'ഇന്ന്' : 'Today')
+                      : prices.first.observationDate!
+              ].join(' · ')),
+            ],
             const SizedBox(height: 12),
             if (widget.report == null)
               OutlinedButton.icon(
+                  key: const Key("national-directory"),
                   icon: const Icon(Icons.travel_explore),
                   label:
                       Text(ml ? 'ഇന്ത്യയിലെ വിപണികൾ' : 'Markets across India'),
@@ -578,6 +568,15 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                   ? 'വിപണി വിലകൾ കാണാൻ ജില്ല തിരഞ്ഞെടുക്കുക.'
                   : 'Choose a district to check market prices.')
             else ...[
+              if (_canAskOffline)
+                FilledButton.icon(
+                    key: const Key('market-talk-offline'),
+                    onPressed: _talkPrices,
+                    icon: const Icon(Icons.record_voice_over_rounded),
+                    label: Text(ml
+                        ? 'സൂക്ഷിച്ച വില ചോദിക്കാം · ഓഫ്‌ലൈൻ'
+                        : 'Ask about saved prices offline')),
+              const SizedBox(height: 8),
               VoiceTextField(
                 controller: searchController,
                 searchAction: true,
@@ -585,7 +584,80 @@ class MarketScreenState extends ConsumerState<MarketScreen> {
                 onSubmitted: _searchCrop,
                 onVoiceSubmitted: _spokenSearch,
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 12),
+              if (widget.embedded || widget.plotId != null)
+                ExpansionTile(
+                    key: const PageStorageKey('market-trip-details'),
+                    tilePadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.local_shipping_outlined),
+                    title: Text(ml
+                        ? 'യാത്രാച്ചെലവും ഇന്ധനവിലയും'
+                        : 'Transport and fuel'),
+                    children: [
+                      if (widget.embedded)
+                        Card(
+                            color: Colors.white,
+                            margin: EdgeInsets.zero,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                                side: const BorderSide(color: Colors.black12),
+                                borderRadius: BorderRadius.circular(24)),
+                            child: Padding(
+                                padding: const EdgeInsets.all(20),
+                                child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(children: [
+                                        Expanded(
+                                            child: Text(
+                                                ml
+                                                    ? 'പെട്രോൾ & ഡീസൽ വില'
+                                                    : 'Petrol & diesel prices',
+                                                style: const TextStyle(
+                                                    fontSize: 18,
+                                                    fontWeight:
+                                                        FontWeight.w800))),
+                                        const Icon(
+                                            Icons.local_gas_station_outlined,
+                                            color: Colors.deepOrange)
+                                      ]),
+                                      Text([
+                                        if (rates['geographic_resolution'] ==
+                                            'STATE')
+                                          '${AppState.activeFarm.state} (${ml ? "സംസ്ഥാന നിരക്ക്" : "State rate"})'
+                                        else
+                                          location,
+                                        if (rates['source'] != null)
+                                          rates['source'].toString(),
+                                        if (rates['effective_date'] != null)
+                                          rates['effective_date'].toString()
+                                      ].join(' · ')),
+                                      const SizedBox(height: 16),
+                                      Row(children: [
+                                        rate(
+                                            ml ? 'പെട്രോൾ' : 'Petrol',
+                                            rates['petrol_rate_per_liter']
+                                                as num?,
+                                            Colors.orange.shade900),
+                                        const SizedBox(width: 10),
+                                        rate(ml ? 'ഡീസൽ' : 'Diesel', diesel,
+                                            Colors.teal.shade800)
+                                      ]),
+                                      const SizedBox(height: 14),
+                                      if (diesel == null)
+                                        Text(ml
+                                            ? 'ഡീസൽ നിരക്ക് ലഭ്യമല്ല'
+                                            : 'Diesel price unavailable'),
+                                    ]))),
+                      if (widget.plotId != null)
+                        MarketTripCard(
+                            key: ValueKey(widget.plotId),
+                            plotId: widget.plotId!,
+                            rates: rates,
+                            ml: ml),
+                      const SizedBox(height: 18),
+                    ]),
               if (isLoading) ...[
                 const LinearProgressIndicator(),
                 const SizedBox(height: 12),

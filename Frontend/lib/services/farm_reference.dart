@@ -71,6 +71,8 @@ class SupportPrice {
     return key(item) == requested ||
         (requested == 'paddy' &&
             const {
+              'paddy(fine/superfine/grade a)',
+              'paddy (fine/superfine/grade a)',
               'paddy(dhan)',
               'paddy(dhan) grade a',
               'paddy(dhan) basmati',

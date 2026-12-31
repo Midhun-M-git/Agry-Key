@@ -92,6 +92,21 @@ def test_directory_fills_gaps_without_turning_yesterdays_quote_into_today(db):
     assert [(r["district"], r["quotes"]) for r in report["districts"]] == [("Palakkad", 1), ("Thrissur", 1)]
 
 
+def test_recent_publication_avoids_duplicate_network_lookup_only_for_matching_crop(db, monkeypatch):
+    bulletin.refresh_reports(db, Feed([price()]), delay=0)
+    monkeypatch.setattr(market, "_latest_market_entries", lambda *args, **kwargs: [])
+    calls = []
+    monkeypatch.setattr(market, "district_records", lambda *args: calls.append(args) or [])
+    assert market.get_mandi_prices("Palakkad", "banana", "Kerala", db)
+    assert not calls
+    assert not market.get_mandi_prices("Palakkad", "tomato", "Kerala", db)
+    assert len(calls) == 1
+    stamp = datetime.now(timezone.utc)
+    for fetched in (stamp-timedelta(minutes=11), stamp+timedelta(minutes=1), stamp.replace(tzinfo=None)):
+        assert not bulletin.has_recent_report([dict(observation_date=today_ist().isoformat(),
+                                                   fetched_at=fetched.isoformat())], today_ist())
+
+
 def test_rollover_and_expiry(db, monkeypatch):
     bulletin.refresh_reports(db, Feed([price()]), delay=0)
     monkeypatch.setattr(bulletin, "today_ist", lambda: today_ist() + timedelta(days=1))

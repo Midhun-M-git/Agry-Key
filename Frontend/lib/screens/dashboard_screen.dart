@@ -861,6 +861,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       });
       unawaited(_syncEdgeKnowledgePack());
       final pid = _homePlotId;
+      // Prices must be available even if the separate crop forecast fails.
+      if (pid != null && _store != null) {
+        unawaited(const MarketService().warmDistrict(state, district));
+      }
       final water = _water(pid);
       if (pid != null) {
         _homeDataStatus = {
@@ -977,11 +981,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             : null;
         _isHomeCropLoading = false;
       });
-      if (pid != null && profileKey != null) {
-        _announceAdvice(profileKey);
-        unawaited(
-            const MarketService().warmDistrict(_place.state, _place.district));
-      }
+      if (pid != null && profileKey != null) _announceAdvice(profileKey);
     } catch (e) {
       if (!mounted || version != _loadVersion) return;
       if (e is ApiException &&
@@ -1220,7 +1220,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     ].join('. '));
   }
 
-  Future<void> _toggleVoice({bool discuss = false}) async {
+  Future<void> _toggleVoice(
+      {bool discuss = false, bool offline = false}) async {
     if (_reading != null) await _read('');
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final market = _market;
@@ -1338,6 +1339,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         MaterialPageRoute(
             builder: (_) => AIAssistantScreen(
                   voiceFirst: true,
+                  startOffline: offline,
                   plotDialogue: dialogue,
                   startReview: discuss,
                   voiceLocation: _place,
@@ -1657,6 +1659,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     const SizedBox(height: 2),
 
                     FarmInvitation(ml: ml, onTap: _toggleVoice),
+                    Wrap(spacing: 8, children: [
+                      OutlinedButton.icon(
+                          key: const Key('home-daily-report'),
+                          icon: const Icon(Icons.storefront_outlined),
+                          label: Text(ml ? 'വിപണി വില' : 'Daily prices'),
+                          onPressed: () {
+                            if (_reading != null) _read('');
+                            setState(() => _market = true);
+                          }),
+                      OutlinedButton.icon(
+                          key: const Key('home-offline-voice'),
+                          icon: const Icon(Icons.cloud_off_outlined),
+                          label: Text(ml ? 'ഓഫ്‌ലൈൻ സംഭാഷണം' : 'Talk offline'),
+                          onPressed: () =>
+                              _toggleVoice(offline: true, discuss: true)),
+                    ]),
+                    const SizedBox(height: 12),
                     FarmTiles([
                       FarmTool.map,
                       FarmTool.crops,

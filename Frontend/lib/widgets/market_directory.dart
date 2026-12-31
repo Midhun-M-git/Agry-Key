@@ -28,7 +28,17 @@ class MarketDirectory extends StatefulWidget {
 
 class _MarketDirectoryState extends State<MarketDirectory> {
   final _search = TextEditingController();
-  var _reports = const MarketService().directory();
+  late Future<({List<ReportingDistrict> rows, bool saved})> _reports;
+  List<ReportingDistrict> _cached = const [];
+  @override
+  void initState() {
+    super.initState();
+    _reports = const MarketService().directory();
+    const MarketService().savedDirectory().then((rows) {
+      if (mounted && rows.isNotEmpty) setState(() => _cached = rows);
+    });
+  }
+
   String _query = '';
   void _filter(String words) =>
       setState(() => _query = words.trim().toLowerCase());
@@ -43,7 +53,14 @@ class _MarketDirectoryState extends State<MarketDirectory> {
     final ml = widget.ml;
     return Scaffold(
         appBar: AppBar(
-            title: Text(ml ? 'ഇന്ത്യയിലെ വിപണികൾ' : 'Markets across India')),
+            title: Text(ml ? 'ഇന്ത്യയിലെ വിപണികൾ' : 'Markets across India'),
+            actions: [
+              IconButton(
+                  tooltip: ml ? 'പുതുക്കൂ' : 'Refresh',
+                  icon: const Icon(Icons.refresh),
+                  onPressed: () => setState(
+                      () => _reports = const MarketService().directory()))
+            ]),
         body: SafeArea(
             child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -60,22 +77,30 @@ class _MarketDirectoryState extends State<MarketDirectory> {
                       child: FutureBuilder(
                           future: _reports,
                           builder: (context, snapshot) {
-                            if (snapshot.connectionState !=
-                                ConnectionState.done) {
-                              return const Center(
-                                  child: CircularProgressIndicator());
-                            }
+                            final loading = snapshot.connectionState !=
+                                ConnectionState.done;
                             final data = snapshot.data;
-                            final rows = data?.rows
-                                    .where((r) =>
-                                        ('${r.district} ${r.state}')
-                                            .toLowerCase()
-                                            .contains(_query) ||
-                                        (r.state == 'Kerala' &&
-                                            ('${MarketDirectory.kerala[r.district] ?? ""} കേരളം')
-                                                .contains(_query)))
-                                    .toList() ??
-                                [];
+                            final rows = (data?.rows ?? _cached)
+                                .where((r) =>
+                                    ('${r.district} ${r.state}')
+                                        .toLowerCase()
+                                        .contains(_query) ||
+                                    (r.state == 'Kerala' &&
+                                        ('${MarketDirectory.kerala[r.district] ?? ""} കേരളം')
+                                            .contains(_query)))
+                                .toList();
+                            if (loading && rows.isEmpty) {
+                              return Center(
+                                  child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                    const CircularProgressIndicator(),
+                                    const SizedBox(height: 12),
+                                    Text(ml
+                                        ? 'വിപണി പട്ടിക പുതുക്കുന്നു…'
+                                        : 'Checking for district reports…')
+                                  ]));
+                            }
                             if (rows.isEmpty) {
                               return Center(
                                   child: TextButton.icon(
@@ -105,8 +130,15 @@ class _MarketDirectoryState extends State<MarketDirectory> {
                                     return Padding(
                                         padding: const EdgeInsets.symmetric(
                                             vertical: 12),
-                                        child: Text(
-                                            '${data!.saved ? (ml ? "സൂക്ഷിച്ച പട്ടിക" : "Saved list") : "AGMARKNET"} · ${rows.length} ${ml ? "ജില്ലകൾ" : "districts"}'));
+                                        child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              if (loading)
+                                                const LinearProgressIndicator(),
+                                              Text(
+                                                  '${loading || data?.saved == true ? (ml ? "സൂക്ഷിച്ച പട്ടിക" : "Saved list") : "AGMARKNET"} · ${rows.length} ${ml ? "ജില്ലകൾ" : "districts"}')
+                                            ]));
                                   }
                                   final row = rows[index - 1];
                                   final date = row.latest == today

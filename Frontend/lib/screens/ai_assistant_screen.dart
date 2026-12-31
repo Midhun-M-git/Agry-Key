@@ -58,6 +58,8 @@ class AIAssistantScreen extends ConsumerStatefulWidget {
   final PlotDialogue? plotDialogue;
   final LocationState? voiceLocation;
   final bool startReview;
+  final bool startOffline;
+  final bool startMarketReport;
   final bool voiceFirst;
   final VoidCallback? onHarvest;
   final Future<void> Function(FarmTool)? onTool;
@@ -78,6 +80,8 @@ class AIAssistantScreen extends ConsumerStatefulWidget {
       this.plotDialogue,
       this.voiceLocation,
       this.startReview = false,
+      this.startOffline = false,
+      this.startMarketReport = false,
       this.onTool,
       this.onHarvest,
       this.checkSoil,
@@ -126,6 +130,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _client = widget.client ?? http.Client();
+    _offline = widget.startOffline;
     speech = stt.SpeechToText();
     _lastEstimate = _brief != null;
     final guide = widget.guide;
@@ -165,6 +170,10 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       _speak = !TTSService.isMuted;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !_handsFree || _generation != 0) return;
+        if (widget.startMarketReport) {
+          _sendQuestion(_budget.ml ? 'വിപണി വിവരം' : 'market report');
+          return;
+        }
         final intro = widget.startReview && _speak
             ? widget.plotDialogue?.answer('my farm')
             : null;
@@ -1262,7 +1271,8 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   @override
   Widget build(BuildContext context) {
     AppState.watchAll(ref);
-    final farmDistrict = AppState.activeFarm.district.trim();
+    final farmDistrict =
+        (widget.voiceLocation ?? AppState.activeFarm).district.trim();
     final planted = widget.plantedCrop?.trim();
 
     if (_voiceView) {

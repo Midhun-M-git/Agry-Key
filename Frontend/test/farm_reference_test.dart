@@ -38,6 +38,12 @@ void main() {
     expect(SupportPrice.matches('Groundnut', 'Groundnut oil'), isFalse);
     expect(SupportPrice.matches('Groundnut', 'Groundnut pods (raw)'), isFalse);
     expect(SupportPrice.matches('Paddy', 'Paddy straw'), isFalse);
+    expect(
+        SupportPrice.matches('Paddy', 'Paddy(Fine/Superfine/Grade A)'), isTrue);
+    expect(
+        SupportPrice.lookup(
+            'Kerala', 'Paddy(Fine/Superfine/Grade A)', DateTime.utc(2026, 12)),
+        isNull);
     expect(SupportPrice.matches('Paddy', 'Paddy (Dhan) Common'), isTrue);
   });
 

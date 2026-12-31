@@ -11,7 +11,7 @@ from app.intelligence.processing.normalizer import compute_market_data_quality, 
 from app.models.economics import FuelPriceIndex, MarketPriceTrend
 from app.services.agmarknet_fetcher import agmarknet_fetcher
 from app.services.daily_mandi import district_records
-from app.services.market_bulletin import coverage, report_records
+from app.services.market_bulletin import coverage, has_recent_report, report_records
 from app.services.crop_advice_availability import crop_advice_availability
 from app.intelligence.processing.evidence import market_evidence, today_ist
 from app.intelligence.processing.validator import validate_market_record
@@ -299,7 +299,9 @@ def get_mandi_prices(
         published = report_records(db, district, state, crop, today)
         # Priority-district history and the national bulletin are independent.
         # Never allow a single existing market to hide another town or grade.
-        live_items = published + district_records(district, state, today)
+        live_items = published
+        if not has_recent_report(published, today):
+            live_items = published + district_records(district, state, today)
     elif entries:
         return entries
     else:

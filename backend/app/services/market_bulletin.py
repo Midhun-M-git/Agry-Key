@@ -126,6 +126,21 @@ def report_records(db, district, state, crop, today):
             and row["observation_date"] >= (today - timedelta(days=7)).isoformat()]
 
 
+def has_recent_report(rows, today):
+    """Avoid a second upstream request within the district cache's ten-minute window."""
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        if row.get("observation_date") != today.isoformat():
+            continue
+        try:
+            fetched = datetime.fromisoformat(row["fetched_at"])
+            if timedelta(0) <= now - fetched < timedelta(minutes=10):
+                return True
+        except (KeyError, TypeError, ValueError):
+            continue
+    return False
+
+
 def coverage(db):
     model = DistrictMarketReport
     today = today_ist()

@@ -348,8 +348,21 @@ class ReportingDistrict {
 class MarketService {
   const MarketService();
 
+  static String get _directoryKey => 'market_directory_v1:${ApiConfig.baseUrl}';
+
+  Future<List<ReportingDistrict>> savedDirectory() async {
+    try {
+      final raw =
+          (await SharedPreferences.getInstance()).getString(_directoryKey);
+      if (raw != null) {
+        return ReportingDistrict.parse(jsonDecode(raw) as List, DateTime.now());
+      }
+    } catch (_) {/* An unreadable cache must not block a refresh. */}
+    return const [];
+  }
+
   Future<({List<ReportingDistrict> rows, bool saved})> directory() async {
-    final key = 'market_directory_v1:${ApiConfig.baseUrl}';
+    final key = _directoryKey;
     try {
       final data = decodeJsonUtf8(await _get('/api/v1/market/reporting', {}));
       final raw = data['districts'] as List;
@@ -361,18 +374,8 @@ class MarketService {
       } catch (_) {/* Online reports still work without storage. */}
       return (rows: rows, saved: false);
     } catch (_) {
-      try {
-        final raw = (await SharedPreferences.getInstance()).getString(key);
-        if (raw != null) {
-          return (
-            rows: ReportingDistrict.parse(
-                jsonDecode(raw) as List, DateTime.now()),
-            saved: true
-          );
-        }
-      } catch (_) {
-        /* Show a retry action if the saved directory is unreadable. */
-      }
+      final rows = await savedDirectory();
+      if (rows.isNotEmpty) return (rows: rows, saved: true);
       throw const MarketServiceException('Market directory unavailable');
     }
   }
@@ -476,8 +479,11 @@ class MarketService {
     final uri =
         Uri.parse('${ApiConfig.baseUrl}$path').replace(queryParameters: query);
     try {
-      final response = await http.get(uri).timeout(
-          Duration(seconds: path == '/api/v1/market/prices' ? 100 : 10));
+      final response = await http.get(uri).timeout(Duration(
+          seconds: path == '/api/v1/market/prices' ||
+                  path == '/api/v1/market/reporting'
+              ? 100
+              : 10));
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw MarketServiceException(
           'Market service returned status ${response.statusCode}.',

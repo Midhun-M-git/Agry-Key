@@ -3,7 +3,8 @@ name: India daily market reports
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 3,8,15 * * *"
+    # Extra daytime runs allow recovery from a delayed scheduler or a source outage.
+    - cron: "17 1,4,7,10,13,16 * * *"
 
 permissions:
   contents: read

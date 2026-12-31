@@ -99,7 +99,7 @@ class FarmVoice extends StatelessWidget {
     final action = listening || phase == VoicePhase.connecting
         ? t('Pause', 'താൽക്കാലികമായി നിർത്തൂ')
         : label;
-    final size = quickQuestion == null
+    final size = quickQuestion == null && answer == null
         ? (MediaQuery.sizeOf(context).height * 0.26).clamp(102.0, 216.0)
         : 88.0;
     return Scaffold(
@@ -165,28 +165,18 @@ class FarmVoice extends StatelessWidget {
                                 onPressed: close,
                                 icon: const Icon(Icons.close_rounded, size: 30))
                           ])),
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.25)),
-                          ),
-                          child: Text(
-                            offline
-                                ? t('Offline', 'ഓഫ്‌ലൈൻ')
-                                : (ml ? 'മലയാളം · Voice' : 'English · Voice'),
-                            style: const TextStyle(
-                                color: Color(0xffd4f793),
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ),
+                      TextButton.icon(
+                          key: const Key('voice-mode-label'),
+                          onPressed: changeMode,
+                          style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xffd4f793),
+                              disabledForegroundColor: Colors.white70),
+                          icon: Icon(offline
+                              ? Icons.cloud_off
+                              : Icons.offline_bolt_outlined),
+                          label: Text(offline
+                              ? t('Offline · Go online', 'ഓഫ്‌ലൈൻ · ഓൺലൈനാകാം')
+                              : t('Use offline', 'ഓഫ്‌ലൈനിൽ ഉപയോഗിക്കാം'))),
                       Expanded(
                           child: LayoutBuilder(
                               builder: (context, box) => SingleChildScrollView(
