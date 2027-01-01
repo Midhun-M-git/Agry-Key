@@ -96,39 +96,48 @@ class ExtraIncomeCard extends StatelessWidget {
       ]);
     }
 
-    return Container(
+    return Padding(
         key: const Key('extra-income-card'),
-        margin: const EdgeInsets.symmetric(vertical: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Material(
             color: const Color(0xffedf6ea),
-            borderRadius: BorderRadius.circular(16)),
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Row(children: [
-            const Icon(Icons.add_business_outlined, color: Color(0xff165b31)),
-            const SizedBox(width: 8),
-            Expanded(
-                child: Text(
-                    t('Extra income • ${lead.name}',
-                        'അധിക വരുമാനം • ${lead.name}'),
-                    key: const Key('extra-lead'),
-                    style: Theme.of(context).textTheme.titleMedium)),
-            IconButton(
-                onPressed: () => listen('${lead.name}. ${lead.action}'),
-                tooltip: t('Listen', 'കേൾക്കാം'),
-                icon: const Icon(Icons.volume_up)),
-          ]),
-          Text(lead.action),
-          if (!lead.blocked) checkOffer(lead),
-          ExpansionTile(
-              key: const PageStorageKey<String>('extra-details'),
-              tilePadding: EdgeInsets.zero,
-              title: Text(t('Why and other options', 'കാരണവും മറ്റു വഴികളും')),
-              children: [
-                for (final idea in ideas)
-                  KeyedSubtree(key: ValueKey(idea.kind), child: details(idea)),
-              ])
-        ]));
+            borderRadius: BorderRadius.circular(16),
+            child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(children: [
+                        const Icon(Icons.add_business_outlined,
+                            color: Color(0xff165b31)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: Text(
+                                t('Extra income • ${lead.name}',
+                                    'അധിക വരുമാനം • ${lead.name}'),
+                                key: const Key('extra-lead'),
+                                style:
+                                    Theme.of(context).textTheme.titleMedium)),
+                        IconButton(
+                            onPressed: () =>
+                                listen('${lead.name}. ${lead.action}'),
+                            tooltip: t('Listen', 'കേൾക്കാം'),
+                            icon: const Icon(Icons.volume_up)),
+                      ]),
+                      Text(lead.action),
+                      if (!lead.blocked) checkOffer(lead),
+                      ExpansionTile(
+                          key: const PageStorageKey<String>('extra-details'),
+                          tilePadding: EdgeInsets.zero,
+                          title: Text(t('Why and other options',
+                              'കാരണവും മറ്റു വഴികളും')),
+                          children: [
+                            for (final idea in ideas)
+                              KeyedSubtree(
+                                  key: ValueKey(idea.kind),
+                                  child: details(idea)),
+                          ])
+                    ]))));
   }
 }
