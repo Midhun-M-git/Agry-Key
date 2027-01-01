@@ -1,4 +1,6 @@
 import 'indic_digits.dart';
+import 'extra_income.dart';
+import 'plot_budget.dart';
 import 'spoken_amount.dart';
 import 'farm_questions.dart';
 import '../services/farm_reference.dart';
@@ -29,6 +31,8 @@ class PlotDialogue {
       this.support,
       this.options,
       this.household,
+      this.extraIdeas,
+      this.openingExtra,
       this.offer,
       this.costs,
       this.survey,
@@ -66,6 +70,137 @@ class PlotDialogue {
   static final _kiloFirst = RegExp(
       r'^(?:ഒരു )?(?:കിലോയ്ക്ക്|കിലോക്ക്|kilokku|kiloykku|per kg|per kilo) (.+)$');
   final Map<FarmUnit, String> Function()? household;
+  final List<ExtraIdea> Function()? extraIdeas;
+  final ExtraKind? openingExtra;
+  late final _extra = PlotBudget(ml);
+  ExtraKind? _focus;
+  String? get extraPrompt => _extra.active ? _extra.prompt : null;
+
+  String? opening() {
+    if (openingExtra == null) return answer('my farm');
+    final idea =
+        extraIdeas?.call().where((i) => i.kind == openingExtra).firstOrNull;
+    if (idea == null || read().planted == null) {
+      return t('Check the selected plot again.', 'കൃഷിയിടം വീണ്ടും നോക്കൂ.');
+    }
+    _focus = idea.kind;
+    return _extra.start(extra: idea);
+  }
+
+  String? _extraReply(String q, String words, PlotVoiceData data) {
+    final choices = data.planted == null
+        ? const <ExtraIdea>[]
+        : extraIdeas?.call() ?? const <ExtraIdea>[];
+    if (_extra.active) {
+      if (!choices
+          .any((idea) => idea.kind == _extra.extraKind && !idea.blocked)) {
+        _extra.clear();
+        _focus = null;
+        return t('The field details changed. Start again.',
+            'വിവരം മാറി. വീണ്ടും തുടങ്ങൂ.');
+      }
+      return _extra.reply(words);
+    }
+    if (choices.isEmpty) return null;
+    final kind = switch (q) {
+      'banana leaf' ||
+      'banana leaves' ||
+      'sell banana leaves' ||
+      'can i sell banana leaves' ||
+      'leaf sales' ||
+      'വാഴയില' ||
+      'വാഴയില വിൽക്കാമോ' ||
+      'വാഴയില വിറ്റാൽ ലാഭം ഉണ്ടാകുമോ' ||
+      'can i sell banana leaf' ||
+      'വാഴ ഇല' ||
+      'vazhayila' =>
+        ExtraKind.leaves,
+      'banana stem' ||
+      'banana stems' ||
+      'banana fibre' ||
+      'വാഴപ്പിണ്ടി' ||
+      'വാഴത്തടി' ||
+      'വാഴനാര്' =>
+        ExtraKind.stems,
+      'straw' || 'paddy straw' || 'വൈക്കോൽ' || 'vaikkol' => ExtraKind.straw,
+      'fish' ||
+      'what about fish' ||
+      'fish farming' ||
+      'മീൻ' ||
+      'മീൻ കൃഷി' ||
+      'meen' ||
+      'meen krishi'
+          when choices.any((i) => i.kind == ExtraKind.riceFish) &&
+              household?.call().containsKey(FarmUnit.fish) != true =>
+        ExtraKind.riceFish,
+      'rice fish' ||
+      'rice and fish' ||
+      'fish in paddy' ||
+      'fish cultivation in paddy field' ||
+      'fish farming in paddy field' ||
+      'fish in paddy field' ||
+      'fish in my paddy field' ||
+      'നെല്ലും മീനും' ||
+      'പാടത്ത് മീൻ' ||
+      'പാടത്ത് മീൻ കൃഷി' ||
+      'നെൽപ്പാടത്തിൽ മീൻ വളർത്താമോ' ||
+      'നെൽപ്പാടത്തിൽ മീൻ' ||
+      'പാടത്ത് മീൻ വളർത്താമോ' ||
+      'padathil meen' =>
+        ExtraKind.riceFish,
+      _ => null
+    };
+    final requested = const {
+      'other income',
+      'extra income',
+      'more income',
+      'how can i earn more',
+      'വേറെ വരുമാനം',
+      'കൂടുതൽ വരുമാനം',
+      'വേറെ എന്ത് ചെയ്യാം',
+      'vere enthu cheyyam'
+    }.contains(q);
+    final check = const {
+      'check extra income',
+      'check this idea',
+      'കൂടുതൽ വരുമാനം നോക്കാം',
+      'കണക്ക് നോക്കാം',
+      'kanakku nokkam'
+    }.contains(q);
+    final next = const {'another idea', 'next idea', 'വേറെ വഴി', 'അടുത്ത വഴി'}
+        .contains(q);
+    final why = _focus != null &&
+        const {'why', 'എന്തുകൊണ്ട്', 'enthukondu'}.contains(q);
+    if (!requested && kind == null && !check && !next && !why) {
+      _focus = null;
+      return null;
+    }
+    final id =
+        kind ?? (requested ? choices.first.kind : _focus ?? choices.first.kind);
+    final index = choices.indexWhere((idea) => idea.kind == id);
+    if (index < 0) {
+      return t('That idea belongs to a different crop.',
+          'ആ വഴി മറ്റൊരു വിളയ്ക്കാണ്.');
+    }
+    final idea = choices[next ? (index + 1) % choices.length : index];
+    _focus = idea.kind;
+    if (why) {
+      return [
+        if (idea == choices.first) extraOrderReason(choices, ml),
+        idea.explanation(ml)
+      ].whereType<String>().join(' ');
+    }
+    if (check) return _extra.start(extra: idea);
+    return [
+      '${idea.name}. ${idea.action}',
+      if (!idea.blocked)
+        t('Say “check extra income” to try a price.',
+            'വില നോക്കാൻ “കണക്ക് നോക്കാം” എന്ന് പറയൂ.'),
+      if (choices.length > 1)
+        t('Or say “next idea”.', 'അല്ലെങ്കിൽ “വേറെ വഴി” എന്ന് പറയൂ.')
+    ].join(' ');
+  }
+
   final ({String? alternative, String? profit}) Function()? options;
   bool _startComparison = false;
   bool takeComparisonRequest() {
@@ -170,6 +305,8 @@ class PlotDialogue {
   String? _rest;
   String t(String en, String mal) => ml ? mal : en;
   void clear() {
+    _extra.clear();
+    _focus = null;
     _discussingRain = false;
     _lookup++;
     _surveyCrop = null;
@@ -278,6 +415,14 @@ class PlotDialogue {
     _startComparison = false;
     final q = FarmQuestions.intent(words) ??
         CropGuide.clean(words).replaceAll(RegExp(r'[,，\s]+'), ' ').trim();
+    final extra = _extraReply(q, words, read());
+    if (extra != null) {
+      _offerCrop = null;
+      _surveyCrop = null;
+      _pending = null;
+      _discussingRain = false;
+      return extra;
+    }
     final waiting = _offerCrop;
     final requestedId = _surveyCrop;
     _surveyCrop = null;
@@ -665,6 +810,8 @@ class PlotDialogue {
           return [
             if (data.rain != null) data.rain!,
             '$label. ${sellingStep(crop!, ml)}',
+            if (extraIdeas?.call().firstOrNull case final idea?)
+              '${idea.name}. ${idea.action}',
             if (steps != null && steps.isNotEmpty) steps.values.first,
             t("Would you like me to check the price outlook?",
                 "വില എങ്ങനെയാകുമെന്ന് നോക്കട്ടേ?")

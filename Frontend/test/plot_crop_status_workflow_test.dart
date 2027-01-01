@@ -517,7 +517,11 @@ void main() {
       expect(find.text('Growing Paddy'),findsOneWidget);
       expect(find.textContaining('grain moisture'), findsOneWidget);
       expect(find.byType(ManualIncomePlan),findsNothing);
-      await tester.tap(find.text('Plan the next crop'));
+      expect(find.text('Extra income • Paddy straw'), findsOneWidget);
+      final plan = find.text('Plan the next crop');
+      await tester.ensureVisible(plan);
+      await tester.pumpAndSettle();
+      await tester.tap(plan);
       await tester.pumpAndSettle();
       expect(find.text('Crops to consider this season'), findsNothing);
       final more = find.text('Why and other crops');

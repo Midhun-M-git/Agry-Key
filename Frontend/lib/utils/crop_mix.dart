@@ -46,42 +46,86 @@ num stress(Map row) {
   return net - 0.1 * (net + cost);
 }
 
-// Call only with financially verified rows for the same plot. Compare the
-// same downside scenario across all rows, even on older API responses.
+enum _Priority { downside, net, cost, crowding, tie }
+
+bool _hasDownside(Map row) {
+  final low = row['conservative_return_inr'];
+  return low is num &&
+      low.isFinite &&
+      low <= (row['expected_net_profit_inr'] as num);
+}
+
 List<String> rankedReturns(Map<String, Map> rows, Object? preference,
+        {Set<String>? common}) =>
+    rankHarvests(rows, preference, const {}, false, common: common).ids;
+
+// Call only with financially verified rows for the same plot. Explain the
+// exact comparison that decided the order, using one shared downside basis.
+({List<String> ids, String? why, bool modeled}) rankHarvests(
+    Map<String, Map> rows,
+    Object? preference,
+    Map<String, String> names,
+    bool ml,
     {Set<String>? common}) {
   num net(String id) => rows[id]!['expected_net_profit_inr'] as num;
   final ids = rows.keys.where((id) => net(id) > 0).toList();
-  final modeled = ids.every((id) {
-    final low = rows[id]!['conservative_return_inr'];
-    return low is num && low.isFinite && low <= net(id);
-  });
+  final modeled = ids.every((id) => _hasDownside(rows[id]!));
   num downside(String id) =>
       modeled ? rows[id]!['conservative_return_inr'] as num : stress(rows[id]!);
   final order = {for (var i = 0; i < ids.length; i++) ids[i]: i};
-  ids.sort((a, b) {
+  (int, _Priority) compare(String a, String b) {
     if (preference == 'CONSERVATIVE') {
       final safer = downside(b).compareTo(downside(a));
-      if (safer != 0) return safer;
+      if (safer != 0) return (safer, _Priority.downside);
     } else if (preference == 'BALANCED') {
       final safeA = downside(a) >= 0, safeB = downside(b) >= 0;
-      if (safeA != safeB) return safeA ? -1 : 1;
+      if (safeA != safeB) return (safeA ? -1 : 1, _Priority.downside);
     }
     final more = net(b).compareTo(net(a));
-    if (more != 0) return more;
+    if (more != 0) return (more, _Priority.net);
     // Never invent a price penalty from a participation count. For an
     // economic tie prefer the crop with lower investment, then less crowding.
     final cost = (rows[a]!['total_cultivation_cost_inr'] as num)
         .compareTo(rows[b]!['total_cultivation_cost_inr'] as num);
-    if (cost != 0) return cost;
+    if (cost != 0) return (cost, _Priority.cost);
     if (common != null) {
       final busyA = common.contains(canonicalCrop(a)),
           busyB = common.contains(canonicalCrop(b));
-      if (busyA != busyB) return busyA ? 1 : -1;
+      if (busyA != busyB) return (busyA ? 1 : -1, _Priority.crowding);
     }
-    return order[a]!.compareTo(order[b]!);
-  });
-  return ids;
+    return (order[a]!.compareTo(order[b]!), _Priority.tie);
+  }
+
+  ids.sort((a, b) => compare(a, b).$1);
+  if (ids.length < 2 || names.isEmpty) {
+    return (ids: ids, why: null, modeled: modeled);
+  }
+  final a = ids.first, b = ids[1];
+  final main = names[a] ?? a, other = names[b] ?? b;
+  String t(String en, String mal) => ml ? mal : en;
+  String amount(num v) => v < 0
+      ? t('₹${v.abs().ceil()} loss', '₹${v.abs().ceil()} നഷ്ടം')
+      : t('₹${v.floor()} left', '₹${v.floor()} മിച്ചം');
+  final scenario = modeled
+      ? t('In the downside estimate', 'കുറഞ്ഞ കണക്കിൽ')
+      : t('If prices fall 10%', 'വില 10 ശതമാനം കുറഞ്ഞാൽ');
+  final why = switch (compare(a, b).$2) {
+    _Priority.downside => t(
+        'I put $main first for lower risk. $scenario, $main has ${amount(downside(a))} and $other has ${amount(downside(b))}.',
+        'നഷ്ടസാധ്യത കുറയ്ക്കാൻ $main ആദ്യം. $scenario $main • ${amount(downside(a))}, $other • ${amount(downside(b))}.'),
+    _Priority.net => t(
+        'After costs per harvest, I estimate ${amount(net(a))} for $main versus ${amount(net(b))} for $other.',
+        'ഒരു വിളവെടുപ്പിൽ ചെലവ് കഴിഞ്ഞുള്ള കണക്ക്, $main • ${amount(net(a))}, $other • ${amount(net(b))}.'),
+    _Priority.cost => t(
+        'Expected net is tied. $main costs less to grow than $other.',
+        'മിച്ചം ഒരുപോലെ. $other എന്നതിനേക്കാൾ $main കൃഷി ചെയ്യാൻ ചെലവ് കുറവാണ്.'),
+    _Priority.crowding => t(
+        'Cost and expected net are tied. $other is already common on reporting farms in this district.',
+        'ചെലവും മിച്ചവും ഒരുപോലെ. ജില്ലയിൽ വിവരമറിയിച്ചവരിൽ $other കൂടുതലാണ്.'),
+    _Priority.tie => t('$main and $other are tied on these checks.',
+        'ഈ കണക്കിൽ $main, $other എന്നിവ തുല്യമാണ്.')
+  };
+  return (ids: ids, why: why, modeled: modeled);
 }
 
 // Gross revenue = forecast price * saleable quantity. Round the required
@@ -154,11 +198,11 @@ String? harvestSummary(Map row, bool ml) {
       : 'Estimated sales ₹${sales.round()}. Costs ₹${cost.round()}. $total$duration';
 }
 
-String? downsideSummary(Map row, bool ml) {
+String? downsideSummary(Map row, bool ml, {bool useModel = true}) {
   if (!isVerifiedFinancialScenario(row)) return null;
   final net = row['expected_net_profit_inr'] as num;
   final lower = row['conservative_return_inr'];
-  final modeled = lower is num && lower.isFinite && lower <= net;
+  final modeled = useModel && lower is num && lower.isFinite && lower <= net;
   final amount = modeled ? lower : stress(row);
   if (!amount.isFinite) return null;
   final result = amount < 0
@@ -183,6 +227,7 @@ String planText(List<String> ids, Map<String, String> names,
       .where((id) => !busy || !common!.contains(canonicalCrop(id)))
       .firstOrNull;
   final days = rows.isEmpty ? seasonalProfiles[alternate]?.days : null;
+  final modeled = rows.isNotEmpty && ids.every((id) => _hasDownside(rows[id]!));
   String scenario(String id) {
     final row = rows[id]!;
     final net = (row['expected_net_profit_inr'] as num).round();
@@ -193,7 +238,7 @@ String planText(List<String> ids, Map<String, String> names,
     return [
       t('${names[id]} costs about $cost rupees. Estimated net $net rupees.',
           '${names[id]} ചെലവ് ഏകദേശം $cost രൂപ. മിച്ചം $net രൂപ.'),
-      if (low is num && low.isFinite && low <= net)
+      if (modeled && low is num)
         t('Conservative estimate ${low.round()} rupees.',
             'കുറഞ്ഞ കണക്കിൽ ${low.round()} രൂപ.')
       else

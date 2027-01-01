@@ -343,9 +343,14 @@ class CropOptionsState extends State<CropOptions> {
         : ml
             ? 'പഴയ പാലക്കാട് കെവികെ പരീക്ഷണം • ഈ വിസ്തീർണത്തിന് ₹$trialNet മിച്ചം. ഇന്നത്തെ കണക്കല്ല.'
             : 'Old Palakkad KVK trial • ₹$trialNet surplus at this area. No current estimate.';
+    final labels = {
+      for (var i = 0; i < _items.length; i++) _cropIds[i]: _items[i].name
+    };
+    final ranking = rankHarvests(
+        rows, status['comparison_risk_preference'], labels, ml,
+        common: common);
     final eligible = count > 0
-        ? rankedReturns(rows, status['comparison_risk_preference'],
-            common: common)
+        ? ranking.ids
         : [
             for (final fit in ordered)
               if (fit == ordered.first ||
@@ -364,15 +369,9 @@ class CropOptionsState extends State<CropOptions> {
                 : ml
                     ? 'കണക്കാക്കിയ വിളകളിൽ ചെലവ് കഴിഞ്ഞ് മിച്ചമില്ല. നടുന്നതിന് മുമ്പ് വിലയും ചെലവും ഉറപ്പാക്കുക.'
                     : 'None of the estimated crops shows a positive net. Confirm buyer prices and costs before planting.')
-            : planText(
-                eligible,
-                {
-                  for (var i = 0; i < _items.length; i++)
-                    _cropIds[i]: _items[i].name
-                },
-                rows,
-                common,
-                ml);
+            : [ranking.why, planText(eligible, labels, rows, common, ml)]
+                .whereType<String>()
+                .join(' ');
     final acres = blocked ? null : palakkadArea(status);
     _financialAdvice = count > 0 ? comparison : '';
     Widget marketLink(String name) => OutlinedButton.icon(
@@ -658,7 +657,9 @@ class CropOptionsState extends State<CropOptions> {
                                 : 'About ${ordered.first.days} days • profit uncertain'));
     final leadRow = net == null ? null : rows[eligible.first];
     final floor = leadRow == null ? null : breakEvenPrice(leadRow);
-    final downside = leadRow == null ? null : downsideSummary(leadRow, ml);
+    final downside = leadRow == null
+        ? null
+        : downsideSummary(leadRow, ml, useModel: ranking.modeled);
     final busy =
         picked && common?.contains(canonicalCrop(eligible.first)) == true;
     final other = picked
@@ -771,9 +772,15 @@ class CropOptionsState extends State<CropOptions> {
     }
     suggestedReason = !picked
         ? null
-        : (count == 0
-            ? ordered.first.reason(ml, status['lab_ph'] != null)
-            : _items.first.brief?.why ?? _items.first.check);
+        : count == 0
+            ? [
+                ordered.first.reason(ml, status['lab_ph'] != null),
+                if (reference != null) reference.comparison(ml),
+                if (reference != null) reference.basis(ml)
+              ].join(' ')
+            : [ranking.why, _items.first.brief?.why ?? _items.first.check]
+                .whereType<String>()
+                .join(' ');
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(title,
           key: const Key('compact-choice'),

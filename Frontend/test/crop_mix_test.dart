@@ -48,6 +48,37 @@ void main() {
         ]),
         {'paddy': .75, 'banana': .25});
   });
+  test(
+      'spoken reasons follow the risk rule, shared stress test and tie breakers',
+      () {
+    final rows = {
+      'paddy': <String, num>{
+        'expected_net_profit_inr': 800,
+        'conservative_return_inr': -50,
+        'total_cultivation_cost_inr': 9000
+      },
+      'banana': <String, num>{
+        'expected_net_profit_inr': 600,
+        'conservative_return_inr': 50,
+        'total_cultivation_cost_inr': 1000
+      }
+    };
+    const names = {'paddy': 'Rice', 'banana': 'Banana'};
+    String why(String pref, {bool ml = false}) =>
+        rankHarvests(rows, pref, names, ml, common: {'paddy'}).why!;
+    expect(
+        why('BALANCED'), contains('Banana has ₹50 left and Rice has ₹50 loss'));
+    expect(why('AGGRESSIVE'), contains('₹800 left for Rice'));
+    rows['banana']!.remove('conservative_return_inr');
+    expect(why('CONSERVATIVE'), contains('Rice has ₹180 loss'));
+    expect(why('BALANCED', ml: true), contains('10 ശതമാനം'));
+    rows['paddy']!['expected_net_profit_inr'] = 600;
+    expect(why('AGGRESSIVE'), contains('costs less'));
+    rows['paddy']!['total_cultivation_cost_inr'] = 1000;
+    expect(why('AGGRESSIVE'), contains('already common'));
+    rows.remove('banana');
+    expect(rankHarvests(rows, 'AGGRESSIVE', names, false).why, isNull);
+  });
   test('price sensitivity includes sunk costs', () {
     expect(
         stress({

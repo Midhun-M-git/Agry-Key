@@ -116,6 +116,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
   bool get _enteringAmount =>
       _comparing ||
       _budget.active ||
+      widget.plotDialogue?.extraPrompt != null ||
       widget.plotDialogue?.awaitingOffer == true;
   CropGuide? _field;
   bool isListening = false;
@@ -174,15 +175,20 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
           _sendQuestion(_budget.ml ? 'വിപണി വിവരം' : 'market report');
           return;
         }
-        final intro = widget.startReview && _speak
-            ? widget.plotDialogue?.answer('my farm')
+        final intro = widget.startReview &&
+                (_speak || widget.plotDialogue?.openingExtra != null)
+            ? widget.plotDialogue?.opening()
             : null;
         if (intro == null) {
           startListening();
         } else {
           setState(() => _messages
               .add({'isUser': false, 'text': intro, 'localOnly': true}));
-          _readAndListen(intro, 0);
+          if (_speak) {
+            _readAndListen(intro, 0);
+          } else {
+            startListening();
+          }
         }
       });
     }
@@ -624,9 +630,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
     final q = CropGuide.clean(question);
     questionController.clear();
     final marketLocation = widget.voiceLocation ?? AppState.advisoryLocation;
-    final marketTurn = !_comparing &&
-            !_budget.active &&
-            widget.plotDialogue?.awaitingOffer != true
+    final marketTurn = !_enteringAmount
         ? _markets.prepare(
             question, marketLocation.state, marketLocation.district, _budget.ml)
         : null;
@@ -785,7 +789,7 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       if (PlotBudget.requested(question)) {
         _offers.clear();
       }
-      final comparison = marketTurn != null
+      final comparison = marketTurn != null || localTurn != null
           ? null
           : _budget.reply(question) ??
               _offers.reply(startComparison ? 'compare offers' : question);
@@ -1086,12 +1090,13 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
         builder: (dialog) => StatefulBuilder(
             builder: (context, change) => AlertDialog(
                   scrollable: true,
-                  title: Text(widget.plotDialogue?.awaitingOffer == true
-                      ? L10n.get('Buyer’s price per kilo (₹)',
-                          'കിലോയ്ക്ക് കിട്ടുന്ന വില (₹)')
-                      : _comparing
-                          ? _offers.prompt
-                          : _budget.prompt),
+                  title: Text(widget.plotDialogue?.extraPrompt ??
+                      (widget.plotDialogue?.awaitingOffer == true
+                          ? L10n.get('Buyer’s price per kilo (₹)',
+                              'കിലോയ്ക്ക് കിട്ടുന്ന വില (₹)')
+                          : _comparing
+                              ? _offers.prompt
+                              : _budget.prompt)),
                   content: Column(mainAxisSize: MainAxisSize.min, children: [
                     if (_offers.choosingUnit)
                       Wrap(spacing: 6, children: [

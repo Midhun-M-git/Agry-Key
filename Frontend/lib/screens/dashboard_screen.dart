@@ -1,6 +1,8 @@
 import '../utils/field_evidence.dart';
 import '../utils/crop_mix.dart';
 import '../utils/farm_income.dart';
+import '../utils/extra_income.dart';
+import '../widgets/extra_income_card.dart';
 import '../utils/farm_tool.dart';
 import '../widgets/farm_voice.dart';
 import '../utils/crop_planning.dart';
@@ -100,6 +102,38 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             : 'No verified price forecast yet.');
   }
 
+  List<ExtraIdea> _incomeIdeas(int id, String crop, bool ml) => extraIdeas(
+      crop: crop,
+      ml: ml,
+      irrigation: _water(id),
+      now: DateTime.now(),
+      hasCattle: _plotProfile?.livestock.any((a) =>
+              a.headCount > 0 &&
+              const {'cow', 'cattle', 'buffalo', 'പശു', 'എരുമ'}
+                  .contains(a.animalType.trim().toLowerCase())) ??
+          false,
+      records: (kind) => _store?.read(extraHistoryKey(id, kind)));
+
+  Future<void> _recordExtra(int id, String crop, ExtraIdea idea,
+      ExtraResult? outcome, bool ml) async {
+    final store = _store;
+    if (store == null || _homePlotId != id || _planted != crop) return;
+    final key = extraHistoryKey(id, idea.kind);
+    final history = ExtraHistory.read(store.read(key), DateTime.now());
+    bool saved = false;
+    try {
+      saved = await store.save(key, history.update(outcome));
+    } catch (_) {
+      // A failed write should not be acknowledged as a confirmed outcome.
+    }
+    if (!mounted || _homePlotId != id || _planted != crop) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(saved
+            ? (ml ? 'ഈ ഫോണിൽ പുതുക്കി.' : 'Updated on this phone.')
+            : (ml ? 'സൂക്ഷിക്കാനായില്ല.' : 'Could not save this result.'))));
+  }
+
   String _growingSummary(String crop, bool ml) {
     final now = DateTime.now();
     final rain =
@@ -108,6 +142,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       cropLabel(crop, ml),
       rain,
       sellingStep(crop, ml),
+      if (_homePlotId != null)
+        _incomeIdeas(_homePlotId!, crop, ml).firstOrNull?.action,
       incomeSteps(_plotProfile, crop, ml).values.firstOrNull,
       _priceForPlot(crop, now, ml)
     ].whereType<String>().join(' ');
@@ -364,6 +400,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           label: Text(ml ? 'കൃഷിയിടം തിരഞ്ഞെടുക്കൂ' : 'Choose a plot'));
     }
     final sale = crop == null ? '' : sellingStep(crop, ml);
+    final opportunities =
+        crop == null ? const <ExtraIdea>[] : _incomeIdeas(id, crop, ml);
     final extras = crop == null
         ? <String>[]
         : incomeSteps(_plotProfile, crop, ml).values.toList();
@@ -388,6 +426,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         style: Theme.of(context).textTheme.titleLarge),
                     if (rain != null) Text(rain),
                     Text(sale, style: Theme.of(context).textTheme.titleMedium),
+                    if (opportunities.isNotEmpty)
+                      ExtraIncomeCard(
+                          key: PageStorageKey('extras-$id-$crop'),
+                          ideas: opportunities,
+                          ml: ml,
+                          listen: _read,
+                          check: (kind) =>
+                              _toggleVoice(discuss: true, extra: kind),
+                          record: _store == null
+                              ? null
+                              : (idea, value) =>
+                                  _recordExtra(id, crop, idea, value, ml)),
                     if (extras.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       Text(extras.first, key: const Key('household-step')),
@@ -1267,7 +1317,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   Future<void> _toggleVoice(
-      {bool discuss = false, bool offline = false}) async {
+      {bool discuss = false, bool offline = false, ExtraKind? extra}) async {
     if (_reading != null) await _read('');
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     final market = _market;
@@ -1319,6 +1369,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 plotId == _homePlotId &&
                 _planted == null &&
                 _optionsKey.currentState?.canCheckOffer == true,
+            openingExtra: extra,
+            extraIdeas: () =>
+                mounted && _homePlotId == plotId && _planted != null
+                    ? _incomeIdeas(plotId, _planted!, ml)
+                    : const [],
             household: () =>
                 mounted && _homePlotId == plotId && _planted != null
                     ? incomeSteps(_plotProfile, _planted!, ml)
@@ -1985,7 +2040,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       bottomNavigationBar: SafeArea(
         top: false,
         child: SizedBox(
-          height: 74,
+          // Keep the whole mic inside the navigation hit area and clear of plot actions.
+          height: 96,
           child: Stack(
             clipBehavior: Clip.none,
             alignment: Alignment.topCenter,
@@ -2059,7 +2115,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
               ),
               Positioned(
-                top: -22,
+                top: 0,
                 child: ValueListenableBuilder<VoiceInteractionState>(
                     valueListenable: VoiceNavigationService.stateNotifier,
                     builder: (_, voice, child) {
