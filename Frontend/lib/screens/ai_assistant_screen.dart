@@ -993,7 +993,11 @@ class _AIAssistantScreenState extends ConsumerState<AIAssistantScreen>
       }
     }
     setState(() => _talking = true);
-    await TTSService.speak(spoken, language: AppState.language);
+    await TTSService.speak(spoken,
+        language: widget.plotDialogue != null &&
+                Localizations.localeOf(context).languageCode == 'ml'
+            ? 'ml'
+            : AppState.language);
     if (TTSService.unavailableLocale.value != null && mounted) {
       setState(() => _notice = L10n.get(
           'Your phone does not have a voice installed for this language. You can still read the reply or install a voice in phone settings.',

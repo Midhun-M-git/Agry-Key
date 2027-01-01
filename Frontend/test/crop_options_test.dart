@@ -333,14 +333,20 @@ void main() {
     final state = key.currentState!;
     expect(find.textContaining('ഈ മാസത്തെ സാധ്യത'), findsOneWidget);
     expect(state.suggestedCrop, isNotNull);
-    expect(state.canCheckOffer, isFalse);
-    expect(state.summaryForHome, contains('ലാഭം കണക്കാക്കിയിട്ടില്ല'));
+    expect(state.summaryForHome, contains('2023–24'));
+    expect(state.summaryForHome, contains('₹'));
+    expect(state.summaryForHome, isNot(contains('ലാഭം കണക്കാക്കിയിട്ടില്ല')));
     await tester.tap(find.text('കേൾക്കാം'));
     expect(spoken, contains(state.suggestedCrop!));
     await tester.tap(find.textContaining('വിപണി വില നോക്കാം'));
     expect(market, state.suggestedCrop);
     await showPlot({'plot_soil': 'CLAY_LOAM'}, ml: false, temp: 37.5);
     expect(state.suggestedCrop, 'Banana');
+    expect(state.canCheckOffer, isTrue);
+    expect(state.summaryForHome, contains('2023–24 district comparison'));
+    expect(state.checkOffer(10), contains('loss'));
+    expect(state.checkOffer(70), contains('left'));
+    expect(state.conversationGuide()!.summary, contains('₹'));
     await showPlot({'irrigation': false}, ml: false);
     expect(state.suggestedCrop, isNot(anyOf('Paddy', 'Banana')));
     for (final change in [

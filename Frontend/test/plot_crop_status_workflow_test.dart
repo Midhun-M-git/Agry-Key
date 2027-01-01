@@ -2,6 +2,11 @@ import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:agrikey/models/weather.dart';
+import 'package:agrikey/services/market_service.dart';
+import 'package:agrikey/screens/ai_assistant_screen.dart';
+import 'package:agrikey/widgets/farm_voice.dart';
+import 'package:agrikey/services/tts_service.dart';
+import 'package:agrikey/widgets/crop_options.dart';
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -297,12 +302,58 @@ void main() {
     }
     expect(find.textContaining('Seasonal option'), findsOneWidget);
     expect(find.textContaining('Check soil and water first'), findsNothing);
+    // A district refresh finishes after the saved plot is already on screen.
+    // The leading card, voice intro and counteroffer must agree.
+    final day = MarketPrice.indiaTime(now).toIso8601String().split('T').first;
+    await DistrictPriceCache.write('Kerala', 'Palakkad', [
+      for (final row in [('A', 6400), ('B', 7600)])
+        {'crop': 'Banana', 'mandi': row.$1, 'price': row.$2, 'unit': 'quintal',
+         'state': 'Kerala', 'district': 'Palakkad', 'official_source': 'AGMARKNET',
+         'observation_date': day, 'validation_status': 'VALID'},
+    ]);
+    await tester.pumpAndSettle();
+    final card = tester.state<CropOptionsState>(find.byType(CropOptions));
+    final summary = card.summaryForHome;
+    expect(summary, contains('Banana'));
+    expect(summary, contains('₹70.00/kg'));
+    expect(summary, contains('₹51.55/kg'));
+    expect(card.canCheckOffer, isTrue);
+    expect(card.surveyFor('banana')!.scenario!.markets, 2);
     final change = find.byKey(const Key('edit-irrigation'));
     await tester.ensureVisible(change);
     await tester.pumpAndSettle();
     await tester.tap(change);
     await tester.pumpAndSettle();
     expect(find.text('Can you irrigate during dry spells?'), findsOneWidget);
+    const channel = MethodChannel('flutter_tts');
+    final spoken = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final muted = TTSService.isMuted;
+    TTSService.isMuted = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isLanguageAvailable') return true;
+      if (call.method == 'speak') spoken.add(call.arguments.toString());
+      return 1;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      TTSService.isMuted = muted;
+    });
+    final talk = find.text('Listen and talk').first;
+    await tester.ensureVisible(talk);
+    await tester.pumpAndSettle();
+    await tester.tap(talk);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final voice = tester.widget<FarmVoice>(find.byType(FarmVoice));
+    expect(voice.caption, contains(summary));
+    expect(spoken.any((line) => line.contains('70.00')), isTrue, reason: spoken.toString());
+    final dialogue = tester.widget<AIAssistantScreen>(find.byType(AIAssistantScreen)).plotDialogue!;
+    expect(dialogue.answer('എന്റെ ലാഭം എത്രയാണ്'), contains('₹70.00/kg'));
+    expect(dialogue.answer('40'), contains('loss'));
+    expect(dialogue.answer('ചെലവ് എത്ര'), contains('₹462453'));
+    voice.close();
+    await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox());
   });
 

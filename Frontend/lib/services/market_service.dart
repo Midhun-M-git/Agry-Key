@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
@@ -179,6 +180,8 @@ class MarketServiceException implements Exception {
 
 /// Display-only fallback. Never return saved rows to the financial service.
 class DistrictPriceCache {
+  static final _changes = StreamController<(String, String)>.broadcast();
+  static Stream<(String, String)> get changes => _changes.stream;
   static String _key(String state, String district) =>
       'market_reference_v1:${ApiConfig.baseUrl}:${jsonEncode([
             state,
@@ -190,7 +193,9 @@ class DistrictPriceCache {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (rows.isEmpty) {
-        if (!partial) await prefs.remove(_key(state, district));
+        if (!partial && await prefs.remove(_key(state, district))) {
+          _changes.add((state, district));
+        }
         return;
       }
       final old = <Map>[];
@@ -258,8 +263,10 @@ class DistrictPriceCache {
         ..sort((a, b) =>
             (b['observation_date'] as String).compareTo(a['observation_date']));
       if (ordered.isNotEmpty) {
-        await prefs.setString(
-            _key(state, district), jsonEncode(ordered.take(1500).toList()));
+        if (await prefs.setString(
+            _key(state, district), jsonEncode(ordered.take(1500).toList()))) {
+          _changes.add((state, district));
+        }
       }
     } catch (_) {/* A storage failure must not hide the online response. */}
   }

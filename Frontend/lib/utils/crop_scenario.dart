@@ -1,4 +1,5 @@
 import '../services/planting_cycle.dart';
+import '../services/market_service.dart' show MarketPrice;
 
 // Kerala DES 2023–24 tables 2.1.1–3.9, 2.4.7 and 2.5.7 (Cost A per ha).
 // Fertilizer incl. manure is the state reference, not an additional cost.
@@ -244,6 +245,59 @@ Map<String, Quote> localQuotes(List rows, String district, DateTime now) {
     );
   }
   return result;
+}
+
+// Reuse the mandi median for saved phone observations. A quote describes
+// one district and day, never the expected price at harvest.
+Map<String, Quote> savedPlotQuotes(
+        List<MarketPrice> prices, String district, DateTime now) =>
+    localQuotes([
+      for (final p in prices)
+        if (p.validated &&
+            _profiles.values.any((profile) => profile.crop == p.crop))
+          {
+            'crop': p.crop,
+            'state': p.state,
+            'district': p.district,
+            'modal_price': p.price,
+            'mandi': p.mandi?.trim().toLowerCase(),
+            'unit': p.unit,
+            'official_source': p.source,
+            'observation_date': p.observationDate,
+            'validation_status': 'VALID',
+          }
+    ], district, now);
+
+void mergePlotQuotes(
+    Map<String, dynamic> planning, String district, Map<String, Quote> saved) {
+  if (saved.isEmpty || planning['plot_state'] != 'Kerala') return;
+  final remote = planning['recent_plot_quotes'];
+  final combined = <String, dynamic>{
+    if (remote is Map) ...Map<String, dynamic>.from(remote)
+  };
+  for (final entry in saved.entries) {
+    final old = combined[entry.key];
+    final fresh = entry.value;
+    if (old is Map &&
+        old['district'] == district &&
+        old['day'] is String &&
+        old['source'] == 'Agmarknet' &&
+        old['markets'] is int &&
+        old['inr_per_kg'] is num &&
+        old['inr_per_kg'] > 0 &&
+        (old['day'].compareTo(fresh.day) > 0 ||
+            (old['day'] == fresh.day && old['markets'] > fresh.markets))) {
+      continue;
+    }
+    combined[entry.key] = {
+      'district': district,
+      'source': 'Agmarknet',
+      'day': fresh.day,
+      'markets': fresh.markets,
+      'inr_per_kg': fresh.price
+    };
+  }
+  planning['recent_plot_quotes'] = combined;
 }
 
 class CropScenario {

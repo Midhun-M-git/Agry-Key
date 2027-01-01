@@ -30,11 +30,13 @@ class PlotDialogue {
       this.options,
       this.household,
       this.offer,
+      this.costs,
       this.survey,
       this.canCheckOffer});
   final SurveyMargin? Function(String cropId)? survey;
   String? _surveyCrop;
   final String? Function(double price)? offer;
+  final String? Function()? costs;
   final bool Function()? canCheckOffer;
   String? _offerCrop;
   bool get awaitingOffer => _offerCrop != null;
@@ -42,7 +44,7 @@ class PlotDialogue {
     _surveyCrop = surveyId;
     _offerCrop = crop;
     return t('What does the buyer offer per kilo of $crop?',
-        '$crop ഒരു കിലോയ്ക്ക് എത്ര രൂപ കിട്ടും?');
+        '$crop കിലോയ്ക്ക് എത്ര കിട്ടും?');
   }
 
   // Speech services sometimes transcribe small rupee amounts as words.
@@ -296,6 +298,33 @@ class PlotDialogue {
     }
     final data = read();
     final crop = data.planted ?? data.suggested;
+    if (data.planted == null &&
+        const {
+          'cost',
+          'costs',
+          'what is the cost',
+          'how much will it cost',
+          'ചെലവ്',
+          'ചിലവ്',
+          'ചെലവ് എത്ര',
+          'എത്ര ചെലവാകും',
+          'എത്ര ചെലവ് വരും',
+          'ചെലവ് എത്രയാണ്',
+          'chelavu',
+          'chelavu ethra',
+          'ethra chilavakum'
+        }.contains(q)) {
+      if (requestedId != null) {
+        final selected = survey?.call(requestedId);
+        if (selected == null) {
+          return t('Check the selected crop again.', 'വിള വീണ്ടും നോക്കൂ.');
+        }
+        _surveyCrop = requestedId;
+        return '${cropLabel(requestedId, ml)}. ${selected.costSummary(ml)}';
+      }
+      final amount = costs?.call();
+      if (amount != null) return amount;
+    }
     if (data.planted == null && survey != null) {
       final match = RegExp(
               r'^(?:(?:what about|how about|profit from|profit for) )?(paddy|banana|tapioca|നെല്ല്|നെല്ലിന്|വാഴ|വാഴയ്ക്ക്|കപ്പ|നെല്ലിന്റെ|വാഴയുടെ|കപ്പയുടെ|nellu|vazha|kappa)(?: profit| ലാഭം| ലാഭം എത്ര| labham)?$')
@@ -317,8 +346,7 @@ class PlotDialogue {
           final target = basis.buyerTarget(ml);
           return [
             '$name.',
-            if (basis.scenario != null || target == null)
-              '${basis.headline(ml)}.',
+            basis.comparison(ml),
             if (target != null) target,
             if (target != null) askOffer(name, surveyId: id),
           ].join(' ');
@@ -466,6 +494,13 @@ class PlotDialogue {
       'എത്ര ലാഭം കിട്ടും',
       'ലാഭം ഉണ്ടാകുമോ',
       'ലാഭം എത്ര',
+      'എനിക്ക് എത്ര ലാഭം കിട്ടും',
+      'എന്റെ ലാഭം എത്രയാണ്',
+      'ലാഭം എത്രയാണ്',
+      'എത്ര ലാഭം കിട്ടും എനിക്ക്',
+      'enik ethra labham kittum',
+      'enikku ethra labham kittum',
+      'labham ethraya',
       'labham',
       'labham ethra',
       'ethra labham kittum',
@@ -483,9 +518,10 @@ class PlotDialogue {
       if (crop != null && canCheckOffer?.call() == true) {
         return [if (advice != null) advice, askOffer(crop)].join(' ');
       }
-      return advice ??
-          t('I can’t verify profit for this plot yet.',
-              'ഈ സ്ഥലത്തെ ലാഭം ഇപ്പോൾ ഉറപ്പിക്കാനായില്ല.');
+      if (advice != null) return advice;
+      if (data.summary.trim().isNotEmpty) return data.summary;
+      return t('Select your plot so I can compare crop costs and prices.',
+          'വിളകളുടെ ചെലവും വിലയും നോക്കാൻ കൃഷിയിടം തിരഞ്ഞെടുക്കൂ.');
     } else if (const {
           'today’s price',
           "today's price",

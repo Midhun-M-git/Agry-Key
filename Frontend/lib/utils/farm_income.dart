@@ -31,7 +31,6 @@ class SurveyMargin {
         district is! String ||
         status['plot_id'] == null ||
         data is! Map ||
-        status['calendar_only'] == true ||
         status['cache_expired'] == true ||
         status['geo_resolution_status'] == 'AMBIGUOUS' ||
         status['recommendation_status'] == 'BUDGET_CONSTRAINED') {
@@ -44,6 +43,22 @@ class SurveyMargin {
     final details = data['seasonal_details'];
     final info = details is Map ? details[fit.id] : null;
     if (info is! Map) return null;
+    // Local comparisons require a current, plot-screened calendar match.
+    // They never enter the server's verified projections.
+    if (status['calendar_only'] == true) {
+      final today = DateTime.now()
+          .toUtc()
+          .add(const Duration(hours: 5, minutes: 30))
+          .toIso8601String()
+          .split('T')
+          .first;
+      final candidates = data['seasonal_candidates'];
+      if (candidates is! List ||
+          !candidates.contains(fit.id) ||
+          SeasonalFit.calendarMatch(status, fit.id, info, today) == null) {
+        return null;
+      }
+    }
     final key = fit.id == 'paddy' ? info['window'] : fit.id;
     if (fit.id == 'paddy' &&
         !const {'VIRIPPU', 'MUNDAKAN', 'PUNCHA'}.contains(key)) {
@@ -109,17 +124,42 @@ class SurveyMargin {
         saleKg: kg, harvests: n);
   }
 
+  String costSummary(bool ml) => ml
+      ? '2023–24 ജില്ലാ കണക്കിൽ ഈ വിസ്തീർണത്തിന് പണച്ചെലവ് ₹$paidCost. കുടുംബാധ്വാനവും ഭൂമിയുടെയും മൂലധനത്തിന്റെയും ചെലവും ചേർത്താൽ ആകെ ₹$cost.'
+      : 'For this area, 2023–24 district costs were ₹$paidCost paid out and ₹$cost in total including family labour, land and capital.';
+
+  String comparison(bool ml) {
+    final quote = scenario;
+    final outcome = net < 0
+        ? (ml ? '₹${-net} നഷ്ടം' : '₹${-net} loss')
+        : net == 0
+            ? (ml ? 'ചെലവ് മാത്രം കിട്ടും' : 'break even')
+            : (ml ? '₹$net മിച്ചം' : '₹$net surplus');
+    if (quote == null) {
+      return ml
+          ? '2023–24 ജില്ലാ കണക്കിൽ ഈ വിസ്തീർണത്തിന് മുഴുവൻ ചെലവും കഴിഞ്ഞ് $outcome.'
+          : '2023–24 district comparison for this area after full costs • $outcome.';
+    }
+    final rate = quote.price.toStringAsFixed(2);
+    return ml
+        ? '${quote.day} ലെ ₹$rate/കിലോ കിട്ടിയാൽ പഴയ വിളവും ചെലവും വച്ച് $outcome വരാം.'
+        : 'At ₹$rate/kg (${quote.day}), past yield and full costs give about $outcome.';
+  }
+
   String? buyerTarget(bool ml) {
     final kg = saleKg;
     if (kg == null || kg <= 0 || !kg.isFinite) return null;
     final floor = ((cost / kg * 100).ceil() / 100).toStringAsFixed(2);
+    if (ml && harvests == 0) {
+      return 'ചെലവിന് ₹$floor/കിലോ വേണം. വണ്ടിക്കൂലി വേറെ.';
+    }
     final source = harvests > 0
         ? (ml
             ? 'ഈ സ്ഥലത്തെ $harvests വിളവെടുപ്പുകൾ'
             : '$harvests harvests here')
-        : (ml ? 'പഴയ ജില്ലാ വിളവ്' : 'past district yields');
+        : 'past district yields';
     return ml
-        ? '$source പ്രകാരം പഴയ മുഴുവൻ ചെലവിന് കിലോയ്ക്ക് ₹$floor വേണം. വണ്ടിക്കൂലി വേറെ.'
+        ? '$source പ്രകാരം ചെലവ് തിരികെ കിട്ടാൻ കിലോയ്ക്ക് ₹$floor വേണം. വണ്ടിക്കൂലി വേറെ.'
         : 'Based on $source, ₹$floor/kg covers past full costs before delivery.';
   }
 

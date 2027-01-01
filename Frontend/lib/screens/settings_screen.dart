@@ -150,8 +150,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       title: Text(l10n.settingsHelpTitle),
                       content: SingleChildScrollView(
                           child: Text(ml
-                              ? 'വിലകൾ കാണാൻ ജില്ല തിരഞ്ഞെടുക്കുക. വില രേഖപ്പെടുത്തിയ തീയതി പരിശോധിക്കുക.\n\nസീസൺ പട്ടികയിലെ വിളകൾക്ക് ലാഭം സ്ഥിരീകരിച്ചിട്ടില്ല. നടുന്നതിനു മുമ്പ് കൃഷി ഓഫീസറോട് ചോദിക്കുക.\n\nശബ്ദം ലഭ്യമല്ലെങ്കിൽ ടൈപ്പ് ചെയ്യാം.'
-                              : 'To check market prices, choose a district and check the observation date.\n\nSeasonal crops have no verified return. Confirm soil and water needs with a local agricultural officer before planting.\n\nIf voice input is unavailable, type in the same field.')),
+                              ? 'വിലകൾ കാണാൻ ജില്ല തിരഞ്ഞെടുക്കുക. വില രേഖപ്പെടുത്തിയ തീയതി പരിശോധിക്കുക.\n\nസ്ഥലം തിരഞ്ഞെടുത്ത് “ലാഭം എത്ര?” എന്ന് ചോദിക്കൂ. പഴയ വിളവും ചെലവും ഉപയോഗിച്ചുള്ള കണക്കിൽ വാങ്ങുന്നയാളുടെ വില പറഞ്ഞും നോക്കാം. വിളവെടുക്കുമ്പോൾ വില മാറാം.\n\nശബ്ദം ലഭ്യമല്ലെങ്കിൽ ടൈപ്പ് ചെയ്യാം.'
+                              : 'To check market prices, choose a district and check the observation date.\n\nSelect your plot and ask “How much profit?” When past yields and costs are available, you can try a buyer’s price per kilo. Prices can change before harvest.\n\nIf voice input is unavailable, type in the same field.')),
                       actions: [
                         TextButton(
                             onPressed: () => Navigator.pop(dialog),

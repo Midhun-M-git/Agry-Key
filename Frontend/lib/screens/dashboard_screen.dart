@@ -4,6 +4,8 @@ import '../utils/farm_income.dart';
 import '../utils/farm_tool.dart';
 import '../widgets/farm_voice.dart';
 import '../utils/crop_planning.dart';
+import '../utils/crop_scenario.dart'
+    show Quote, savedPlotQuotes, mergePlotQuotes;
 import '../widgets/crop_options.dart';
 import '../widgets/decision_evidence.dart';
 import '../utils/decision_evidence_utils.dart';
@@ -592,6 +594,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    _priceUpdates = DistrictPriceCache.changes.listen((place) {
+      if (mounted && place == (_place.state, _place.district)) {
+        unawaited(_readPlotQuotes(place.$1, place.$2));
+      }
+    });
     VoiceNavigationService.errorNotifier.addListener(_showVoiceError);
     VoiceNavigationService.plantingRequest.addListener(_voicePlanting);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -600,6 +607,32 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         UpdateService.checkForUpdate(context);
       }
     });
+  }
+
+  late final StreamSubscription<(String, String)> _priceUpdates;
+  int _priceRevision = 0;
+  String? _quoteDistrict;
+  Map<String, Quote> _plotQuotes = const {};
+
+  Future<void> _readPlotQuotes(String state, String district) async {
+    final revision = ++_priceRevision;
+    if (state != 'Kerala' || district.isEmpty) return;
+    final saved = await DistrictPriceCache.read(state, district, '');
+    if (!mounted ||
+        revision != _priceRevision ||
+        (_place.state, _place.district) != (state, district)) {
+      return;
+    }
+    final quotes = savedPlotQuotes(saved, district, DateTime.now());
+    setState(() {
+      _quoteDistrict = district;
+      _plotQuotes = quotes;
+    });
+  }
+
+  void _preparePrices(String state, String district) {
+    unawaited(_readPlotQuotes(state, district));
+    unawaited(const MarketService().warmDistrict(state, district));
   }
 
   bool _syncing = false;
@@ -661,6 +694,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   void dispose() {
     _weatherRefresh?.cancel();
     _retryFarm?.cancel();
+    _priceUpdates.cancel();
     _network?.cancel();
     VoiceNavigationService.errorNotifier.removeListener(_showVoiceError);
     VoiceNavigationService.plantingRequest.removeListener(_voicePlanting);
@@ -691,8 +725,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           _secondaryLocation = location;
           AppState.activeFarm = location;
           if (plot.farmerConfirmed) {
-            unawaited(const MarketService()
-                .warmDistrict(location.state, location.district));
+            _preparePrices(location.state, location.district);
           }
           setState(() {
             _homePlotId = plot.farmerConfirmed ? plot.id : null;
@@ -872,7 +905,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final pid = _homePlotId;
       // Prices must be available even if the separate crop forecast fails.
       if (pid != null && _store != null) {
-        unawaited(const MarketService().warmDistrict(state, district));
+        _preparePrices(state, district);
       }
       final water = _water(pid);
       if (pid != null) {
@@ -1193,6 +1226,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
   }
 
+  String _spokenPlotSummary() {
+    final crop = _planted;
+    if (crop != null) return _growingSummary(crop, context.l10n.isMalayalam);
+    final options = _optionsKey.currentState;
+    if (options?.suggestedCrop != null) return options!.summaryForHome;
+    return SoilVoice.missing(_homeDataStatus)
+        ? _soilMessage
+        : options?.summaryForHome ?? '';
+  }
+
   void _speakDashboardGreeting(WeatherData weather) {
     if (!mounted) return;
     final l10n = context.l10n;
@@ -1201,10 +1244,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     if (!weather.isRecent(DateTime.now())) {
       _read([
         l10n.weatherUnavailable,
-        if (SoilVoice.missing(_homeDataStatus))
-          _soilMessage
-        else
-          _optionsKey.currentState?.firstChoice ?? '',
+        _spokenPlotSummary(),
       ].join(' '));
       return;
     }
@@ -1219,10 +1259,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       l10n.dashboardVoiceGreeting(loc, temp),
       weatherCondition(weather.condition, l10n.isMalayalam),
       if (weatherAlert != null) weatherAlert.spokenText,
-      if (SoilVoice.missing(_homeDataStatus))
-        _soilMessage
-      else
-        _optionsKey.currentState?.firstChoice ?? '',
+      _spokenPlotSummary(),
       if (next != null)
         '${weather.dayLabel(next, l10n.isMalayalam, now)}. ${next.rainSummary(l10n.isMalayalam)}',
       if (_activeHomeCrop != null) _activeHomeCrop!.cropNameLocal
@@ -1267,6 +1304,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 mounted && plotId == _homePlotId && _planted == null
                     ? _optionsKey.currentState?.checkOffer(price)
                     : null,
+            costs: () => mounted && plotId == _homePlotId && _planted == null
+                ? _optionsKey.currentState?.costAdvice
+                : null,
             survey: (id) => mounted && plotId == _homePlotId && _planted == null
                 ? _optionsKey.currentState?.surveyFor(id)
                 : null,
@@ -1979,9 +2019,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       if (weather != null) {
                         _speakDashboardGreeting(weather);
                       } else {
-                        _read(SoilVoice.missing(_homeDataStatus)
-                            ? _soilMessage
-                            : l10n.weatherUnavailable);
+                        final summary = _spokenPlotSummary();
+                        _read(summary.isEmpty
+                            ? l10n.weatherUnavailable
+                            : summary);
                       }
                     }
                     if (index == 4) {
@@ -2064,6 +2105,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             temperature: recent ? _weatherData?.temperature : null);
     if (plot != null) {
       addDistrictReference(planning, plot.location.district, _homePlotId);
+      if (_homePlotId != null && _quoteDistrict == plot.location.district) {
+        mergePlotQuotes(planning, plot.location.district, _plotQuotes);
+      }
     }
     if (plot != null &&
         recent &&
@@ -2259,7 +2303,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 if (_savedAt != null) 'checked_on': _savedAt,
                 'plot_id': _homePlotId,
                 'plot_district': plot?.location.district,
-                if (recent && !_weatherCached)
+                if (recent &&
+                    (!_weatherCached || planning['snapshot_utc'] != null))
                   'recent_temperature': _weatherData?.temperature
               },
               current: _planted,

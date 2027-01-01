@@ -1,3 +1,5 @@
+import 'package:agrikey/services/market_service.dart';
+import 'package:agrikey/services/tts_service.dart';
 import 'package:agrikey/utils/farm_intent.dart';
 import 'package:agrikey/utils/crop_brief.dart';
 import 'package:agrikey/utils/crop_scenario.dart';
@@ -205,6 +207,37 @@ void main() {
       }
     }
   });
+  test('saved quotes keep dates, commodity, district and source separate', () {
+    final saved = savedPlotQuotes([
+      for (final data in [
+        row('A', 4000),
+        row('B', 5000),
+        row('a ', 4400),
+        row('A', 9000, date: '2026-11-01'),
+        {...row('C', 9900), 'crop': 'Banana (Green)'},
+        {...row('D', 9900), 'validation_status': 'PENDING'},
+        {...row('E', 9900), 'official_source': 'Demo AGMARKNET'},
+        {...row('F', 9900), 'district': 'Thrissur'},
+        {...row('G', 9900), 'unit': 'bunch'},
+      ])
+        MarketPrice.fromJson(Map<String, dynamic>.from(data))
+    ], 'Palakkad', now);
+    expect(saved.keys, ['Banana']);
+    expect(saved['Banana'], (price: 46.0, day: '2026-12-16', markets: 2));
+    final planning = <String, dynamic>{'plot_state': 'Kerala'};
+    mergePlotQuotes(planning, 'Palakkad', saved);
+    expect(planning['recent_plot_quotes']['Banana']['inr_per_kg'], 46);
+    mergePlotQuotes(planning, 'Palakkad',
+        {'Banana': (price: 25.0, day: '2026-12-15', markets: 3)});
+    expect(planning['recent_plot_quotes']['Banana']['inr_per_kg'], 46);
+  });
+
+  test('Malayalam speech retains paise and says the sale unit', () {
+    expect(TTSService.malayalamAmounts('₹51.05/കിലോ. ₹1,20,000.00 മിച്ചം.'),
+        'കിലോയ്ക്ക് 51 രൂപ 5 പൈസ. 120000 രൂപ മിച്ചം.');
+    expect(TTSService.malayalamAmounts('₹0.5/kg'), 'കിലോയ്ക്ക് 0 രൂപ 50 പൈസ');
+  });
+
   test('latest district median gives each market equal weight', () {
     expect(quotes['Banana']?.price, 46);
     expect(quotes['Banana']?.markets, 2);

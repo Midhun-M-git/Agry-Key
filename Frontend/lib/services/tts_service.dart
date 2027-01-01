@@ -13,6 +13,20 @@ class TTSService {
   static final ValueNotifier<String?> unavailableLocale =
       ValueNotifier<String?>(null);
 
+  // A number such as ₹51.05/kg must keep its five paise in speech.
+  static String malayalamAmounts(String text) => text.replaceAllMapped(
+          RegExp(
+              r'₹([0-9]+(?:,[0-9]{2,3})*)(?:\.([0-9]{1,2}))?(?![0-9]|\.[0-9])(?:/(കിലോ|kg))?'),
+          (match) {
+        final rupees = match[1]!.replaceAll(',', '');
+        final paise = int.parse((match[2] ?? '').padRight(2, '0'));
+        return [
+          if (match[3] != null) 'കിലോയ്ക്ക്',
+          '$rupees രൂപ',
+          if (paise > 0) '$paise പൈസ'
+        ].join(' ');
+      });
+
   static Future<void> _init() async {
     if (_isInitialized) return;
     try {
@@ -51,6 +65,9 @@ class TTSService {
     final locale = language == null && _activeLocale != null
         ? _activeLocale!
         : getLocaleForLanguage(language);
+    if (locale.toLowerCase().startsWith('ml') && text.contains('₹')) {
+      text = malayalamAmounts(text);
+    }
     await _init();
     if (id != _utterance || isMuted) return;
 
