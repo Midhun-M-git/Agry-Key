@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 import enum
 from typing import Optional, List
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Float
+from sqlalchemy import CheckConstraint, Boolean, DateTime, Enum, ForeignKey, Integer, String, Float
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -21,7 +21,11 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    phone_number: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
+    __table_args__ = (
+        CheckConstraint("phone_number IS NOT NULL OR google_subject IS NOT NULL", name="ck_users_identity"),
+    )
+    phone_number: Mapped[Optional[str]] = mapped_column(String(20), unique=True, index=True, nullable=True)
+    google_subject: Mapped[Optional[str]] = mapped_column(String(255), unique=True, index=True, nullable=True)
     hashed_password: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     full_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     role: Mapped[UserRole] = mapped_column(Enum(UserRole), default=UserRole.FARMER, nullable=False)

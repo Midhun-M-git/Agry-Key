@@ -181,6 +181,7 @@ class Settings(BaseSettings):
     MARKET_STALE_HOURS: int = Field(default=48)
     PRIORITY_DISTRICTS: str = Field(default="Palakkad,Thrissur,Ernakulam,Coimbatore")
     OTP_PROVIDER: str = Field(default="twilio")
+    GOOGLE_WEB_CLIENT_ID: str = ""
     DEVELOPER_AUTH_ENABLED: bool = Field(default=False)
     TEST_LOGIN_NUMBERS: str = Field(default="")
     TEST_LOGIN_CODE: str = Field(default="")

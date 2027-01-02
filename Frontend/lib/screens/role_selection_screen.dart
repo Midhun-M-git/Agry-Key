@@ -178,7 +178,7 @@ class _RoleSelectionScreenState extends ConsumerState<RoleSelectionScreen> {
                     Navigator.push(
                       context,
                       MaterialPageRoute(
-                        builder: (_) => const LoginScreen(),
+                        builder: (_) => const PhoneLoginScreen(),
                       ),
                     );
                   },

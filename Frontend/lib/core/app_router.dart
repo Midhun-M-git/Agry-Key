@@ -66,6 +66,7 @@ import '../screens/track_order_screen.dart';
 import '../screens/weather_screen.dart';
 import '../screens/plot_auto_analysis_screen.dart';
 import '../services/token_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class AppRouter {
   static const _publicRoutes = {
@@ -86,6 +87,13 @@ class AppRouter {
         final session = await TokenService.loadSession();
         final location = state.uri.path;
         final isPublic = _publicRoutes.contains(location);
+        if (!session.isAuthenticated &&
+            location == '/language' &&
+            (await SharedPreferences.getInstance())
+                    .getBool('has_explicit_language_selection') ==
+                true) {
+          return '/login';
+        }
         if (!session.isAuthenticated && !isPublic) {
           return '/login?from=${Uri.encodeComponent(state.uri.toString())}';
         }

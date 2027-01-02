@@ -7,7 +7,7 @@ import '../core/locale_provider.dart';
 import '../l10n/app_localizations.dart';
 import '../services/location_service.dart';
 import '../i18n/translations.dart';
-import 'role_selection_screen.dart';
+import 'login_screen.dart';
 
 class LanguageSelectionScreen extends ConsumerStatefulWidget {
   /// Set true only for manual developer/tester inspection of AI machine translations.
@@ -259,7 +259,7 @@ class _LanguageSelectionScreenState
                           Navigator.push(
                               context,
                               MaterialPageRoute(
-                                  builder: (_) => const RoleSelectionScreen()));
+                                  builder: (_) => const LoginScreen()));
                         },
                         icon: const Icon(Icons.check_circle_rounded),
                         label: Text(

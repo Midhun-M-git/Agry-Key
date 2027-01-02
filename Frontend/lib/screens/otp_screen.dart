@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -170,6 +171,9 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
 
       // 1. Save tokens securely for persistent login
       if (accessToken.isNotEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(TokenService.googleUserKey);
+        await prefs.remove(TokenService.googleAccountKey);
         await TokenService.saveTokens(
           accessToken: accessToken,
           refreshToken: refreshToken,

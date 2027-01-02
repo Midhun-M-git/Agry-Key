@@ -13,15 +13,25 @@ import '../services/api_service.dart';
 import '../services/tts_service.dart';
 import '../services/mic_turn.dart';
 import 'market_screen.dart';
+import 'easy_farm.dart';
 
-class LoginScreen extends ConsumerStatefulWidget {
+class LoginScreen extends StatelessWidget {
   const LoginScreen({super.key});
-
   @override
-  ConsumerState<LoginScreen> createState() => _LoginScreenState();
+  Widget build(BuildContext context) => EasyFarm(openPhone: () {
+        Navigator.push(context,
+            MaterialPageRoute(builder: (_) => const PhoneLoginScreen()));
+      });
 }
 
-class _LoginScreenState extends ConsumerState<LoginScreen> {
+class PhoneLoginScreen extends ConsumerStatefulWidget {
+  const PhoneLoginScreen({super.key});
+
+  @override
+  ConsumerState<PhoneLoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends ConsumerState<PhoneLoginScreen> {
   final TextEditingController phoneController = TextEditingController();
   late final stt.SpeechToText _speech;
   bool _isLoading = false;

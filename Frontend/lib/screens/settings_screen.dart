@@ -8,6 +8,7 @@ import '../core/locale_provider.dart';
 import '../l10n/app_localizations.dart';
 import '../services/update_service.dart';
 import 'language_selection_screen.dart';
+import '../widgets/google_farm_button.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -103,6 +104,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               },
             ),
           ),
+          const GoogleFarmButton(link: true),
           const Divider(),
           ListTile(
             leading: const Icon(Icons.palette_outlined),

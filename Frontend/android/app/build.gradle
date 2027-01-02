@@ -60,6 +60,7 @@ android {
         }
         debug {
             if (System.getenv("AGRY_EDGE_SMOKE") == "1") applicationIdSuffix ".edgesmoke"
+            else if (System.getenv("AGRY_UI_QA") == "1") applicationIdSuffix ".uiqa"
         }
         release {
             signingConfig signingConfigs.release

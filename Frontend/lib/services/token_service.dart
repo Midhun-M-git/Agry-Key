@@ -49,6 +49,38 @@ class StoredSession {
 }
 
 class TokenService {
+  static const googleAccountKey = 'google_returning_account';
+  static const googleUserKey = 'google_farm_owner';
+  static Future<void> prepareGoogleSession(
+      int id, String phone, String name, String googleId) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getInt(googleUserKey) != id) {
+      // Drop previous unscoped identity fields. FarmStore keys are owner scoped.
+      for (final key in [
+        _farmPayloadKey,
+        _locationConfirmedKey,
+        _userOccupationKey,
+        _farmNameKey,
+        _mainCropKey,
+        _userCropKey,
+        _latitudeKey,
+        _longitudeKey,
+        _userLocationKey,
+        _stateKey,
+        _districtKey
+      ]) {
+        await prefs.remove(key);
+      }
+      AppState.activeFarm = const LocationState();
+      AppState.farmerProfileId = null;
+      AppState.farmPayload = {};
+    }
+    await saveRole('FARMER');
+    await saveUserDetails(phoneNumber: phone, userName: name);
+    await prefs.setInt(googleUserKey, id);
+    await prefs.setString(googleAccountKey, googleId);
+  }
+
   static const _accessTokenKey = 'access_token';
   static const _refreshTokenKey = 'refresh_token';
   static const _languageKey = 'selected_language';

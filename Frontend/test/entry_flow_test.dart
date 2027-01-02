@@ -1,4 +1,8 @@
 import 'package:agrikey/core/app_state.dart';
+import 'package:agrikey/screens/easy_farm.dart';
+import 'package:agrikey/models/weather.dart';
+import 'package:agrikey/services/token_service.dart';
+import 'package:agrikey/widgets/crop_options.dart';
 import 'package:agrikey/screens/language_selection_screen.dart';
 import 'package:agrikey/services/market_service.dart';
 import 'package:agrikey/utils/localization.dart';
@@ -156,6 +160,120 @@ void main() {
     await show(tester, const LoginScreen());
     expect(tester.takeException(), isNull);
   });
+  testWidgets('prices and income actions need no account or phone input',
+      (tester) async {
+    await show(tester, const LoginScreen(), scale: 1);
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byKey(const ValueKey('guest-prices')), findsOneWidget);
+    final grow = find.byKey(const ValueKey('guest-grow'));
+    await tester.ensureVisible(grow);
+    await tester.tap(grow);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('plant-banana')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('try-leaves')), findsOneWidget);
+    expect(await TokenService.getAccessToken(), isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'guest plan uses chosen district and water without saving a fake account',
+      (tester) async {
+    await show(
+        tester,
+        QuickPlot(
+            fetchWeather: ({lat, lng}) async => WeatherData(
+                district: 'Palakkad',
+                state: 'Kerala',
+                temperature: 29,
+                condition: 'Clear',
+                humidity: 60,
+                windSpeedKmH: 5,
+                updatedAt: DateTime.now())),
+        scale: 1);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('district-Palakkad')));
+    await tester.pumpAndSettle();
+    final water = find.byKey(const ValueKey('water-true'));
+    await tester.ensureVisible(water);
+    await tester.tap(water);
+    await tester.pumpAndSettle();
+    final options = tester.widget<CropOptions>(find.byType(CropOptions));
+    expect(options.status['plot_district'], 'Palakkad');
+    expect(options.status['irrigation'], isTrue);
+    expect(options.status['telemetry']['area_acres'], 1);
+    expect(options.status['calendar_only'], isTrue);
+    final state = tester.state<CropOptionsState>(find.byType(CropOptions));
+    expect(state.summaryForHome, isNotEmpty);
+    expect(state.suggestedCrop, isNotNull);
+    expect(await TokenService.getAccessToken(), isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'missing weather gives historical comparison without an invented crop forecast',
+      (tester) async {
+    await show(tester, QuickPlot(fetchWeather: ({lat, lng}) async => null),
+        scale: 1);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('district-Palakkad')));
+    await tester.pumpAndSettle();
+    final water = find.byKey(const ValueKey('water-true'));
+    await tester.ensureVisible(water);
+    await tester.tap(water);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('guest-history')), findsOneWidget);
+    expect(find.byType(CropOptions), findsNothing);
+    expect(find.textContaining('2023–24 district'), findsOneWidget);
+  });
+
+  test(
+      'changing Google account clears unscoped saved farm and logout disables automatic return',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'farm_payload': '{"id":42}',
+      TokenService.googleUserKey: 1,
+      'district': 'Palakkad',
+      'user_preferred_locale': 'ml'
+    });
+    await TokenService.prepareGoogleSession(2, '', '', 'second-account');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('farm_payload'), isNull);
+    expect(prefs.getString('district'), isNull);
+    expect(prefs.getString('user_preferred_locale'), 'ml');
+    expect(prefs.getInt(TokenService.googleUserKey), 2);
+    expect(prefs.getString(TokenService.googleAccountKey), 'second-account');
+    await TokenService.logout();
+    expect(prefs.getString(TokenService.googleAccountKey), isNull);
+    expect(prefs.getInt(TokenService.googleUserKey), isNull);
+  });
+
+  testWidgets('district audio preview and exact area support Malayalam digits',
+      (tester) async {
+    await show(tester, QuickPlot(fetchWeather: ({lat, lng}) async => null),
+        scale: 1);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('next-district')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('use-district')));
+    await tester.pumpAndSettle();
+    expect(find.text('Thrissur'), findsOneWidget);
+    final other = find.byKey(const Key('custom-area'));
+    await tester.ensureVisible(other);
+    await tester.tap(other);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '0');
+    await tester.tap(find.byKey(const Key('apply-area')));
+    await tester.pumpAndSettle();
+    expect(find.text('Check the area'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '൨.൧൩');
+    await tester.tap(find.byKey(const Key('apply-area')));
+    await tester.pumpAndSettle();
+    expect(find.text('2.13 acres'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   test('market voice keeps unknown queries intact', () {
     expect(marketCropQuery('വാഴ'), 'Banana');
     expect(marketCropQuery('നിലക്കടല'), 'Groundnut');
