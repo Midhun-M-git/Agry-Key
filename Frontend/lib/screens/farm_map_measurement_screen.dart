@@ -191,6 +191,10 @@ class FarmMapMeasurementScreen extends ConsumerStatefulWidget {
   final LatLng? initialCenter;
   final FarmMappingMode initialMode;
   final bool saveDirectlyToBackend;
+  // Guest boundaries are measured and confirmed on this phone. Only the
+  // confirmed geometry can replace a previously confirmed guest plot.
+  final bool guest;
+  static const guestKey = 'confirmed_guest_boundary_v1';
   final GpsWalkFilterConfig gpsFilterConfig;
   final FarmGpsGateway gpsGateway;
   final FarmPlaceSearchFn placeSearchFn;
@@ -206,6 +210,7 @@ class FarmMapMeasurementScreen extends ConsumerStatefulWidget {
     this.initialCenter,
     this.initialMode = FarmMappingMode.manualMap,
     this.saveDirectlyToBackend = false,
+    this.guest = false,
     this.gpsFilterConfig = const GpsWalkFilterConfig(),
     this.gpsGateway = const GeolocatorFarmGpsGateway(),
     this.placeSearchFn = defaultPlaceSearch,
@@ -269,7 +274,7 @@ class _FarmMapMeasurementScreenState
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _mode = widget.initialMode;
-    _draftKey = FarmMapDraftService.buildDraftKey(
+    _draftKey = widget.guest ? FarmMapMeasurementScreen.guestKey : FarmMapDraftService.buildDraftKey(
       plotId: widget.plotId,
       plotName: widget.plotName,
     );
@@ -284,16 +289,16 @@ class _FarmMapMeasurementScreenState
     } else if (_vertices.isNotEmpty) {
       _currentCenter =
           FarmGeometry.polygonCentroid(_vertices) ?? _vertices.first;
-    } else if (AppState.activeFarm.latitude != 0 && AppState.activeFarm.longitude != 0) {
+    } else if (!widget.guest && AppState.activeFarm.latitude != 0 && AppState.activeFarm.longitude != 0) {
       _currentCenter = LatLng(AppState.activeFarm.latitude, AppState.activeFarm.longitude);
-    } else if (AppState.latitude != 0.0 && AppState.longitude != 0.0) {
+    } else if (!widget.guest && AppState.latitude != 0.0 && AppState.longitude != 0.0) {
       _currentCenter = LatLng(AppState.latitude, AppState.longitude);
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadDraftIfAvailable();
+      if (!widget.guest) _loadDraftIfAvailable();
       if (widget.initialCenter == null && _vertices.isEmpty &&
-          AppState.activeFarm.latitude == 0) {
+          (widget.guest || AppState.activeFarm.latitude == 0)) {
         _centerOnCurrentLocation(quiet: true);
       }
     });
@@ -367,7 +372,8 @@ class _FarmMapMeasurementScreenState
 
   bool _edited = false;
 
-  Future<void> _persistDraft({bool pendingSync = false}) async {
+  Future<void> _persistDraft({bool pendingSync = false, bool confirmed = false}) async {
+    if (widget.guest && !confirmed) return;
     _edited = true;
     if (mounted && (_recoverableDraft != null || (!pendingSync && _pendingSyncRetry))) {
       setState(() {
@@ -1048,6 +1054,28 @@ class _FarmMapMeasurementScreenState
       _farmerConfirmed = true;
       _errorMessage = null;
     });
+    if (widget.guest) {
+      _cancelGpsStream();
+      final check = FarmGeometry.validateAndMeasure(_vertices);
+      if (!check.isValid) {
+        setState(() => _errorMessage = check.errorMessage);
+        return;
+      }
+      setState(() { _isSaving = true; _isPolygonClosed = true; });
+      try {
+        await _persistDraft(confirmed: true);
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _isSaving = false;
+            _errorMessage = L10n.get('Check phone storage.', 'ഫോണിലെ സ്ഥലം പരിശോധിക്കൂ.');
+          });
+        }
+        return;
+      }
+      if (mounted) await _confirmAndSave(localOnly: true);
+      return;
+    }
     if (widget.saveDirectlyToBackend) {
       // The save endpoint validates the boundary and returns its measurements.
       _cancelGpsStream();
@@ -1675,7 +1703,9 @@ class _FarmMapMeasurementScreenState
                                   'Retry sync', 'വീണ്ടും ശ്രമിക്കുക')
                               : _vertices.length < 3
                                   ? L10n.get('Mark 3 corners', '3 മൂലകൾ വേണം')
-                                  : L10n.get('Save plot', 'സേവ് ചെയ്യുക')),
+                                  : widget.guest
+                                      ? L10n.get('Use plot', 'തിരഞ്ഞെടുക്കൂ')
+                                      : L10n.get('Save plot', 'സേവ് ചെയ്യുക')),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: Colors.green.shade800,
                             disabledBackgroundColor: Colors.grey.shade300,

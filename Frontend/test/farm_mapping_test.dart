@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:agrikey/core/map_tile_config.dart';
 import 'package:agrikey/l10n/app_localizations.dart';
 import 'package:agrikey/models/farm.dart';
+import 'package:agrikey/screens/easy_farm.dart';
 import 'package:agrikey/screens/farm_map_measurement_screen.dart';
 import 'package:agrikey/services/api_service.dart';
 import 'package:agrikey/services/decision_service.dart';
@@ -365,6 +366,42 @@ void main() {
   });
 
   group('FarmMapMeasurementScreen Widget Behavior', () {
+    testWidgets('a returning guest confirms the local boundary and gets its area without uploading it', (tester) async {
+      SharedPreferences.setMockInitialValues({'guest_kerala_district':'Kollam'});
+      const vertices = [
+        LatLng(10.7867, 76.6547),
+        LatLng(10.7867, 76.6556),
+        LatLng(10.7876, 76.6556),
+        LatLng(10.7876, 76.6547),
+      ];
+      const key = FarmMapMeasurementScreen.guestKey;
+      await FarmMapDraftService.saveDraft(FarmBoundaryDraft(
+        draftKey:key, plotName:'Guest',measurementMethod:'MANUAL_MAP',
+        vertices:vertices,isPolygonClosed:true,pendingSync:false,updatedAt:DateTime.now()));
+      final service = _StubDecisionService();
+      ApiService.clientOverride=MockClient((req) async {
+        if(req.url.path.endsWith('/geo/reverse')){
+          return http.Response('{"state":"Kerala","district":"Palakkad"}',200);
+        }
+        return http.Response('{}',503);
+      });
+      await tester.pumpWidget(_wrapScreen(
+        QuickPlot(mapFirst:true,fetchWeather:({lat,lng}) async=>null),decisionService:service));
+      await tester.pumpAndSettle();
+      expect(find.byType(FlutterMap), findsOneWidget);
+      final use=find.byKey(const Key('finish_calculate_btn'));
+      await tester.ensureVisible(use);
+      await tester.tap(use);
+      await tester.pumpAndSettle();
+      expect(service.validateCalls,0);
+      expect(find.byKey(const Key('mapped-area')),findsOneWidget);
+      expect(find.textContaining(FarmGeometry.validateAndMeasure(vertices).areaAcres.toStringAsFixed(2)),findsOneWidget);
+      expect(find.text('Palakkad'),findsOneWidget);
+      expect(find.byKey(const Key('custom-area')),findsNothing);
+      expect((await FarmMapDraftService.loadDraft(key))!.pendingSync,isFalse);
+      expect(await TokenService.getAccessToken(),isNull);
+    });
+
     testWidgets('Zoom past native tiles and mark the crosshair without changing zoom', (tester) async {
       await tester.pumpWidget(_wrapScreen(
         FarmMapMeasurementScreen(gpsGateway:_FakeGpsGateway(permissionState:FarmLocationPermissionState.denied)),

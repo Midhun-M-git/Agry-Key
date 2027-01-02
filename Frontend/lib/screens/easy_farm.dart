@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:geocoding/geocoding.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/app_state.dart';
@@ -11,6 +12,10 @@ import '../widgets/crop_picture.dart';
 import '../utils/district_output_cost.dart';
 import '../core/locale_provider.dart';
 import '../services/farm_location.dart';
+import '../services/api_service.dart';
+import '../services/farm_map_draft_service.dart';
+import '../utils/farm_geometry.dart';
+import 'farm_map_measurement_screen.dart';
 import '../services/market_service.dart';
 import '../services/tts_service.dart';
 import '../services/update_service.dart';
@@ -60,6 +65,14 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
 
   void _help() {
     final ml = ref.read(localeProvider).languageCode == 'ml';
+    if (widget.openPhone != null) {
+      TTSService.speak(
+          ml
+              ? 'സ്ഥലം അളക്കാൻ ആദ്യ ബട്ടൺ. വിള തിരഞ്ഞെടുക്കാൻ രണ്ടാമത്തേത്. നട്ട വിളയിൽ നിന്ന് കൂടുതൽ വരുമാനത്തിന് മൂന്നാമത്തേത്. വില അറിയാൻ നാലാമത്തേത്.'
+              : 'Tap the first button to mark your plot, the second to compare crops, the third for extra income, or the fourth for prices.',
+          language: ml ? 'ml' : 'en');
+      return;
+    }
     TTSService.speak(
         ml
             ? 'എന്ത് നടണമെന്ന് അറിയാൻ ആദ്യ ബട്ടൺ. നട്ട വിളയിൽ നിന്ന് കൂടുതൽ വരുമാനത്തിന് രണ്ടാമത്തേത്. വില അറിയാൻ മൂന്നാമത്തേത്.'
@@ -198,6 +211,16 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                                             size: 30))
                                   ])),
                               const SizedBox(height: 16),
+                              if (widget.openPhone != null)
+                                action(
+                                    'guest-map',
+                                    Icons.map_outlined,
+                                    const Color(0xffd0eee9),
+                                    t('Mark my plot',
+                                        'കൃഷിയിടം അടയാളപ്പെടുത്താം'),
+                                    t('Tap corners · saved on this phone',
+                                        'മൂലകൾ തൊടൂ · ഫോണിൽ സൂക്ഷിക്കും'),
+                                    const QuickPlot(mapFirst: true)),
                               action(
                                   'guest-plan',
                                   Icons.grass_rounded,
@@ -246,12 +269,14 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
 
 class QuickPlot extends StatefulWidget {
   final bool growing;
+  final bool mapFirst;
   final String? plotDistrict;
   final double? plotAcres;
   final Future<WeatherData?> Function({double? lat, double? lng}) fetchWeather;
   const QuickPlot(
       {super.key,
       this.growing = false,
+      this.mapFirst = false,
       this.plotDistrict,
       this.plotAcres,
       this.fetchWeather = WeatherService.fetchWeather});
@@ -289,7 +314,9 @@ class _QuickPlotState extends State<QuickPlot> {
         _ => _districtName(d, ml)
       };
   Future<void> _weather(String d, int request) async {
-    final coord = towns[d];
+    final plot = boundary;
+    final coord =
+        plot == null ? towns[d] : (plot.centroidLat, plot.centroidLon);
     WeatherData? data;
     try {
       if (coord != null) {
@@ -320,8 +347,108 @@ class _QuickPlotState extends State<QuickPlot> {
     if (measured != null && measured.isFinite && measured >= 0.01) {
       acres = double.parse(measured.toStringAsFixed(2));
     }
-    _restore();
+    if (widget.mapFirst) {
+      locating = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _map(first: true));
+    } else {
+      _restore();
+    }
   }
+
+  bool locating = false, outside = false;
+  FarmMapMeasurementResult? boundary;
+  int mapRevision = 0;
+  Future<void> _map({bool first = false}) async {
+    final ticket = ++mapRevision;
+    final saved =
+        await FarmMapDraftService.loadDraft(FarmMapMeasurementScreen.guestKey);
+    if (!mounted || ticket != mapRevision) return;
+    final vertices =
+        saved != null && FarmGeometry.validateAndMeasure(saved.vertices).isValid
+            ? saved.vertices
+            : null;
+    say(t('Find your field. Tap each corner, then the green tick.',
+        'കൃഷിയിടം കണ്ടെത്തൂ. ഓരോ മൂലയിലും തൊട്ട ശേഷം പച്ച അടയാളം അമർത്തൂ.'));
+    final result = await Navigator.push<FarmMapMeasurementResult>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => FarmMapMeasurementScreen(
+                guest: true,
+                initialVertices: vertices,
+                locationLabel: t('On this phone', 'ഈ ഫോണിൽ'))));
+    if (!mounted) return;
+    TTSService.stop();
+    if (result == null) {
+      if (first) Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      revision++;
+      locating = true;
+      district = null;
+      outside = false;
+      water = null;
+      weather = null;
+      quotes = {};
+      boundary = result;
+      acres = result.areaAcres;
+    });
+    String? found;
+    bool out = false;
+    void resolve(String? region, String? districtName) {
+      final state = region?.trim().toLowerCase() ?? '';
+      if (state.isEmpty) return;
+      out = !const {'kerala', 'keralam', 'കേരളം'}.contains(state);
+      if (out) return;
+      final name = districtName
+          ?.trim()
+          .toLowerCase()
+          .replaceFirst(RegExp(r' (district|ജില്ല)$'), '');
+      found = keralaDistricts
+          .where((d) =>
+              d.toLowerCase() == name || MarketDirectory.kerala[d] == name)
+          .firstOrNull;
+    }
+
+    try {
+      final places =
+          await placemarkFromCoordinates(result.centroidLat, result.centroidLon)
+              .timeout(const Duration(seconds: 3));
+      for (final place in places) {
+        resolve(place.administrativeArea, place.subAdministrativeArea);
+        if (found != null || out) break;
+      }
+    } catch (_) {/* Android may have no geocoder or network. */}
+    if (!mounted || ticket != mapRevision) return;
+    if (found == null && !out) {
+      try {
+        final address = await ApiService.reverseGeocode(
+                latitude: result.centroidLat, longitude: result.centroidLon)
+            .timeout(const Duration(seconds: 4));
+        if (address['is_fallback'] != true) {
+          resolve(
+              address['state']?.toString(), address['district']?.toString());
+        }
+      } catch (_) {/* Ask for the district, never substitute a saved town. */}
+    }
+    if (!mounted || ticket != mapRevision) return;
+    setState(() {
+      locating = false;
+      outside = out;
+    });
+    if (found != null) _choose(found!);
+    final prompt = out
+        ? t('Crop comparison covers Kerala.', 'വിള താരതമ്യം കേരളത്തിൽ മാത്രം.')
+        : found == null
+            ? t('Which district?', 'ഏത് ജില്ല?')
+            : t('Can you irrigate if it stays dry?',
+                'മഴയില്ലെങ്കിൽ നനയ്ക്കാനാകുമോ?');
+    say('$measured. $prompt');
+  }
+
+  String get measured => acres < 1
+      ? '${(acres * 100).toStringAsFixed(2)} ${t("cents", "സെന്റ്")}'
+      : '${acres.toStringAsFixed(2)} ${t("acres", "ഏക്കർ")}';
 
   Future<void> _restore() async {
     final prefs = await SharedPreferences.getInstance();
@@ -647,8 +774,8 @@ class _QuickPlotState extends State<QuickPlot> {
     final now = MarketPrice.indiaTime(DateTime.now());
     final temp =
         weather?.isRecent(DateTime.now()) == true ? weather?.temperature : null;
-    // This transient comparison never enters a saved farm, network plot
-    // endpoint, or training data. Only public prices and town weather are requested.
+    // No plot creation or training uploads. Weather and district lookup
+    // can use the centroid, while the guest polygon stays on this device.
     final plan = planningStatus(
         {'irrigation': water, 'plot_id': -1, 'plot_district': d},
         state: 'Kerala', acres: acres, month: now.month, temperature: temp);
@@ -679,49 +806,68 @@ class _QuickPlotState extends State<QuickPlot> {
                                     'What did you plant?', 'എന്താണ് നട്ടത്?')),
                                 _cropPicker(),
                               ] else ...[
-                                question(t('Which Kerala district?',
-                                    'കേരളത്തിൽ ഏത് ജില്ല?')),
-                                if (d == null) ...[
-                                  _districtPreview(),
-                                  Wrap(spacing: 7, runSpacing: 6, children: [
-                                    for (final name in keralaDistricts)
-                                      ActionChip(
-                                          key: ValueKey('district-$name'),
-                                          label: Text(_districtName(name, ml)),
-                                          onPressed: () {
-                                            _choose(name);
-                                            say(_districtName(name, ml));
-                                          })
-                                  ])
-                                ] else ...[
+                                if (boundary != null)
                                   OutlinedButton.icon(
-                                      onPressed: () => setState(() {
-                                            district = null;
-                                            water = null;
-                                            quotes = {};
-                                          }),
-                                      icon: const Icon(
-                                          Icons.location_on_outlined),
-                                      label: Text(_districtName(d, ml))),
-                                  question(
-                                      t('How much land?', 'എത്ര സ്ഥലമുണ്ട്?')),
-                                  Wrap(spacing: 7, children: [
-                                    for (final size in sizes)
-                                      ChoiceChip(
-                                          selected: acres == size,
-                                          label: Text(_areaLabel(size)),
-                                          onSelected: (_) {
-                                            setState(() => acres = size);
-                                            say(_areaLabel(size));
-                                          }),
-                                    ActionChip(
-                                        key: const Key('custom-area'),
-                                        avatar: const Icon(Icons.edit_outlined),
-                                        label: Text(sizes.contains(acres)
-                                            ? t('Other', 'മറ്റൊന്ന്')
-                                            : _areaLabel(acres)),
-                                        onPressed: _customArea)
-                                  ])
+                                      key: const Key('mapped-area'),
+                                      icon: const Icon(Icons.map_outlined),
+                                      onPressed: locating ? null : () => _map(),
+                                      label: Text(
+                                          '${t("My plot", "കൃഷിയിടം")} · $measured')),
+                                if (locating)
+                                  const LinearProgressIndicator()
+                                else if (outside) ...[
+                                  Text(t(
+                                      'Crop comparison covers Kerala. You can check prices across India.',
+                                      'വിള താരതമ്യം കേരളത്തിൽ മാത്രം. ഇന്ത്യയിലെ വിപണി വില പരിശോധിക്കാം.')),
+                                ] else ...[
+                                  question(t('Which Kerala district?',
+                                      'കേരളത്തിൽ ഏത് ജില്ല?')),
+                                  if (d == null) ...[
+                                    _districtPreview(),
+                                    Wrap(spacing: 7, runSpacing: 6, children: [
+                                      for (final name in keralaDistricts)
+                                        ActionChip(
+                                            key: ValueKey('district-$name'),
+                                            label:
+                                                Text(_districtName(name, ml)),
+                                            onPressed: () {
+                                              _choose(name);
+                                              say(_districtName(name, ml));
+                                            })
+                                    ])
+                                  ] else ...[
+                                    OutlinedButton.icon(
+                                        onPressed: () => setState(() {
+                                              district = null;
+                                              water = null;
+                                              quotes = {};
+                                            }),
+                                        icon: const Icon(
+                                            Icons.location_on_outlined),
+                                        label: Text(_districtName(d, ml))),
+                                    if (boundary == null) ...[
+                                      question(t('How much land?',
+                                          'എത്ര സ്ഥലമുണ്ട്?')),
+                                      Wrap(spacing: 7, children: [
+                                        for (final size in sizes)
+                                          ChoiceChip(
+                                              selected: acres == size,
+                                              label: Text(_areaLabel(size)),
+                                              onSelected: (_) {
+                                                setState(() => acres = size);
+                                                say(_areaLabel(size));
+                                              }),
+                                        ActionChip(
+                                            key: const Key('custom-area'),
+                                            avatar:
+                                                const Icon(Icons.edit_outlined),
+                                            label: Text(sizes.contains(acres)
+                                                ? t('Other', 'മറ്റൊന്ന്')
+                                                : _areaLabel(acres)),
+                                            onPressed: _customArea)
+                                      ])
+                                    ]
+                                  ]
                                 ]
                               ],
                               if ((!widget.growing && d != null) ||
@@ -757,7 +903,9 @@ class _QuickPlotState extends State<QuickPlot> {
                                                   'കാലാവസ്ഥ പരിശോധിക്കുന്നു…')
                                               : t('Weather unavailable',
                                                   'കാലാവസ്ഥ ലഭ്യമല്ല'))
-                                          : '${town(d)} • ${temp.round()}°C · ${t("town reading", "നഗരത്തിലെ താപനില")}')),
+                                          : boundary != null
+                                              ? '${t("Plot weather", "കൃഷിയിടത്തിലെ കാലാവസ്ഥ")} • ${temp.round()}°C'
+                                              : '${town(d)} • ${temp.round()}°C · ${t("town reading", "നഗരത്തിലെ താപനില")}')),
                                   IconButton(
                                       onPressed:
                                           checking ? null : () => _choose(d),
@@ -800,7 +948,7 @@ class _QuickPlotState extends State<QuickPlot> {
                                     label: Text(
                                         t('Check market prices', 'വിപണി വില')))
                               ],
-                              if (!widget.growing && d == null)
+                              if (!widget.growing && !locating && d == null)
                                 TextButton.icon(
                                     onPressed: () => market(''),
                                     icon: const Icon(Icons.public),

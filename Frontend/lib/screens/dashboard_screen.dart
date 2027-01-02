@@ -398,7 +398,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final plots = _plots(profile).toList();
     if (plots.isEmpty) return const SizedBox.shrink();
     return Row(children: [
-      const Icon(Icons.landscape_outlined),
+      IconButton(
+          key: const Key('home-map-plot'),
+          tooltip: ml ? 'പുതിയ കൃഷിയിടം അടയാളപ്പെടുത്തൂ' : 'Mark a new plot',
+          onPressed: () => _openTool(FarmTool.map),
+          icon: const Icon(Icons.add_location_alt_outlined)),
       const SizedBox(width: 10),
       Expanded(
           child: DropdownButton<int>(

@@ -5,6 +5,21 @@ from app.core.database import Base, engine
 
 client = TestClient(app)
 
+
+def test_guest_plot_centroid_resolves_district_without_an_account():
+    with patch("app.routers.geo._get_geolocator") as provider:
+        place = provider.return_value.reverse.return_value
+        place.raw = {"address": {"state": "Kerala", "state_district": "Palakkad"}}
+        place.address = "Palakkad, Kerala"
+        response = client.get("/api/v1/geo/reverse", params={"latitude": 10.7867, "longitude": 76.6547})
+        assert response.status_code == 200
+        assert response.json()["district"] == "Palakkad"
+        provider.return_value.reverse.side_effect = TimeoutError()
+        assert client.get("/api/v1/geo/reverse?latitude=10.7867&longitude=76.6547").status_code == 503
+        assert client.get("/api/v1/geo/reverse?latitude=0&longitude=0").status_code == 422
+
+
+
 def _mock_reverse_geocode(lat: float, lng: float):
     if abs(lat - 10.7867) < 0.1 and abs(lng - 76.6547) < 0.1:
         return ("kerala", "palakkad", True)
