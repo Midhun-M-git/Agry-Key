@@ -46,7 +46,7 @@ num stress(Map row) {
   return net - 0.1 * (net + cost);
 }
 
-enum _Priority { downside, net, cost, crowding, tie }
+enum _Priority { downside, net, cost, crowding, district, tie }
 
 bool _hasDownside(Map row) {
   final low = row['conservative_return_inr'];
@@ -66,12 +66,16 @@ List<String> rankedReturns(Map<String, Map> rows, Object? preference,
     Object? preference,
     Map<String, String> names,
     bool ml,
-    {Set<String>? common}) {
+    {Set<String>? common,
+    Map<String, int> signals = const {}}) {
   num net(String id) => rows[id]!['expected_net_profit_inr'] as num;
   final ids = rows.keys.where((id) => net(id) > 0).toList();
   final modeled = ids.every((id) => _hasDownside(rows[id]!));
   num downside(String id) =>
       modeled ? rows[id]!['conservative_return_inr'] as num : stress(rows[id]!);
+  // Require comparable coverage across all candidates to keep the order
+  // transitive. A missing model never counts as a poor result.
+  final comparable = ids.every(signals.containsKey);
   final order = {for (var i = 0; i < ids.length; i++) ids[i]: i};
   (int, _Priority) compare(String a, String b) {
     if (preference == 'CONSERVATIVE') {
@@ -92,6 +96,9 @@ List<String> rankedReturns(Map<String, Map> rows, Object? preference,
       final busyA = common.contains(canonicalCrop(a)),
           busyB = common.contains(canonicalCrop(b));
       if (busyA != busyB) return (busyA ? 1 : -1, _Priority.crowding);
+    }
+    if (comparable && signals[a] != signals[b]) {
+      return (signals[b]!.compareTo(signals[a]!), _Priority.district);
     }
     return (order[a]!.compareTo(order[b]!), _Priority.tie);
   }
@@ -122,6 +129,9 @@ List<String> rankedReturns(Map<String, Map> rows, Object? preference,
     _Priority.crowding => t(
         'Cost and expected net are tied. $other is already common on reporting farms in this district.',
         'ചെലവും മിച്ചവും ഒരുപോലെ. ജില്ലയിൽ വിവരമറിയിച്ചവരിൽ $other കൂടുതലാണ്.'),
+    _Priority.district => t(
+        'Estimated net and cost are tied. District sale results favor checking $main before $other. Confirm the buyer’s offer.',
+        'ചെലവും മിച്ചവും തുല്യമാണ്. ജില്ലയിലെ വിൽപ്പന ഫലങ്ങൾ അനുസരിച്ച് ആദ്യം $main പരിശോധിക്കാം. വില ഉറപ്പാക്കൂ.'),
     _Priority.tie => t('$main and $other are tied on these checks.',
         'ഈ കണക്കിൽ $main, $other എന്നിവ തുല്യമാണ്.')
   };

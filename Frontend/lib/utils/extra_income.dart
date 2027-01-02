@@ -1,4 +1,5 @@
 import '../services/planting_cycle.dart';
+import 'federated_model.dart';
 
 enum ExtraKind { leaves, stems, straw, riceFish }
 
@@ -54,10 +55,11 @@ class ExtraIdea {
   final ExtraKind kind;
   final String name, action, reason, costs, source;
   final bool blocked;
+  final int? districtSignal;
   final ExtraHistory history;
   const ExtraIdea(this.kind, this.name, this.action, this.reason, this.costs,
       this.source, this.history,
-      {this.blocked = false});
+      {this.blocked = false, this.districtSignal});
   bool get byLeaf => kind == ExtraKind.leaves;
   String explanation(bool ml) {
     final n = history.days.length;
@@ -77,7 +79,16 @@ class ExtraIdea {
 String? extraOrderReason(List<ExtraIdea> choices, bool ml) {
   if (choices.length < 2 || choices[1].blocked) return null;
   final lead = choices[0], other = choices[1];
-  if (lead.history.score == other.history.score) return null;
+  if (lead.history.score == other.history.score) {
+    if (lead.districtSignal == null ||
+        other.districtSignal == null ||
+        lead.districtSignal == other.districtSignal) {
+      return null;
+    }
+    return ml
+        ? 'ഈ സ്ഥലത്തെ കണക്കുകൾ തുല്യമാണ്. ജില്ലയിലെ കർഷകരുടെ ഫലങ്ങൾ അനുസരിച്ച് ആദ്യം ${lead.name} പരിശോധിക്കാം. വില ഉറപ്പാക്കൂ.'
+        : 'Local records are tied. District learning suggests checking ${lead.name} first. Verify the buyer’s price.';
+  }
   if (lead.history.days.isEmpty) {
     return ml
         ? '${other.name} വഴി നഷ്ടമോ വാങ്ങാൻ ആളില്ലാത്തതോ രേഖപ്പെടുത്തിയതിനാൽ ആദ്യം ${lead.name} നോക്കാം.'
@@ -103,6 +114,7 @@ List<ExtraIdea> extraIdeas({
   required bool? irrigation,
   required bool hasCattle,
   required DateTime now,
+  SaleRound? round,
   Map? Function(ExtraKind kind)? records,
 }) {
   String t(String en, String mal) => ml ? mal : en;
@@ -120,7 +132,8 @@ List<ExtraIdea> extraIdeas({
           t('labour, packing, delivery and any lost fruit income',
               'കൂലി, കെട്ടാനും എത്തിക്കാനുമുള്ള ചെലവ്, കുലയിൽ വരുന്ന നഷ്ടം'),
           'Banana leaf study • Universidad Nacional de Colombia',
-          past(ExtraKind.leaves)));
+          past(ExtraKind.leaves),
+          districtSignal: round?.models['leaves']?.signal(saleDay(now))));
       result.add(ExtraIdea(
           ExtraKind.stems,
           t('Banana stems', 'വാഴപ്പിണ്ടി'),
@@ -131,7 +144,8 @@ List<ExtraIdea> extraIdeas({
           t('cutting, loading, transport and the value of mulch you give up',
               'വെട്ടുകൂലി, കയറ്റുകൂലി, യാത്ര, പകരം പുതയിടാനുള്ള ചെലവ്'),
           'ICAR–CIRCOT • Banana biomass',
-          past(ExtraKind.stems)));
+          past(ExtraKind.stems),
+          districtSignal: round?.models['stems']?.signal(saleDay(now))));
     case 'paddy':
       result.add(ExtraIdea(
           ExtraKind.straw,
@@ -146,7 +160,8 @@ List<ExtraIdea> extraIdeas({
           t('baling, labour, delivery and any replacement straw',
               'കെട്ടുകൂലി, പണിക്കൂലി, യാത്ര, പകരം വാങ്ങുന്ന വൈക്കോൽ'),
           'Kerala DES • Cost of cultivation, by-products',
-          past(ExtraKind.straw)));
+          past(ExtraKind.straw),
+          districtSignal: round?.models['straw']?.signal(saleDay(now))));
       result.add(ExtraIdea(
           ExtraKind.riceFish,
           t('Rice and fish', 'നെല്ലും മീനും'),
@@ -161,12 +176,18 @@ List<ExtraIdea> extraIdeas({
               'നിലമൊരുക്കൽ, മീൻകുഞ്ഞ്, തീറ്റ, കൂലി, വിളവെടുപ്പ്, യാത്ര, നെല്ലിൽ വരുന്ന നഷ്ടം'),
           'KAU Kumarakom • Oru Nellum Oru Meenum · FAO',
           past(ExtraKind.riceFish),
+          districtSignal: round?.models['riceFish']?.signal(saleDay(now)),
           blocked: irrigation != true));
   }
   result.sort((a, b) {
     if (a.blocked != b.blocked) return a.blocked ? 1 : -1;
     final score = b.history.score.compareTo(a.history.score);
-    return score != 0 ? score : a.kind.index.compareTo(b.kind.index);
+    if (score != 0) return score;
+    if (a.districtSignal != null && b.districtSignal != null) {
+      final signal = b.districtSignal!.compareTo(a.districtSignal!);
+      if (signal != 0) return signal;
+    }
+    return a.kind.index.compareTo(b.kind.index);
   });
   return result;
 }

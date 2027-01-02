@@ -1,4 +1,5 @@
 import '../utils/crop_mix.dart';
+import '../utils/federated_model.dart';
 import '../utils/harvest_check.dart';
 import 'package:flutter/services.dart';
 import '../utils/farm_income.dart';
@@ -48,6 +49,7 @@ String? historicalCostNote(Map status, String id, String name, bool ml) {
 
 class CropOptions extends StatefulWidget {
   final bool compact;
+  final SaleRound? saleRound;
   final ValueChanged<String>? onListen;
   final VoidCallback? onDiscuss;
   final Map status;
@@ -58,6 +60,7 @@ class CropOptions extends StatefulWidget {
   const CropOptions(
       {super.key,
       required this.status,
+      this.saleRound,
       this.current,
       this.ml = false,
       this.compact = false,
@@ -346,9 +349,22 @@ class CropOptionsState extends State<CropOptions> {
     final labels = {
       for (var i = 0; i < _items.length; i++) _cropIds[i]: _items[i].name
     };
+    final date = saleDay(DateTime.now());
+    int? signal(String id) {
+      final crop = canonicalCrop(id);
+      final days =
+          rows[id]?['crop_duration_days'] ?? seasonalProfiles[crop]?.days;
+      if (days is! int || days <= 0 || days > 730) return null;
+      return widget.saleRound?.models[crop]?.signal(date, afterDays: days);
+    }
+
     final ranking = rankHarvests(
         rows, status['comparison_risk_preference'], labels, ml,
-        common: common);
+        common: common,
+        signals: {
+          for (final id in rows.keys)
+            if (signal(id) case final int s) id: s
+        });
     final eligible = count > 0
         ? ranking.ids
         : [
@@ -358,6 +374,11 @@ class CropOptionsState extends State<CropOptions> {
                   margins[fit.id]!.net > 0)
                 fit.id
           ];
+    final warning = eligible.isNotEmpty && signal(eligible.first) == -1
+        ? (ml
+            ? 'വിളവെടുപ്പ് സമയത്തെ ജില്ലാ പഠനഫലം ദുർബലമാണ്. നടും മുമ്പ് രണ്ടുപേരോട് വില ചോദിക്കൂ.'
+            : 'The district sale model shows a weak signal for harvest time. Check two buyer offers before planting.')
+        : null;
     final onlyLosses = count == 0 && ordered.length > 1 && eligible.length == 1;
     final comparison = onlyLosses
         ? (ml
@@ -774,18 +795,23 @@ class CropOptionsState extends State<CropOptions> {
         ? null
         : count == 0
             ? [
+                if (warning != null) warning,
                 ordered.first.reason(ml, status['lab_ph'] != null),
                 if (reference != null) reference.comparison(ml),
                 if (reference != null) reference.basis(ml)
               ].join(' ')
-            : [ranking.why, _items.first.brief?.why ?? _items.first.check]
-                .whereType<String>()
-                .join(' ');
+            : [
+                warning,
+                ranking.why,
+                _items.first.brief?.why ?? _items.first.check
+              ].whereType<String>().join(' ');
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Text(title,
           key: const Key('compact-choice'),
           style: Theme.of(context).textTheme.titleLarge?.copyWith(
               fontWeight: FontWeight.bold, color: const Color(0xff165b31))),
+      if (warning != null)
+        Text(warning, key: const Key('district-sale-warning')),
       if (leadRow != null && net != null)
         _HarvestAmounts(row: leadRow, ml: ml, spoken: hint)
       else

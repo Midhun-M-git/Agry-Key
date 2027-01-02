@@ -2,6 +2,8 @@ import '../utils/field_evidence.dart';
 import '../utils/crop_mix.dart';
 import '../utils/farm_income.dart';
 import '../utils/extra_income.dart';
+import '../services/federated_sales.dart';
+import '../widgets/federated_panel.dart';
 import '../widgets/extra_income_card.dart';
 import '../utils/farm_tool.dart';
 import '../widgets/farm_voice.dart';
@@ -102,6 +104,36 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             : 'No verified price forecast yet.');
   }
 
+  FederatedSales? get _sales {
+    final profile = _plotProfile, store = _store;
+    if (store == null || profile == null || _homePlotId == null) return null;
+    final state = profile.state?.trim() ?? '',
+        district = profile.district?.trim() ?? '';
+    final place = _place;
+    if (state.isEmpty ||
+        district.isEmpty ||
+        place.state.trim().toLowerCase() != state.toLowerCase() ||
+        place.district.trim().toLowerCase() != district.toLowerCase()) {
+      return null;
+    }
+    return FederatedSales(store, profile.farmerProfileId, state, district);
+  }
+
+  Future<void> _syncSales() async {
+    final sales = _sales;
+    if (!mounted ||
+        sales == null ||
+        !sales.enabled ||
+        !await EdgeKnowledgeService.canSync()) {
+      return;
+    }
+    final result = await sales.sync(DateTime.now());
+    if (mounted &&
+        (result == SyncResult.ready || result == SyncResult.submitted)) {
+      setState(() {});
+    }
+  }
+
   List<ExtraIdea> _incomeIdeas(int id, String crop, bool ml) => extraIdeas(
       crop: crop,
       ml: ml,
@@ -112,17 +144,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               const {'cow', 'cattle', 'buffalo', 'പശു', 'എരുമ'}
                   .contains(a.animalType.trim().toLowerCase())) ??
           false,
+      round: _sales?.cached(DateTime.now()),
       records: (kind) => _store?.read(extraHistoryKey(id, kind)));
 
   Future<void> _recordExtra(int id, String crop, ExtraIdea idea,
       ExtraResult? outcome, bool ml) async {
     final store = _store;
     if (store == null || _homePlotId != id || _planted != crop) return;
+    final sales = _sales;
     final key = extraHistoryKey(id, idea.kind);
     final history = ExtraHistory.read(store.read(key), DateTime.now());
     bool saved = false;
     try {
       saved = await store.save(key, history.update(outcome));
+      if (saved && sales?.enabled == true) {
+        saved =
+            await sales!.record(id, idea.kind.name, outcome, DateTime.now());
+      }
     } catch (_) {
       // A failed write should not be acknowledged as a confirmed outcome.
     }
@@ -644,6 +682,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   @override
   void initState() {
     super.initState();
+    _resumeSales = AppLifecycleListener(onResume: () {
+      if (mounted && _sales?.enabled == true) {
+        setState(() {});
+        unawaited(_syncSales());
+      }
+    });
     _priceUpdates = DistrictPriceCache.changes.listen((place) {
       if (mounted && place == (_place.state, _place.district)) {
         unawaited(_readPlotQuotes(place.$1, place.$2));
@@ -703,6 +747,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (state.isNotEmpty) await display();
       if (!mounted || !await EdgeKnowledgeService.canSync()) return;
       final store = _store;
+      unawaited(_syncSales());
       final updated = <int>{};
       await store?.flush(onAccepted: updated.add);
       if (mounted &&
@@ -740,8 +785,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             : 'Speech recognition failed. Check microphone permission and try again.')));
   }
 
+  late final AppLifecycleListener _resumeSales;
   @override
   void dispose() {
+    _resumeSales.dispose();
     _weatherRefresh?.cancel();
     _retryFarm?.cancel();
     _priceUpdates.cancel();
@@ -1996,6 +2043,24 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                                   ? 'വിളവ് രേഖപ്പെടുത്തുക'
                                   : 'Record harvest'))),
 
+                    if (_sales case final sales?)
+                      FederatedPanel(
+                          key: PageStorageKey(
+                              'district-${sales.profile}-$_homePlotId-$_planted'),
+                          sales: sales,
+                          plot: _homePlotId!,
+                          ml: ml,
+                          product: _planted == null
+                              ? null
+                              : canonicalCrop(_planted!),
+                          label: _planted == null
+                              ? null
+                              : cropLabel(_planted!, ml),
+                          listen: _read,
+                          refresh: () {
+                            if (mounted) setState(() {});
+                            unawaited(_syncSales());
+                          }),
                     if (_reference != null &&
                         _reference!.state == AppState.activeFarm.state.trim() &&
                         _reference!.cropProfiles.isNotEmpty)
@@ -2340,6 +2405,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             padding: const EdgeInsets.symmetric(vertical: 12),
             child: CropOptions(
               key: _optionsKey,
+              saleRound: _sales?.cached(DateTime.now()),
               compact: true,
               onListen: _read,
               onDiscuss: () => _toggleVoice(discuss: true),
