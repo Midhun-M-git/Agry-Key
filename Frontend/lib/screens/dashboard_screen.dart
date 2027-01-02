@@ -23,6 +23,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import '../services/farm_store.dart';
 import '../services/farm_location.dart';
 import '../widgets/teach_ai.dart';
+import 'easy_farm.dart';
 import '../utils/district_reference.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1807,6 +1808,25 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         ),
                       ),
                     _buildHomeIncomeSection(languageCode),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        key: const Key('home-farm-tools'),
+                        icon: const Icon(Icons.agriculture_outlined),
+                        label: Text(ml ? 'വിളയും വരുമാനവും താരതമ്യം ചെയ്യാം' : 'Compare crops and income'),
+                        onPressed: () {
+                          if (_reading != null) _read('');
+                          final place = _place;
+                          Navigator.push(context, MaterialPageRoute(
+                            builder: (_) => EasyFarm.fromPlot(
+                              plotDistrict: place.state.trim().toLowerCase() == 'kerala'
+                                  ? place.district.trim() : '',
+                              plotAcres: _homeMeasuredPlot?.areaAcres,
+                            ),
+                          ));
+                        },
+                      ),
+                    ),
                     const SizedBox(height: 2),
 
                     FarmInvitation(ml: ml, onTap: _toggleVoice),

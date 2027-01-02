@@ -34,8 +34,15 @@ String _districtName(String name, bool ml) =>
     ml ? MarketDirectory.kerala[name] ?? name : name;
 
 class EasyFarm extends ConsumerStatefulWidget {
-  final VoidCallback openPhone;
-  const EasyFarm({super.key, required this.openPhone});
+  final VoidCallback? openPhone;
+  final String? plotDistrict;
+  final double? plotAcres;
+  const EasyFarm({super.key, required this.openPhone})
+      : plotDistrict = null,
+        plotAcres = null;
+  const EasyFarm.fromPlot(
+      {super.key, required this.plotDistrict, required this.plotAcres})
+      : openPhone = null;
   @override
   ConsumerState<EasyFarm> createState() => _EasyFarmState();
 }
@@ -46,7 +53,7 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      UpdateService.checkForUpdate(context);
+      if (widget.openPhone != null) UpdateService.checkForUpdate(context);
       if (!TTSService.isMuted) _help();
     });
   }
@@ -124,10 +131,15 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Row(children: [
-                                ClipRRect(
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: Image.asset('assets/images/logo.png',
-                                        width: 38, height: 38)),
+                                if (widget.openPhone == null)
+                                  const BackButton(color: _ink)
+                                else
+                                  ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: Image.asset(
+                                          'assets/images/logo.png',
+                                          width: 38,
+                                          height: 38)),
                                 const SizedBox(width: 10),
                                 const Expanded(
                                     child: Text('AGRY-KEY',
@@ -193,7 +205,9 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                                   t('What should I grow?', 'എന്ത് നടാം?'),
                                   t('Kerala · costs and returns',
                                       'കേരളം · ചെലവും മിച്ചവും'),
-                                  const QuickPlot()),
+                                  QuickPlot(
+                                      plotDistrict: widget.plotDistrict,
+                                      plotAcres: widget.plotAcres)),
                               action(
                                   'guest-grow',
                                   Icons.agriculture_outlined,
@@ -201,7 +215,9 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                                   t('Already growing', 'വിള നട്ടിട്ടുണ്ട്'),
                                   t('Find extra income',
                                       'കൂടുതൽ വരുമാനം നേടാം'),
-                                  const QuickPlot(growing: true)),
+                                  QuickPlot(
+                                      growing: true,
+                                      plotDistrict: widget.plotDistrict)),
                               action(
                                   'guest-prices',
                                   Icons.currency_rupee_rounded,
@@ -210,17 +226,19 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                                   t('Compare nearby markets',
                                       'ചന്തകളിലെ വില നോക്കാം'),
                                   const MarketScreen()),
-                              const GoogleFarmButton(),
-                              TextButton.icon(
-                                  onPressed: () {
-                                    TTSService.stop();
-                                    widget.openPhone();
-                                  },
-                                  icon: const Icon(Icons.person_outline),
-                                  label: Text(
-                                      t('Open my saved farm by phone',
-                                          'ഫോൺ വഴി എന്റെ കൃഷിയിടം തുറക്കാം'),
-                                      textAlign: TextAlign.center)),
+                              if (widget.openPhone != null) ...[
+                                const GoogleFarmButton(),
+                                TextButton.icon(
+                                    onPressed: () {
+                                      TTSService.stop();
+                                      widget.openPhone!();
+                                    },
+                                    icon: const Icon(Icons.person_outline),
+                                    label: Text(
+                                        t('Open my saved farm by phone',
+                                            'ഫോൺ വഴി എന്റെ കൃഷിയിടം തുറക്കാം'),
+                                        textAlign: TextAlign.center))
+                              ],
                               const SizedBox(height: 14)
                             ]))))));
   }
@@ -228,10 +246,14 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
 
 class QuickPlot extends StatefulWidget {
   final bool growing;
+  final String? plotDistrict;
+  final double? plotAcres;
   final Future<WeatherData?> Function({double? lat, double? lng}) fetchWeather;
   const QuickPlot(
       {super.key,
       this.growing = false,
+      this.plotDistrict,
+      this.plotAcres,
       this.fetchWeather = WeatherService.fetchWeather});
   @override
   State<QuickPlot> createState() => _QuickPlotState();
@@ -294,12 +316,16 @@ class _QuickPlotState extends State<QuickPlot> {
   @override
   void initState() {
     super.initState();
+    final measured = widget.plotAcres;
+    if (measured != null && measured.isFinite && measured >= 0.01) {
+      acres = double.parse(measured.toStringAsFixed(2));
+    }
     _restore();
   }
 
   Future<void> _restore() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_pref);
+    final saved = widget.plotDistrict ?? prefs.getString(_pref);
     if (mounted &&
         district == null &&
         saved != null &&
@@ -323,7 +349,7 @@ class _QuickPlotState extends State<QuickPlot> {
   Future<void> _load(String d) async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted || d != district) return;
-    await prefs.setString(_pref, d);
+    if (widget.plotDistrict == null) await prefs.setString(_pref, d);
     for (final refresh in [false, true]) {
       if (!mounted || district != d) return;
       if (refresh) await const MarketService().warmDistrict('Kerala', d);

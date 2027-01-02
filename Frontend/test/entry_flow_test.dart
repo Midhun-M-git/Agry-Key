@@ -274,6 +274,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+      'signed-in comparison keeps the plot area and has no sign-in prompts',
+      (tester) async {
+    await show(tester,
+        const EasyFarm.fromPlot(plotDistrict: 'Palakkad', plotAcres: 2.134),
+        scale: 1);
+    await tester.pumpAndSettle();
+    expect(find.text('Open my saved farm by phone'), findsNothing);
+    await tester.tap(find.byKey(const Key('guest-plan')));
+    await tester.pumpAndSettle();
+    expect(find.text('Palakkad'), findsOneWidget);
+    expect(find.text('2.13 acres'), findsOneWidget);
+    expect(
+        (await SharedPreferences.getInstance())
+            .getString('guest_kerala_district'),
+        isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   test('market voice keeps unknown queries intact', () {
     expect(marketCropQuery('വാഴ'), 'Banana');
     expect(marketCropQuery('നിലക്കടല'), 'Groundnut');

@@ -77,3 +77,18 @@ def test_link_preserves_farm_and_cannot_reassign_or_merge(db, monkeypatch):
         login.link(CREDENTIAL, owner, db)
     assert conflict.value.status_code == 409
     assert owner.google_subject == "farmer-a" and other.google_subject is None
+
+
+def test_public_configuration_and_private_link(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app)
+    path = "/api/v1/auth/google"
+    monkeypatch.setattr(login.settings, "GOOGLE_WEB_CLIENT_ID", "invalid")
+    assert client.get(path + "/config").json() == {"enabled": False}
+    monkeypatch.setattr(login.settings, "GOOGLE_WEB_CLIENT_ID", CLIENT)
+    assert client.get(path + "/config").json() == {"enabled": True, "client_id": CLIENT}
+    data = {"id_token": CREDENTIAL.id_token.get_secret_value()}
+    assert client.post(path + "/link", json=data).status_code in (401, 403)
+    assert client.post(path, json={**data, "client_id": CLIENT}).status_code == 422
