@@ -13,10 +13,12 @@ import '../utils/district_output_cost.dart';
 import '../core/locale_provider.dart';
 import '../services/farm_location.dart';
 import '../services/api_service.dart';
-import '../services/farm_map_draft_service.dart';
-import '../utils/farm_geometry.dart';
+import '../services/guest_plot.dart';
+import '../widgets/field_banner.dart';
+
 import 'farm_map_measurement_screen.dart';
 import '../services/market_service.dart';
+import '../services/farm_reference.dart';
 import '../services/tts_service.dart';
 import '../services/update_service.dart';
 import '../utils/crop_planning.dart';
@@ -53,9 +55,18 @@ class EasyFarm extends ConsumerStatefulWidget {
 }
 
 class _EasyFarmState extends ConsumerState<EasyFarm> {
+  GuestPlot? saved;
+
+  Future<void> _reload() async {
+    if (widget.openPhone == null) return;
+    final plot = await GuestPlot.load();
+    if (mounted) setState(() => saved = plot);
+  }
+
   @override
   void initState() {
     super.initState();
+    _reload();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (widget.openPhone != null) UpdateService.checkForUpdate(context);
@@ -65,18 +76,20 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
 
   void _help() {
     final ml = ref.read(localeProvider).languageCode == 'ml';
-    if (widget.openPhone != null) {
-      TTSService.speak(
-          ml
-              ? 'സ്ഥലം അളക്കാൻ ആദ്യ ബട്ടൺ. വിള തിരഞ്ഞെടുക്കാൻ രണ്ടാമത്തേത്. നട്ട വിളയിൽ നിന്ന് കൂടുതൽ വരുമാനത്തിന് മൂന്നാമത്തേത്. വില അറിയാൻ നാലാമത്തേത്.'
-              : 'Tap the first button to mark your plot, the second to compare crops, the third for extra income, or the fourth for prices.',
-          language: ml ? 'ml' : 'en');
-      return;
-    }
+    final first = widget.openPhone == null || saved != null
+        ? (ml
+            ? 'വിള നോക്കാൻ മഞ്ഞ ബട്ടൺ അമർത്തൂ.'
+            : 'Tap yellow for your plot’s crop options.')
+        : (ml
+            ? 'കൃഷിയിടം അളക്കാൻ മഞ്ഞ ബട്ടൺ അമർത്തൂ.'
+            : 'Tap yellow to mark your plot.');
     TTSService.speak(
-        ml
-            ? 'എന്ത് നടണമെന്ന് അറിയാൻ ആദ്യ ബട്ടൺ. നട്ട വിളയിൽ നിന്ന് കൂടുതൽ വരുമാനത്തിന് രണ്ടാമത്തേത്. വില അറിയാൻ മൂന്നാമത്തേത്.'
-            : 'Tap the first button to choose a crop, the second to earn more from a planted crop, or the third for market prices.',
+        [
+          first,
+          ml
+              ? 'നട്ട വിളയിൽ നിന്ന് കൂടുതൽ വരുമാനത്തിന് ട്രാക്ടർ അമർത്തൂ. വില അറിയാൻ രൂപ ചിഹ്നം അമർത്തൂ.'
+              : 'Tap the tractor for more income from a planted crop. Tap the rupee sign for prices.'
+        ].join(' '),
         language: ml ? 'ml' : 'en');
   }
 
@@ -84,35 +97,40 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
   Widget build(BuildContext context) {
     final ml = ref.watch(localeProvider).languageCode == 'ml';
     String t(String en, String mal) => ml ? mal : en;
-    void open(Widget page) {
+    final guest = widget.openPhone != null;
+    final plot = saved;
+    final location = plot?.district ?? widget.plotDistrict;
+    final acres = plot?.acres ?? widget.plotAcres;
+    Future<void> open(Widget page) async {
       TTSService.stop();
-      Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+      if (mounted) await _reload();
     }
 
+    final plan = QuickPlot(
+        plotDistrict: widget.plotDistrict, plotAcres: widget.plotAcres);
     Widget action(String key, IconData icon, Color tint, String title,
             String detail, Widget page) =>
         Padding(
-            padding: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.only(bottom: 10),
             child: Material(
                 color: Colors.white,
                 shape: RoundedRectangleBorder(
-                    side: const BorderSide(color: Color(0xffd8e4da)),
-                    borderRadius: BorderRadius.circular(20)),
+                    side: const BorderSide(color: Color(0xffdce6dd)),
+                    borderRadius: BorderRadius.circular(18)),
                 child: InkWell(
                     key: ValueKey(key),
-                    borderRadius: BorderRadius.circular(20),
+                    borderRadius: BorderRadius.circular(18),
                     onTap: () => open(page),
+                    onLongPress: () => TTSService.speak('$title. $detail',
+                        language: ml ? 'ml' : 'en'),
                     child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            vertical: 17, horizontal: 14),
+                        padding: const EdgeInsets.all(13),
                         child: Row(children: [
-                          Container(
-                              width: 48,
-                              height: 48,
-                              decoration: BoxDecoration(
-                                  color: tint,
-                                  borderRadius: BorderRadius.circular(15)),
-                              child: Icon(icon, size: 28, color: _ink)),
+                          CircleAvatar(
+                              radius: 24,
+                              backgroundColor: tint,
+                              child: Icon(icon, size: 27, color: _ink)),
                           const SizedBox(width: 13),
                           Expanded(
                               child: Column(
@@ -120,15 +138,14 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                                   children: [
                                 Text(title,
                                     style: const TextStyle(
-                                        fontSize: 18,
+                                        fontSize: 17,
                                         fontWeight: FontWeight.w800,
                                         color: _ink)),
-                                const SizedBox(height: 3),
                                 Text(detail,
                                     style: const TextStyle(
-                                        color: Color(0xff52695d), fontSize: 14))
+                                        fontSize: 14, color: Color(0xff496354)))
                               ])),
-                          const Icon(Icons.chevron_right, color: _ink)
+                          const Icon(Icons.chevron_right_rounded, color: _ink)
                         ])))));
     return Scaffold(
         backgroundColor: _paper,
@@ -138,28 +155,28 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                 child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 530),
                     child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 12),
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 22),
                         child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Row(children: [
-                                if (widget.openPhone == null)
+                                if (!guest)
                                   const BackButton(color: _ink)
                                 else
                                   ClipRRect(
-                                      borderRadius: BorderRadius.circular(10),
+                                      borderRadius: BorderRadius.circular(11),
                                       child: Image.asset(
                                           'assets/images/logo.png',
                                           width: 38,
                                           height: 38)),
-                                const SizedBox(width: 10),
+                                const SizedBox(width: 9),
                                 const Expanded(
-                                    child: Text('AGRY-KEY',
+                                    child: Text('Agry-Key',
                                         style: TextStyle(
-                                            fontSize: 18,
+                                            fontSize: 21,
                                             fontWeight: FontWeight.w900,
-                                            color: _ink))),
+                                            color: _ink,
+                                            letterSpacing: -.6))),
                                 TextButton(
                                     onPressed: () {
                                       TTSService.stop();
@@ -168,69 +185,46 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                                           .setLocale(Locale(ml ? 'en' : 'ml'));
                                     },
                                     child: Text(ml ? 'English' : 'മലയാളം',
-                                        style: const TextStyle(color: _ink)))
+                                        style: const TextStyle(color: _ink))),
+                                IconButton.filled(
+                                    tooltip: t('Hear the options', 'കേൾക്കാം'),
+                                    onPressed: _help,
+                                    style: IconButton.styleFrom(
+                                        backgroundColor: _ink,
+                                        foregroundColor: Colors.white,
+                                        minimumSize: const Size.square(48)),
+                                    icon: const Icon(Icons.volume_up_rounded))
                               ]),
-                              const SizedBox(height: 14),
-                              Container(
-                                  padding: const EdgeInsets.all(19),
-                                  constraints:
-                                      const BoxConstraints(minHeight: 145),
-                                  alignment: Alignment.bottomLeft,
-                                  decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(24),
-                                      color: _ink,
-                                      image: const DecorationImage(
-                                          image: AssetImage(
-                                              'assets/images/crop-paddy.webp'),
-                                          fit: BoxFit.cover,
-                                          colorFilter: ColorFilter.mode(
-                                              Color(0x82002819),
-                                              BlendMode.srcOver))),
-                                  child: Row(children: [
-                                    Expanded(
-                                        child: Text(
-                                            t('What do you need today?',
-                                                'ഇന്ന് എന്ത് സഹായം വേണം?'),
-                                            style: const TextStyle(
-                                                fontSize: 25,
-                                                height: 1.25,
-                                                fontWeight: FontWeight.w800,
-                                                color: Colors.white))),
-                                    const SizedBox(width: 8),
-                                    IconButton.filled(
-                                        onPressed: _help,
-                                        tooltip:
-                                            t('Hear the options', 'കേൾക്കാം'),
-                                        style: IconButton.styleFrom(
-                                            backgroundColor:
-                                                const Color(0xffffd365),
-                                            foregroundColor: _ink,
-                                            minimumSize: const Size.square(52)),
-                                        icon: const Icon(
-                                            Icons.volume_up_rounded,
-                                            size: 30))
-                                  ])),
-                              const SizedBox(height: 16),
-                              if (widget.openPhone != null)
+                              const SizedBox(height: 15),
+                              FieldBanner(
+                                  ml: ml,
+                                  plot: plot,
+                                  area: acres,
+                                  guest: guest,
+                                  district: location == null
+                                      ? null
+                                      : _districtName(location, ml),
+                                  onPrimary: () => open(guest
+                                      ? (plot == null
+                                          ? const QuickPlot(mapFirst: true)
+                                          : QuickPlot(savedPlot: plot))
+                                      : plan),
+                                  onMap: () =>
+                                      open(const QuickPlot(mapFirst: true))),
+                              const SizedBox(height: 15),
+                              if (guest)
                                 action(
-                                    'guest-map',
-                                    Icons.map_outlined,
-                                    const Color(0xffd0eee9),
-                                    t('Mark my plot',
-                                        'കൃഷിയിടം അടയാളപ്പെടുത്താം'),
-                                    t('Tap corners · saved on this phone',
-                                        'മൂലകൾ തൊടൂ · ഫോണിൽ സൂക്ഷിക്കും'),
-                                    const QuickPlot(mapFirst: true)),
-                              action(
-                                  'guest-plan',
-                                  Icons.grass_rounded,
-                                  const Color(0xffdef5c4),
-                                  t('What should I grow?', 'എന്ത് നടാം?'),
-                                  t('Kerala · costs and returns',
-                                      'കേരളം · ചെലവും മിച്ചവും'),
-                                  QuickPlot(
-                                      plotDistrict: widget.plotDistrict,
-                                      plotAcres: widget.plotAcres)),
+                                    'guest-plan',
+                                    Icons.grass_rounded,
+                                    const Color(0xffdef5c4),
+                                    plot == null
+                                        ? t('What should I grow?',
+                                            'എന്ത് നടാം?')
+                                        : t('Compare another area',
+                                            'മറ്റൊരു സ്ഥലത്ത് എന്ത് നടാം?'),
+                                    t('Kerala · compare without a map',
+                                        'കേരളം · മാപ്പില്ലാതെ നോക്കാം'),
+                                    plan),
                               action(
                                   'guest-grow',
                                   Icons.agriculture_outlined,
@@ -240,7 +234,8 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                                       'കൂടുതൽ വരുമാനം നേടാം'),
                                   QuickPlot(
                                       growing: true,
-                                      plotDistrict: widget.plotDistrict)),
+                                      plotDistrict: widget.plotDistrict,
+                                      savedPlot: plot)),
                               action(
                                   'guest-prices',
                                   Icons.currency_rupee_rounded,
@@ -248,9 +243,12 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                                   t('Market prices', 'വിപണി വില'),
                                   t('Compare nearby markets',
                                       'ചന്തകളിലെ വില നോക്കാം'),
-                                  const MarketScreen()),
-                              if (widget.openPhone != null) ...[
-                                const GoogleFarmButton(),
+                                  MarketScreen(
+                                      report: keralaDistricts.contains(location)
+                                          ? ReportingDistrict(
+                                              'Kerala', location!, '', 0, 0)
+                                          : null)),
+                              if (guest) ...[
                                 TextButton.icon(
                                     onPressed: () {
                                       TTSService.stop();
@@ -260,9 +258,9 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
                                     label: Text(
                                         t('Open my saved farm by phone',
                                             'ഫോൺ വഴി എന്റെ കൃഷിയിടം തുറക്കാം'),
-                                        textAlign: TextAlign.center))
-                              ],
-                              const SizedBox(height: 14)
+                                        textAlign: TextAlign.center)),
+                                const GoogleFarmButton()
+                              ]
                             ]))))));
   }
 }
@@ -270,6 +268,7 @@ class _EasyFarmState extends ConsumerState<EasyFarm> {
 class QuickPlot extends StatefulWidget {
   final bool growing;
   final bool mapFirst;
+  final GuestPlot? savedPlot;
   final String? plotDistrict;
   final double? plotAcres;
   final Future<WeatherData?> Function({double? lat, double? lng}) fetchWeather;
@@ -277,6 +276,7 @@ class QuickPlot extends StatefulWidget {
       {super.key,
       this.growing = false,
       this.mapFirst = false,
+      this.savedPlot,
       this.plotDistrict,
       this.plotAcres,
       this.fetchWeather = WeatherService.fetchWeather});
@@ -316,7 +316,7 @@ class _QuickPlotState extends State<QuickPlot> {
   Future<void> _weather(String d, int request) async {
     final plot = boundary;
     final coord =
-        plot == null ? towns[d] : (plot.centroidLat, plot.centroidLon);
+        plot == null ? towns[d] : (plot.center.latitude, plot.center.longitude);
     WeatherData? data;
     try {
       if (coord != null) {
@@ -347,7 +347,19 @@ class _QuickPlotState extends State<QuickPlot> {
     if (measured != null && measured.isFinite && measured >= 0.01) {
       acres = double.parse(measured.toStringAsFixed(2));
     }
-    if (widget.mapFirst) {
+    final previous = widget.savedPlot;
+    if (previous != null) {
+      boundary = previous;
+      acres = previous.acres;
+      water = previous.irrigation;
+      final region = previous.district;
+      if (region != null) {
+        _choose(region);
+      } else {
+        locating = true;
+        _locate(previous, ++mapRevision);
+      }
+    } else if (widget.mapFirst) {
       locating = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _map(first: true));
     } else {
@@ -356,17 +368,13 @@ class _QuickPlotState extends State<QuickPlot> {
   }
 
   bool locating = false, outside = false;
-  FarmMapMeasurementResult? boundary;
+  GuestPlot? boundary;
   int mapRevision = 0;
   Future<void> _map({bool first = false}) async {
     final ticket = ++mapRevision;
-    final saved =
-        await FarmMapDraftService.loadDraft(FarmMapMeasurementScreen.guestKey);
+    final saved = await GuestPlot.load();
     if (!mounted || ticket != mapRevision) return;
-    final vertices =
-        saved != null && FarmGeometry.validateAndMeasure(saved.vertices).isValid
-            ? saved.vertices
-            : null;
+    final vertices = saved?.vertices;
     say(t('Find your field. Tap each corner, then the green tick.',
         'കൃഷിയിടം കണ്ടെത്തൂ. ഓരോ മൂലയിലും തൊട്ട ശേഷം പച്ച അടയാളം അമർത്തൂ.'));
     final result = await Navigator.push<FarmMapMeasurementResult>(
@@ -382,6 +390,15 @@ class _QuickPlotState extends State<QuickPlot> {
       if (first) Navigator.pop(context);
       return;
     }
+    final updated = await GuestPlot.load();
+    if (!mounted || ticket != mapRevision) return;
+    if (updated == null) {
+      setState(() => locating = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(t('Please mark your plot again.',
+              'കൃഷിയിടം വീണ്ടും അടയാളപ്പെടുത്തൂ.'))));
+      return;
+    }
     setState(() {
       revision++;
       locating = true;
@@ -390,9 +407,13 @@ class _QuickPlotState extends State<QuickPlot> {
       water = null;
       weather = null;
       quotes = {};
-      boundary = result;
-      acres = result.areaAcres;
+      boundary = updated;
+      acres = updated.acres;
     });
+    await _locate(updated, ticket);
+  }
+
+  Future<void> _locate(GuestPlot result, int ticket) async {
     String? found;
     bool out = false;
     void resolve(String? region, String? districtName) {
@@ -411,9 +432,9 @@ class _QuickPlotState extends State<QuickPlot> {
     }
 
     try {
-      final places =
-          await placemarkFromCoordinates(result.centroidLat, result.centroidLon)
-              .timeout(const Duration(seconds: 3));
+      final places = await placemarkFromCoordinates(
+              result.center.latitude, result.center.longitude)
+          .timeout(const Duration(seconds: 3));
       for (final place in places) {
         resolve(place.administrativeArea, place.subAdministrativeArea);
         if (found != null || out) break;
@@ -423,7 +444,8 @@ class _QuickPlotState extends State<QuickPlot> {
     if (found == null && !out) {
       try {
         final address = await ApiService.reverseGeocode(
-                latitude: result.centroidLat, longitude: result.centroidLon)
+                latitude: result.center.latitude,
+                longitude: result.center.longitude)
             .timeout(const Duration(seconds: 4));
         if (address['is_fallback'] != true) {
           resolve(
@@ -436,7 +458,8 @@ class _QuickPlotState extends State<QuickPlot> {
       locating = false;
       outside = out;
     });
-    if (found != null) _choose(found!);
+    if (found != null) _choose(found!, remember: true);
+    if (widget.growing) return;
     final prompt = out
         ? t('Crop comparison covers Kerala.', 'വിള താരതമ്യം കേരളത്തിൽ മാത്രം.')
         : found == null
@@ -461,22 +484,25 @@ class _QuickPlotState extends State<QuickPlot> {
     }
   }
 
-  void _choose(String d) {
+  void _choose(String d, {bool remember = false}) {
+    if (remember) unawaited(boundary?.remember(d));
     if (!mounted) return;
     setState(() {
       district = d;
       quotes = {};
       weather = null;
-      checking = !widget.growing;
+      checking = true;
     });
-    if (!widget.growing) unawaited(_weather(d, ++revision));
+    unawaited(_weather(d, ++revision));
     _load(d);
   }
 
   Future<void> _load(String d) async {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted || d != district) return;
-    if (widget.plotDistrict == null) await prefs.setString(_pref, d);
+    if (widget.plotDistrict == null && boundary == null) {
+      await prefs.setString(_pref, d);
+    }
     for (final refresh in [false, true]) {
       if (!mounted || district != d) return;
       if (refresh) await const MarketService().warmDistrict('Kerala', d);
@@ -510,6 +536,38 @@ class _QuickPlotState extends State<QuickPlot> {
                     : ReportingDistrict('Kerala', district!, '', 0, 0))));
   }
 
+  String? _rain([int? day]) {
+    if (weather?.isRecent(DateTime.now()) != true || district == null) {
+      return null;
+    }
+    final info = plotRain(weather, DateTime.now(), ml,
+        cached: false, planted: planted != null, dayOffset: day);
+    return info == null || boundary != null
+        ? info
+        : '${town(district!)}. $info';
+  }
+
+  Future<String?> _quote(String crop, {bool online = false}) async {
+    final region = district;
+    if (region == null || !mounted) return null;
+    final commodity = marketCropQuery(crop);
+    final saved = DistrictPriceCache.read('Kerala', region, commodity);
+    List<MarketPrice> fresh = const [];
+    if (online) {
+      try {
+        fresh = await const MarketService()
+            .fetchMandiPrices(region, commodity, state: 'Kerala')
+            .timeout(const Duration(milliseconds: 3500));
+      } on MarketServiceException {
+        /* Read the dated cache. */
+      } on TimeoutException {/* Read the dated cache. */}
+    }
+    final records = [...fresh, ...await saved];
+    if (!mounted || region != district) return null;
+    return localMarketReply(
+        records, commodity, 'Kerala', region, ml, DateTime.now());
+  }
+
   void talk([ExtraKind? kind]) {
     TTSService.stop();
     final d = district;
@@ -519,11 +577,18 @@ class _QuickPlotState extends State<QuickPlot> {
         planted: planted,
         suggested: o?.suggestedCrop,
         summary: o?.summaryForHome ?? '',
-        rain: null,
+        rain: _rain(),
         price: null,
         reason: o?.suggestedReason
       );
     }, ml,
+        dayRain: (day) => _rain(day),
+        savedQuote: (crop) => _quote(crop),
+        quote: (crop) => _quote(crop, online: true),
+        support: (crop) => d == null
+            ? null
+            : SupportPrice.lookup(
+                'Kerala', marketCropQuery(crop), DateTime.now()),
         openingExtra: kind,
         extraIdeas: () => extras,
         offer: (price) => _options.currentState?.checkOffer(price),
@@ -694,7 +759,7 @@ class _QuickPlotState extends State<QuickPlot> {
           key: const Key('use-district'),
           tooltip: t('Choose district', 'ജില്ല തിരഞ്ഞെടുക്കൂ'),
           onPressed: () {
-            _choose(district);
+            _choose(district, remember: true);
             say(name);
           },
           icon: const Icon(Icons.check))
@@ -733,7 +798,7 @@ class _QuickPlotState extends State<QuickPlot> {
                         borderRadius: BorderRadius.circular(16),
                         onTap: () {
                           setState(() {
-                            if (planted != id) water = null;
+                            if (planted != id) water = boundary?.irrigation;
                             planted = id;
                           });
                           say('${cropLabel(id, ml)}. ${sellingStep(id, ml)}');
@@ -755,6 +820,68 @@ class _QuickPlotState extends State<QuickPlot> {
                                 ]))))))
         ]);
       });
+
+  Widget _water() {
+    final prompt =
+        t('Can you irrigate if it stays dry?', 'മഴയില്ലെങ്കിൽ നനയ്ക്കാനാകുമോ?');
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      question(prompt),
+      IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        for (final choice in [true, false]) ...[
+          if (!choice) const SizedBox(width: 10),
+          Expanded(
+              child: Semantics(
+                  selected: choice == water,
+                  child: FilledButton(
+                      key: ValueKey('water-$choice'),
+                      style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 52),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 10),
+                          backgroundColor:
+                              choice == water ? _ink : Colors.white,
+                          foregroundColor:
+                              choice == water ? Colors.white : _ink,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(15),
+                              side: BorderSide(
+                                  color: choice == water
+                                      ? _ink
+                                      : const Color(0xffc4d5c8)))),
+                      onPressed: () {
+                        setState(() => water = choice);
+                        if (boundary != null && district != null) {
+                          unawaited(
+                              boundary!.remember(district!, water: choice));
+                        }
+                      },
+                      child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                                choice
+                                    ? Icons.water_drop_rounded
+                                    : Icons.water_drop_outlined,
+                                size: 21),
+                            const SizedBox(width: 6),
+                            Flexible(
+                                child: Text(
+                                    choice
+                                        ? t('Yes', 'കഴിയും')
+                                        : t('No', 'കഴിയില്ല'),
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 16))),
+                            if (choice == water)
+                              const Padding(
+                                  padding: EdgeInsets.only(left: 5),
+                                  child: Icon(Icons.check_circle, size: 18))
+                          ]))))
+        ]
+      ])),
+    ]);
+  }
 
   Widget question(String title) => Row(children: [
         Expanded(
@@ -802,26 +929,81 @@ class _QuickPlotState extends State<QuickPlot> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               if (widget.growing) ...[
+                                if (d != null)
+                                  Text([
+                                    _districtName(d, ml),
+                                    if (boundary != null) measured
+                                  ].join(' · ')),
                                 question(t(
                                     'What did you plant?', 'എന്താണ് നട്ടത്?')),
                                 _cropPicker(),
                               ] else ...[
                                 if (boundary != null)
-                                  OutlinedButton.icon(
-                                      key: const Key('mapped-area'),
-                                      icon: const Icon(Icons.map_outlined),
-                                      onPressed: locating ? null : () => _map(),
-                                      label: Text(
-                                          '${t("My plot", "കൃഷിയിടം")} · $measured')),
-                                if (locating)
-                                  const LinearProgressIndicator()
-                                else if (outside) ...[
+                                  Material(
+                                      color: _ink,
+                                      borderRadius: BorderRadius.circular(18),
+                                      child: InkWell(
+                                          key: const Key('mapped-area'),
+                                          borderRadius:
+                                              BorderRadius.circular(18),
+                                          onTap: locating ? null : () => _map(),
+                                          child: Padding(
+                                              padding: const EdgeInsets.all(15),
+                                              child: Row(children: [
+                                                const Icon(Icons.map_outlined,
+                                                    color: Color(0xffffda69),
+                                                    size: 30),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                    child: Column(
+                                                        crossAxisAlignment:
+                                                            CrossAxisAlignment
+                                                                .start,
+                                                        children: [
+                                                      Text(
+                                                          t('My plot',
+                                                              'കൃഷിയിടം'),
+                                                          style: const TextStyle(
+                                                              color: Colors
+                                                                  .white70)),
+                                                      Text(measured,
+                                                          style: const TextStyle(
+                                                              color:
+                                                                  Colors.white,
+                                                              fontSize: 21,
+                                                              fontWeight:
+                                                                  FontWeight
+                                                                      .w800))
+                                                    ])),
+                                                const Icon(Icons.edit_outlined,
+                                                    color: Colors.white)
+                                              ])))),
+                                if (locating) ...[
+                                  const LinearProgressIndicator(),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                      t('Finding your district…',
+                                          'ജില്ല കണ്ടെത്തുന്നു…'),
+                                      textAlign: TextAlign.center),
+                                  TextButton.icon(
+                                      onPressed: () {
+                                        setState(() {
+                                          mapRevision++;
+                                          locating = false;
+                                        });
+                                      },
+                                      icon: const Icon(
+                                          Icons.location_on_outlined),
+                                      label: Text(t('Choose district',
+                                          'ജില്ല തിരഞ്ഞെടുക്കൂ')))
+                                ] else if (outside) ...[
                                   Text(t(
                                       'Crop comparison covers Kerala. You can check prices across India.',
                                       'വിള താരതമ്യം കേരളത്തിൽ മാത്രം. ഇന്ത്യയിലെ വിപണി വില പരിശോധിക്കാം.')),
                                 ] else ...[
-                                  question(t('Which Kerala district?',
-                                      'കേരളത്തിൽ ഏത് ജില്ല?')),
+                                  if (d == null)
+                                    question(t('Which Kerala district?',
+                                        'കേരളത്തിൽ ഏത് ജില്ല?')),
                                   if (d == null) ...[
                                     _districtPreview(),
                                     Wrap(spacing: 7, runSpacing: 6, children: [
@@ -831,13 +1013,16 @@ class _QuickPlotState extends State<QuickPlot> {
                                             label:
                                                 Text(_districtName(name, ml)),
                                             onPressed: () {
-                                              _choose(name);
+                                              _choose(name, remember: true);
                                               say(_districtName(name, ml));
                                             })
                                     ])
                                   ] else ...[
-                                    OutlinedButton.icon(
+                                    TextButton.icon(
                                         onPressed: () => setState(() {
+                                              revision++;
+                                              weather = null;
+                                              checking = false;
                                               district = null;
                                               water = null;
                                               quotes = {};
@@ -872,25 +1057,10 @@ class _QuickPlotState extends State<QuickPlot> {
                               ],
                               if ((!widget.growing && d != null) ||
                                   crop == 'paddy') ...[
-                                const SizedBox(height: 12),
-                                question(t('Can you irrigate if it stays dry?',
-                                    'മഴയില്ലെങ്കിൽ നനയ്ക്കാനാകുമോ?')),
-                                Wrap(spacing: 10, children: [
-                                  for (final choice in [true, false])
-                                    ChoiceChip(
-                                        key: ValueKey('water-$choice'),
-                                        avatar: Icon(choice
-                                            ? Icons.water_drop
-                                            : Icons.water_drop_outlined),
-                                        label: Text(choice
-                                            ? t('Yes', 'കഴിയും')
-                                            : t('No', 'കഴിയില്ല')),
-                                        selected: water == choice,
-                                        onSelected: (_) =>
-                                            setState(() => water = choice))
-                                ])
+                                const SizedBox(height: 5),
+                                _water(),
                               ],
-                              const SizedBox(height: 16),
+                              const SizedBox(height: 10),
                               if (!widget.growing &&
                                   d != null &&
                                   water != null) ...[
@@ -913,17 +1083,49 @@ class _QuickPlotState extends State<QuickPlot> {
                                       tooltip: t('Refresh weather',
                                           'കാലാവസ്ഥ പുതുക്കൂ'))
                                 ]),
-                                if (temp == null)
+                                if (!checking && temp == null)
                                   _history(plan, d)
-                                else
-                                  CropOptions(
-                                      key: _options,
-                                      status: plan,
-                                      ml: ml,
-                                      compact: true,
-                                      onListen: say,
-                                      onDiscuss: () => talk(),
-                                      onMarket: market)
+                                else if (temp != null)
+                                  DecoratedBox(
+                                      decoration: BoxDecoration(
+                                          color: Colors.white,
+                                          borderRadius:
+                                              BorderRadius.circular(20),
+                                          border: Border.all(
+                                              color: const Color(0xffdce6dd))),
+                                      child: Padding(
+                                          padding: const EdgeInsets.fromLTRB(
+                                              14, 16, 14, 0),
+                                          child: CropOptions(
+                                              key: _options,
+                                              status: plan,
+                                              ml: ml,
+                                              compact: true,
+                                              onListen: say,
+                                              onDiscuss: () => talk(),
+                                              onMarket: market))),
+                                if (_rain() case final String forecast)
+                                  TextButton.icon(
+                                      onPressed: () => say(forecast),
+                                      icon: const Icon(Icons.umbrella_outlined),
+                                      label: Text(forecast)),
+                                if (boundary != null)
+                                  OutlinedButton.icon(
+                                      icon: const Icon(
+                                          Icons.agriculture_outlined),
+                                      label: Text(t('Already planted?',
+                                          'വിള നട്ടിട്ടുണ്ടോ?')),
+                                      onPressed: () async {
+                                        final fresh = await GuestPlot.load();
+                                        if (context.mounted && fresh != null) {
+                                          Navigator.push(
+                                              context,
+                                              MaterialPageRoute(
+                                                  builder: (_) => QuickPlot(
+                                                      growing: true,
+                                                      savedPlot: fresh)));
+                                        }
+                                      })
                               ],
                               if (crop != null) ...[
                                 Text(sellingStep(crop, ml),

@@ -96,6 +96,53 @@ void main() {
     await show(field()..['geo_resolution_status'] = 'AMBIGUOUS');
     expect(key.currentState!.firstChoice, isEmpty);
   });
+  testWidgets(
+      'lower buyer prices change the comparison without changing the recommendation',
+      (tester) async {
+    final key = GlobalKey<CropOptionsState>();
+    final data = field()
+      ..['irrigation'] = true
+      ..['recent_plot_quotes'] = {
+        'Banana': {
+          'day': today,
+          'district': 'Palakkad',
+          'source': 'Agmarknet',
+          'inr_per_kg': 60,
+          'markets': 2
+        }
+      };
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: SingleChildScrollView(
+                child: CropOptions(
+                    key: key,
+                    status: data,
+                    compact: true,
+                    onDiscuss: () {})))));
+    final before = key.currentState!.summaryForHome;
+    final banana = key.currentState!.surveyFor('banana')!;
+    final whatIf = find.byKey(const Key('price-change'));
+    await tester.ensureVisible(whatIf);
+    await tester.tap(whatIf);
+    await tester.pumpAndSettle();
+    final difference = (banana.scenario!.kg * 48).round() - banana.cost;
+    expect(find.textContaining('₹48.00/kg'), findsOneWidget);
+    String shown() => tester
+        .widget<Text>(find.textContaining('After full costs ·'))
+        .data!
+        .replaceAll(',', '');
+    expect(shown(), contains('After full costs · ₹${difference.abs()}'));
+    expect(
+        shown(),
+        contains(
+            'After paid costs · ₹${((banana.scenario!.kg * 48).round() - banana.paidCost).abs()}'));
+    await tester.tap(find.text('Same'));
+    await tester.pumpAndSettle();
+    expect(shown(), contains('banana at ₹60.00/kg'));
+    expect(shown(), contains('After full costs · ₹${banana.net} left'));
+    expect(key.currentState!.summaryForHome, before);
+  });
+
   testWidgets('a negative market scenario is never promoted as a side crop',
       (tester) async {
     final key = GlobalKey<CropOptionsState>();

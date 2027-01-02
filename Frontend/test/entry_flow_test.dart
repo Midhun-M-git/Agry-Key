@@ -1,3 +1,6 @@
+import 'package:agrikey/services/guest_plot.dart';
+import 'package:agrikey/services/farm_map_draft_service.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:agrikey/core/app_state.dart';
 import 'package:agrikey/screens/easy_farm.dart';
 import 'package:agrikey/models/weather.dart';
@@ -291,6 +294,49 @@ void main() {
             .getString('guest_kerala_district'),
         isNull);
     expect(tester.takeException(), isNull);
+  });
+
+  Future<void> markPlot(DateTime stamp) =>
+      FarmMapDraftService.saveDraft(FarmBoundaryDraft(
+          draftKey: GuestPlot.key,
+          plotName: 'Guest',
+          measurementMethod: 'MANUAL_MAP',
+          vertices: const [
+            LatLng(10.78, 76.65),
+            LatLng(10.78, 76.651),
+            LatLng(10.781, 76.651),
+            LatLng(10.781, 76.65)
+          ],
+          isPolygonClosed: true,
+          pendingSync: false,
+          updatedAt: stamp));
+
+  testWidgets(
+      'returning to a measured plot skips mapping and applies its water answer',
+      (tester) async {
+    await show(tester, const SizedBox.shrink(), scale: 1);
+    final stamp = DateTime.utc(2026, 8, 21);
+    await markPlot(stamp);
+    final plot = (await GuestPlot.load())!;
+    await plot.remember('Palakkad', water: false);
+    final saved = (await GuestPlot.load())!;
+    await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+            home: QuickPlot(
+                savedPlot: saved, fetchWeather: ({lat, lng}) async => null))));
+    await tester.pumpAndSettle();
+    expect(find.text('Palakkad'), findsOneWidget);
+    expect(find.byKey(const Key('mapped-area')), findsOneWidget);
+    expect(find.textContaining(saved.acres.toStringAsFixed(2)), findsOneWidget);
+    expect(find.byKey(const Key('guest-history')), findsOneWidget);
+    expect(find.byKey(const Key('custom-area')), findsNothing);
+    await tester.tap(find.byKey(const Key('water-true')));
+    await tester.pumpAndSettle();
+    expect((await GuestPlot.load())!.irrigation, isTrue);
+    await markPlot(stamp.add(const Duration(seconds: 1)));
+    final edited = (await GuestPlot.load())!;
+    expect(edited.irrigation, isNull);
+    expect(edited.district, isNull);
   });
 
   test('market voice keeps unknown queries intact', () {

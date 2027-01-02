@@ -24,7 +24,7 @@ class _GoogleFarmButtonState extends ConsumerState<GoogleFarmButton> {
   static const path = '/api/v1/auth/google';
   static Future<void>? _init;
   static String? _audience;
-  bool available = false, busy = false, linked = false;
+  bool available = false, busy = false, linked = false, retry = false;
   bool get current => mounted && ModalRoute.of(context)?.isCurrent == true;
   @override
   void initState() {
@@ -36,7 +36,12 @@ class _GoogleFarmButtonState extends ConsumerState<GoogleFarmButton> {
 
   Future<void> _configure() async {
     try {
-      final config = await ApiService.get('$path/config', requireAuth: false);
+      if (retry) setState(() => retry = false);
+      var config = await ApiService.get('$path/config', requireAuth: false);
+      if (mounted && config['success'] == false) {
+        config = await ApiService.get('$path/config', requireAuth: false);
+        if (mounted && config['success'] == false) setState(() => retry = true);
+      }
       final id = config['client_id'];
       if (!mounted ||
           config['enabled'] != true ||
@@ -145,8 +150,15 @@ class _GoogleFarmButtonState extends ConsumerState<GoogleFarmButton> {
 
   @override
   Widget build(BuildContext context) {
-    if (!available) return const SizedBox.shrink();
     final ml = ref.watch(localeProvider).languageCode == 'ml';
+    if (retry) {
+      return TextButton.icon(
+          onPressed: _configure,
+          icon: const Icon(Icons.refresh),
+          label:
+              Text(ml ? 'Google വീണ്ടും ശ്രമിക്കൂ' : 'Retry Google sign-in'));
+    }
+    if (!available) return const SizedBox.shrink();
     return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
         child:

@@ -11,6 +11,7 @@ import '../models/farm.dart';
 import '../services/api_service.dart';
 import '../services/decision_service.dart';
 import '../services/farm_map_draft_service.dart';
+import '../services/guest_plot.dart';
 import '../utils/farm_geometry.dart';
 import '../utils/localization.dart';
 import 'plot_auto_analysis_screen.dart';
@@ -194,7 +195,7 @@ class FarmMapMeasurementScreen extends ConsumerStatefulWidget {
   // Guest boundaries are measured and confirmed on this phone. Only the
   // confirmed geometry can replace a previously confirmed guest plot.
   final bool guest;
-  static const guestKey = 'confirmed_guest_boundary_v1';
+  static const guestKey = GuestPlot.key;
   final GpsWalkFilterConfig gpsFilterConfig;
   final FarmGpsGateway gpsGateway;
   final FarmPlaceSearchFn placeSearchFn;

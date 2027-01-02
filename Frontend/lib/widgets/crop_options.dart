@@ -6,6 +6,7 @@ import '../utils/farm_income.dart';
 import '../utils/plot_outlook.dart';
 import '../utils/district_returns.dart';
 import 'district_returns_card.dart';
+import 'crop_picture.dart';
 import '../utils/seasonal_fit.dart';
 import '../utils/crop_guide.dart';
 import '../services/tts_service.dart';
@@ -737,6 +738,23 @@ class CropOptionsState extends State<CropOptions> {
                                 ? 'നടും മുമ്പ് മണ്ണ് പരിശോധിക്കൂ.'
                                 : 'Test soil before planting.')
                             : '';
+    final priceItems = [
+      for (final f in ordered)
+        if (margins[f.id]?.scenario != null)
+          (name: labels[f.id]!, ref: margins[f.id]!)
+    ];
+    final skipped = onlyLosses
+        ? [
+            for (final fit in ordered.skip(1))
+              if (margins[fit.id] case final SurveyMargin margin)
+                '${labels[fit.id]}. ${margin.comparison(ml)}'
+          ]
+        : <String>[];
+    final nextAction = onlyLosses && reference == null && trial == null
+        ? (ml
+            ? 'മറ്റു വിളകൾക്ക് പഴയ കണക്കിൽ ചെലവ് തിരികെ കിട്ടിയില്ല. നടും മുമ്പ് രണ്ട് വാങ്ങുന്നവരോട് വില ചോദിക്കൂ.'
+            : 'The other crops fell short of full costs in this comparison. Ask two buyers for offers before planting.')
+        : check;
     final outlook = picked
         ? priceOutlook(status, eligible.first, DateTime.now(), ml)
         : null;
@@ -744,7 +762,7 @@ class CropOptionsState extends State<CropOptions> {
       title,
       hint,
       if (downside != null) downside,
-      if (check.isNotEmpty) check,
+      if (nextAction.isNotEmpty) nextAction,
       if (caution != null) caution,
       if (outlook != null) outlook
     ].map((sentence) => sentence.replaceFirst(RegExp(r'[.]+$'), '')).join('. ');
@@ -806,10 +824,46 @@ class CropOptionsState extends State<CropOptions> {
                 _items.first.brief?.why ?? _items.first.check
               ].whereType<String>().join(' ');
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Text(title,
-          key: const Key('compact-choice'),
-          style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.bold, color: const Color(0xff165b31))),
+      Row(children: [
+        if (picked &&
+            const {
+              'paddy',
+              'banana',
+              'tapioca',
+              'ginger',
+              'groundnut',
+              'coconut'
+            }.contains(canonicalCrop(eligible.first))) ...[
+          Container(
+              padding: const EdgeInsets.all(5),
+              decoration: const BoxDecoration(
+                  shape: BoxShape.circle, color: Color(0xfffff2d3)),
+              child: CustomPaint(
+                  size: const Size.square(42),
+                  painter: CropPicture(canonicalCrop(eligible.first)))),
+          const SizedBox(width: 10)
+        ],
+        Expanded(
+            child: Text(title,
+                key: const Key('compact-choice'),
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    height: 1.18,
+                    fontWeight: FontWeight.w800,
+                    color: const Color(0xff104631)))),
+        if (widget.onDiscuss != null)
+          IconButton.filledTonal(
+              key: const Key('play-crop-summary'),
+              tooltip: ml ? 'കേൾക്കാം' : 'Listen',
+              style: IconButton.styleFrom(
+                  backgroundColor: const Color(0xffffdb69),
+                  foregroundColor: const Color(0xff143e30),
+                  minimumSize: const Size.square(48)),
+              icon: const Icon(Icons.volume_up_rounded),
+              onPressed: () => widget.onListen != null
+                  ? widget.onListen!(spoken)
+                  : TTSService.speak(spoken, language: ml ? 'ml' : 'en'))
+      ]),
+      const SizedBox(height: 12),
       if (warning != null)
         Text(warning, key: const Key('district-sale-warning')),
       if (leadRow != null && net != null)
@@ -817,15 +871,40 @@ class CropOptionsState extends State<CropOptions> {
       else
         Text(hint,
             style: TextStyle(
+                fontSize: 16,
+                height: 1.4,
                 fontWeight: FontWeight.w600,
-                color: oldLoss ? const Color(0xff943b11) : null)),
+                color: oldLoss
+                    ? const Color(0xff943b11)
+                    : const Color(0xff1a362d))),
       if (downside != null)
         Padding(
             padding: const EdgeInsets.only(bottom: 6),
             child: Text(downside,
                 style: const TextStyle(
                     fontWeight: FontWeight.w600, color: Color(0xff884219)))),
-      if (check.isNotEmpty) Text(check),
+      if (nextAction.isNotEmpty)
+        Container(
+            margin: const EdgeInsets.only(top: 10, bottom: 4),
+            padding: const EdgeInsets.all(11),
+            decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                color: oldLoss
+                    ? const Color(0xfffff0d3)
+                    : const Color(0xffecf5ea)),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Icon(
+                  oldLoss
+                      ? Icons.warning_amber_rounded
+                      : Icons.fact_check_outlined,
+                  size: 21,
+                  color: const Color(0xff315645)),
+              const SizedBox(width: 9),
+              Expanded(
+                  child: Text(nextAction,
+                      style: const TextStyle(
+                          fontSize: 15, color: Color(0xff183c2f))))
+            ])),
       if (caution != null)
         Padding(padding: const EdgeInsets.only(top: 6), child: Text(caution)),
       if (outlook != null) Text(outlook),
@@ -844,7 +923,61 @@ class CropOptionsState extends State<CropOptions> {
                 : TTSService.speak(spoken, language: ml ? 'ml' : 'en'),
             icon: const Icon(Icons.volume_up),
             label: Text(ml ? 'കേൾക്കാം' : 'Listen')),
-      if (picked && widget.onMarket != null) marketLink(name),
+      if (picked && widget.onMarket != null) ...[
+        const SizedBox(height: 6),
+        marketLink(name)
+      ],
+      if (widget.onDiscuss != null && priceItems.isNotEmpty)
+        OutlinedButton.icon(
+            key: const Key('price-change'),
+            icon: const Icon(Icons.trending_down_rounded),
+            label: Text(priceItems.length == 1
+                ? (ml
+                    ? '${priceItems.first.name} • വില കുറഞ്ഞാൽ?'
+                    : 'What if ${priceItems.first.name} prices fall?')
+                : (ml ? 'വില കുറഞ്ഞാൽ?' : 'What if prices fall?')),
+            onPressed: () => showModalBottomSheet<void>(
+                context: context,
+                isScrollControlled: true,
+                useSafeArea: true,
+                builder: (_) => _PriceChange(ml: ml, items: priceItems))),
+      if (skipped.isNotEmpty && widget.onDiscuss != null)
+        ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            key: ValueKey('shortfalls-$name'),
+            title:
+                Text(ml ? 'മറ്റു വിളകളുടെ കണക്ക്' : 'Other crops after costs'),
+            children: [
+              for (final line in skipped)
+                ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(line),
+                    trailing: IconButton(
+                        icon: const Icon(Icons.volume_up),
+                        tooltip: ml ? 'കേൾക്കാം' : 'Listen',
+                        onPressed: () => widget.onListen != null
+                            ? widget.onListen!(line)
+                            : TTSService.speak(line,
+                                language: ml ? 'ml' : 'en')))
+            ]),
+      if (second != null && alternative != null && widget.onDiscuss != null)
+        ExpansionTile(
+            key: ValueKey('compare-${status["plot_id"]}-$name-$second'),
+            tilePadding: EdgeInsets.zero,
+            leading: const Icon(Icons.compare_arrows_rounded),
+            title: Text(ml ? 'പകരം $second?' : 'Compare $second'),
+            children: [
+              Row(children: [
+                Expanded(child: Text(alternative!)),
+                IconButton(
+                    tooltip: ml ? 'കേൾക്കാം' : 'Listen',
+                    onPressed: () => widget.onListen != null
+                        ? widget.onListen!(alternative!)
+                        : TTSService.speak(alternative!,
+                            language: ml ? 'ml' : 'en'),
+                    icon: const Icon(Icons.volume_up))
+              ])
+            ]),
       ExpansionTile(
           key: PageStorageKey('why-${status["plot_id"]}-$name'),
           tilePadding: EdgeInsets.zero,
@@ -1060,4 +1193,108 @@ class _HarvestAmounts extends StatelessWidget {
                       strong: true)
                 ])));
   }
+}
+
+/// A local sensitivity check. It never changes the quotes, rankings or model.
+class _PriceChange extends StatefulWidget {
+  final bool ml;
+  final List<({String name, SurveyMargin ref})> items;
+  const _PriceChange({required this.ml, required this.items});
+  @override
+  State<_PriceChange> createState() => _PriceChangeState();
+}
+
+class _PriceChangeState extends State<_PriceChange> {
+  int drop = 20;
+  bool get ml => widget.ml;
+  String t(String en, String mal) => ml ? mal : en;
+  String line(({String name, SurveyMargin ref}) item) {
+    final ref = item.ref;
+    final quote = ref.scenario!;
+    final price = quote.price * (100 - drop) / 100;
+    final sales = drop == 0 ? ref.output : (quote.kg * price).round();
+    String amount(int net) {
+      final digits = net.abs().toString();
+      final grouped = StringBuffer('₹');
+      for (var i = 0; i < digits.length; i++) {
+        final left = digits.length - i;
+        if (i > 0 && left >= 3 && left.isOdd) grouped.write(',');
+        grouped.write(digits[i]);
+      }
+      return net < 0
+          ? t('$grouped loss', '$grouped നഷ്ടം')
+          : net == 0
+              ? t('Break even', 'ചെലവ് തിരികെ കിട്ടും')
+              : t('$grouped left', '$grouped മിച്ചം');
+    }
+
+    final rate = price.toStringAsFixed(2);
+    final cash = amount(sales - ref.paidCost);
+    final full = amount(sales - ref.cost);
+    return t(
+        '${item.name} at ₹$rate/kg\nAfter paid costs · $cash\nAfter full costs · $full',
+        '${item.name} ₹$rate/കിലോ കിട്ടിയാൽ\nപണച്ചെലവ് കഴിഞ്ഞ് · $cash\nമുഴുവൻ ചെലവ് കഴിഞ്ഞ് · $full');
+  }
+
+  String get note => t(
+      'Example using past yields and 2023–24 costs. Full costs include family labour, land and capital. Delivery is extra. Prices may differ at harvest.',
+      'പഴയ വിളവും 2023–24 ലെ ചെലവും വച്ചുള്ള ഉദാഹരണം. കുടുംബാധ്വാനം, ഭൂമി, മൂലധനം എന്നിവയും മുഴുവൻ ചെലവിൽ ഉൾപ്പെടും. വണ്ടിക്കൂലി വേറെ. വിളവെടുപ്പിൽ വില മാറാം.');
+  String get heading => drop == 0
+      ? t('At reported prices', 'റിപ്പോർട്ട് ചെയ്ത വിലയിൽ')
+      : t('If prices fall $drop%', 'വില $drop% കുറഞ്ഞാൽ');
+  String basis(SurveyMargin ref) {
+    final q = ref.scenario!;
+    return '${q.day} · ₹${q.price.toStringAsFixed(2)}/${t("kg", "കിലോ")}';
+  }
+
+  void listen() => TTSService.speak(
+      [
+        heading,
+        for (final item in widget.items) '${line(item)}. ${basis(item.ref)}',
+        note
+      ].join('. '),
+      language: ml ? 'ml' : 'en');
+  @override
+  void dispose() {
+    TTSService.stop();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+      child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(children: [
+                  Expanded(
+                      child: Text(heading,
+                          style: Theme.of(context).textTheme.titleLarge)),
+                  IconButton(
+                      onPressed: listen,
+                      icon: const Icon(Icons.volume_up),
+                      tooltip: t('Listen', 'കേൾക്കാം')),
+                  const CloseButton()
+                ]),
+                Wrap(spacing: 8, children: [
+                  for (final percent in [0, 10, 20, 30])
+                    ChoiceChip(
+                        label: Text(
+                            percent == 0 ? t('Same', 'അതേ വില') : '−$percent%'),
+                        selected: drop == percent,
+                        onSelected: (_) {
+                          setState(() => drop = percent);
+                          listen();
+                        })
+                ]),
+                for (final item in widget.items)
+                  ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(line(item),
+                          style: const TextStyle(fontWeight: FontWeight.w700)),
+                      subtitle: Text(basis(item.ref))),
+                Text(note)
+              ])));
 }

@@ -14,6 +14,12 @@ def test_guest_plot_centroid_resolves_district_without_an_account():
         response = client.get("/api/v1/geo/reverse", params={"latitude": 10.7867, "longitude": 76.6547})
         assert response.status_code == 200
         assert response.json()["district"] == "Palakkad"
+        assert provider.return_value.reverse.call_args.kwargs["language"] == "en"
+        place.raw = {"address": {"state": "Keralam", "state_district": " ", "county": "Thrissur District"}}
+        data = client.get("/api/v1/geo/reverse?latitude=10.52&longitude=76.21").json()
+        assert (data["state"], data["district"]) == ("Kerala", "Thrissur")
+        place.raw = {"address": {"state": "Kerala", "city_district": "West ward"}}
+        assert client.get("/api/v1/geo/reverse?latitude=10.52&longitude=76.21").json()["district"] == ""
         provider.return_value.reverse.side_effect = TimeoutError()
         assert client.get("/api/v1/geo/reverse?latitude=10.7867&longitude=76.6547").status_code == 503
         assert client.get("/api/v1/geo/reverse?latitude=0&longitude=0").status_code == 422

@@ -49,13 +49,24 @@ def reverse_geocode(latitude: float, longitude: float):
         raise HTTPException(status_code=422, detail="Coordinates are outside India")
     try:
         place = _get_geolocator().reverse(
-            (latitude, longitude), exactly_one=True, addressdetails=True, timeout=5
+            (latitude, longitude), exactly_one=True, addressdetails=True, language='en', timeout=3
         )
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Reverse geocoding is temporarily unavailable") from exc
     if not place or not place.raw:
         raise HTTPException(status_code=404, detail="No address found for these coordinates")
-    address = place.raw.get("address", {})
+    address = place.raw.get("address") or {}
+    # The crop and market tables use English district keys. A city ward
+    # cannot establish which agricultural district the plot belongs to.
+    state = (address.get("state") or "").strip()
+    district = next((value.strip() for key in ("state_district", "district", "county")
+                     if isinstance(value := address.get(key), str) and value.strip()), "")
+    if state.casefold() in {"kerala", "keralam"}:
+        state = "Kerala"
+        if district.casefold().endswith(" district"):
+            district = district[:-len(" district")].strip()
+    elif not district:
+        district = address.get("city_district") or ""
     return {
         "latitude": latitude,
         "longitude": longitude,
@@ -63,11 +74,8 @@ def reverse_geocode(latitude: float, longitude: float):
             address.get("village") or address.get("town") or address.get("suburb")
             or address.get("hamlet") or address.get("city") or ""
         ),
-        "district": (
-            address.get("state_district") or address.get("district")
-            or address.get("county") or address.get("city_district") or ""
-        ),
-        "state": address.get("state") or "",
+        "district": district,
+        "state": state,
         "formatted_address": place.address or "",
     }
 

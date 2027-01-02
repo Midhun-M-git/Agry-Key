@@ -1636,7 +1636,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             ),
             const SizedBox(width: 8),
             Flexible(
-                child: Text(_market ? (ml ? 'വിലകൾ' : 'Prices') : 'AGRI KEY',
+                child: Text(_market ? (ml ? 'വിലകൾ' : 'Prices') : 'Agry-Key',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1833,7 +1833,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     ),
                     const SizedBox(height: 2),
 
-                    FarmInvitation(ml: ml, onTap: _toggleVoice),
+                    if (_homePlotId == null || _homeMeasuredPlot == null)
+                      FarmInvitation(ml: ml, onTap: _toggleVoice),
                     Wrap(spacing: 8, children: [
                       OutlinedButton.icon(
                           key: const Key('home-daily-report'),
@@ -1855,10 +1856,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       FarmTool.map,
                       FarmTool.crops,
                       FarmTool.profit,
+                    ], open: _openTool),
+                    ExpansionTile(
+                      key: const PageStorageKey('farm-tools'),
+                      tilePadding: const EdgeInsets.symmetric(horizontal: 8),
+                      leading: const Icon(Icons.apps_rounded),
+                      title: Text(ml ? 'ഉൽപ്പന്നങ്ങൾ, ഓർഡറുകൾ, സേവനങ്ങൾ' : 'Products, orders and services'),
+                      children: [FarmTiles([
                       FarmTool.products,
                       FarmTool.orders,
                       FarmTool.services
-                    ], open: _openTool),
+                    ], open: _openTool)]),
                     const SizedBox(height: 14),
                     if (_savedAt != null || _weatherCached)
                       Padding(
